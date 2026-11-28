@@ -515,6 +515,38 @@ default path is still bit-for-bit V-JEPA 2.1; the pre-flight passes.
 **Not verified:** nothing has run on the GPU. The weights cost about 0.6 s of
 one data-loading worker per clip; whether training slows down is unknown.
 
+### 8.5 LeVJEPA: a video model trained the LeJEPA way (noted 2026-11-28)
+
+LeJEPA (images, 2025) is not built on V-JEPA: it has no teacher, no
+predictor and no masks; it pulls the summaries of several crops of one image
+together and uses SIGReg against collapse. LeVJEPA (Kuhn, Maes, Serra, Le
+Lidec, LeCun, Balestriero, Buettner; arXiv 2608.27395, August 2026) does the
+same for video. Read from its README and the paper's text:
+
+- One encoder and a small projector. Views: one 224 px view and four 96 px
+  crops of the SAME 16 frames. 95% of patch tokens dropped at random. Loss:
+  the crops' summary tokens match the full view's, plus 0.02 x SIGReg. Only
+  the summary token is trained; patch tokens get no loss of their own.
+- Hiding the same region in every frame HURTS there (ImageNet 50.7 to 39.6):
+  nothing hidden is asked for, so there is nothing to copy and a tube only
+  blocks the view. This agrees with 8.4.
+- Reported: about 28x less compute than V-JEPA 2; 7 video benchmarks 68.9
+  against 74.6. At equal compute, 40.4 against 42.5 on the motion benchmark.
+- Stated as open by the authors: motion under heavy dropping; dropping schemes
+  that keep motion; dense tasks (not evaluated); scale beyond ViT-L.
+- Released: training code (MIT) and one ViT-L (303M parameters,
+  `galilai-group/LeVJEPA-1.5-Large`, CC BY-NC 4.0). No ViT-B.
+
+Our per-token weight has no place there (nothing hidden is asked for). Two
+pieces could carry over: choosing which tokens to keep by unexplained change,
+and views taken at different moments.
+
+**Built:** `--levjepa` in the tracking probe (`external.py`), with a check of
+the model's code before it is run. The like-for-like comparison is Meta's
+V-JEPA 2.1 ViT-L (`vjepa2_1_vitl_dist_vitG_384.pt`), which `--released`
+already loads. Neither has been scored yet. Not like for like in training:
+Meta's ViT-L was distilled from ViT-G at 384 px with a per-patch loss.
+
 ## 9. Next steps, in order
 
 Steps done on 2026-11-27: second control scored, 16-frame mode run on every

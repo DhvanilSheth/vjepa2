@@ -24,6 +24,7 @@ from PIL import Image
 
 from evals.feature_clustering_frozen.eval import build_encoder
 from evals.video_tracking_frozen import eval as tracking
+from evals.video_tracking_frozen import external
 from evals.video_tracking_frozen.davis import (
     load_frames,
     model_input_size,
@@ -436,6 +437,139 @@ class TestConfig(unittest.TestCase):
         default = tracking.resolve_config({})
         shipped.pop("davis_root"), default.pop("davis_root")
         self.assertEqual(shipped, default)
+
+
+class _FakeVideoModel(torch.nn.Module):
+    """Shaped like LeVJEPA's Hugging Face model: one summary token, then one
+    token per 16 x 16 patch of every frame.  Features are the patch's mean
+    colour times `scale`, so two instances with different scales differ."""
+
+    class config:
+        patch_size, tubelet_size = 16, 1
+
+    def __init__(self, scale=1.0):
+        super().__init__()
+        self.scale = scale
+
+    def forward(self, pixel_values):
+        from types import SimpleNamespace
+
+        b, c, t, h, w = pixel_values.shape
+        pooled = F.avg_pool3d(pixel_values, (1, 16, 16))  # [B, C, T, h, w]
+        tokens = pooled.permute(0, 2, 3, 4, 1).reshape(b, -1, c) * self.scale
+        summary = tokens.mean(1, keepdim=True) + 100.0
+        return SimpleNamespace(last_hidden_state=torch.cat([summary, tokens], dim=1))
+
+
+class TestExternalEncoders(unittest.TestCase):
+    def _folder(self, root, files, weights=True):
+        folder = Path(root) / "LeVJEPA-1.5-Large"
+        folder.mkdir()
+        for name, text in files.items():
+            (folder / name).write_text(text)
+        if weights:
+            (folder / external.WEIGHTS_FILE).write_bytes(b"")
+        return folder
+
+    GOOD = {
+        "modeling.py": "import math\nfrom functools import partial\nimport numpy as np\n"
+        "import torch.nn as nn\nfrom transformers import PreTrainedModel\n"
+        "from .configuration import Config\nimport configuration\n",
+        "configuration.py": "from transformers import PretrainedConfig\n",
+    }
+
+    def test_patch_tokens_drops_the_summary_token_only(self):
+        clip = torch.randn(2, 3, 4, 32, 48)
+        tokens = external.PatchTokens(_FakeVideoModel())(clip)
+        self.assertEqual(tokens.shape, (2, 4 * 2 * 3, 3))
+        self.assertLess(float(tokens.abs().max()), 50.0)  # the summary token is 100 away
+
+    def test_model_code_that_only_defines_a_model_is_accepted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._folder(tmp, self.GOOD)
+            self.assertEqual(external.check_remote_code(folder), ["configuration.py", "modeling.py"])
+
+    def test_model_code_that_does_anything_else_is_refused(self):
+        bad = {
+            "import os": "imports 'os'",
+            "import subprocess": "imports 'subprocess'",
+            "from urllib import request": "imports 'urllib'",
+            "import torch\nimport socket": "imports 'socket'",
+            "x = eval('1')": "calls eval",
+            "f = open('/etc/passwd')": "calls open",
+            "m = __import__('os')": "calls __import__",
+        }
+        for text, message in bad.items():
+            with self.subTest(code=text), tempfile.TemporaryDirectory() as tmp:
+                folder = self._folder(tmp, dict(self.GOOD, **{"extra.py": text + "\n"}))
+                with self.assertRaisesRegex(ValueError, message):
+                    external.check_remote_code(folder)
+                with self.assertRaisesRegex(ValueError, message):
+                    external.load_levjepa(folder)  # refused before anything is run
+
+    def test_a_folder_without_code_or_without_safetensors_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "no model code"):
+                external.check_remote_code(self._folder(tmp, {}))
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "model.safetensors"):
+                external.load_levjepa(self._folder(tmp, self.GOOD, weights=False))
+
+    def test_end_to_end_with_a_stand_in_model(self):
+        """The real model is not available here; a stand-in of the same shape
+        goes through the whole probe.  Its geometry (tubelet 1) must reach the
+        settings, and the result must come from the model that was loaded."""
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            davis = root / "DAVIS"
+            _write_fake_davis(davis)
+            folder = root / "LeVJEPA-1.5-Large"
+            reports = {}
+            for scale in (1.0, 0.0):  # 0.0: every patch gets the same feature
+                loaded = (external.PatchTokens(_FakeVideoModel(scale)), {"patch_size": 16, "tubelet_size": 1})
+                with mock.patch.object(external, "load_levjepa", return_value=loaded) as load:
+                    for mode in ("frame", "clip"):
+                        args = {
+                            "folder": str(root / f"out{scale}"),
+                            "levjepa": str(folder),
+                            "experiment": {
+                                "feature_mode": mode,
+                                "data": {"davis_root": str(davis), "short_side": 64, "frames_per_clip": 4},
+                                "propagation": {"n_context": 3, "neighborhood_size": 3},
+                            },
+                        }
+                        report = tracking.main(args)
+                        load.assert_called_with(str(folder))
+                        self.assertEqual(report["settings"]["tubelet_size"], 1)
+                        self.assertEqual(report["checkpoint"], "LeVJEPA-1.5-Large")
+                        out = root / f"out{scale}" / "video_tracking_frozen" / "davis-tracking"
+                        self.assertTrue((out / f"davis_val_{mode}_LeVJEPA-1.5-Large.json").exists())
+                        reports[(scale, mode)] = report["per_object"]
+            self.assertNotEqual(reports[(1.0, "frame")], reports[(0.0, "frame")])
+
+    def test_command_line_options_reach_the_probe(self):
+        import sys
+        from unittest import mock
+
+        argv = ["eval.py", "--davis", "d", "--levjepa", "/m/LeVJEPA", "--out", "o",
+                "--short-side", "224", "--frames-per-clip", "8", "--mode", "clip"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(tracking, "main") as main:
+            tracking._cli()
+        sent = main.call_args[0][0]
+        self.assertEqual(sent["levjepa"], "/m/LeVJEPA")
+        self.assertEqual(sent["folder"], "o")
+        self.assertIsNone(sent["released"])
+        self.assertEqual(sent["experiment"]["data"]["short_side"], 224)
+        self.assertEqual(sent["experiment"]["data"]["frames_per_clip"], 8)
+        for bad in (
+            ["--davis", "d", "--levjepa", "/m/LeVJEPA"],  # no --out
+            ["--davis", "d", "--levjepa", "/m", "--run", "r", "--out", "o"],
+        ):
+            with self.subTest(argv=bad), mock.patch.object(sys, "argv", ["eval.py", *bad]):
+                with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                    tracking._cli()
 
 
 if __name__ == "__main__":

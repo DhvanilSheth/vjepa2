@@ -667,6 +667,17 @@ python -m evals.video_tracking_frozen.eval --run <run folder> --davis <DAVIS roo
   (L-16, L-17). Still open: the installed official toolkit on real
   predictions, and `--mode clip` at full size on the GPU.
 
+**Scoring a model from outside this repository.** `--levjepa <folder>` scores
+a downloaded LeVJEPA model (Kuhn et al., 2026; `external.py`). That model is
+loaded by running two Python files shipped with it, so the loader reads from
+disk only, refuses code that imports anything beyond `math`, `functools`,
+`numpy`, `torch` and `transformers` or calls `eval` / `exec` / `open`, and
+accepts weights only as `model.safetensors`. It needs the `transformers`
+package. LeVJEPA has one token per frame (tubelet size 1) and was trained at
+224 px; `--short-side 224` scores it at its training size. Only its summary
+token was trained directly, so its patch features are the open question this
+option exists to answer. The released weights are CC BY-NC 4.0.
+
 ### 9.7 Regularisers on the loss (`loss.reg_type`)
 
 V-JEPA has no loss term that forbids collapse. LeJEPA's SIGReg and VISReg add

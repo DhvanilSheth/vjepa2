@@ -56,6 +56,12 @@ RUN (single GPU)
 
 or through the common launcher with configs/eval_3/vitb16/davis-tracking.yaml.
 
+Two other sources, each with `--out <folder>` for the result:
+    --released <file>     one of Meta's released V-JEPA 2.1 encoders
+    --levjepa <folder>    a downloaded LeVJEPA model (external.py)
+`--short-side` and `--frames-per-clip` change the input size and, in clip
+mode, the window length; the defaults are the protocol above.
+
 STATUS
 ------
 propagate.py, metrics.py, davis.py and the feature extraction are unit-tested
@@ -81,6 +87,7 @@ from app.vjepa_3.pretrained import (
     released_2_1_pretrain_config,
 )
 from evals.feature_clustering_frozen.eval import build_encoder, load_encoder_weights
+from evals.video_tracking_frozen import external
 from evals.video_tracking_frozen.davis import (
     load_frames,
     read_annotation,
@@ -288,18 +295,30 @@ def main(args_eval, resume_preempt=False):
     # written under `pretrain_folder` (the --out folder).  This is the yardstick
     # check: does this probe put a known-good model near its published score?
     released = args_eval.get("released")
-    if released is not None:
-        pretrain_cfg = released_2_1_pretrain_config(released["model_name"])
+    # levjepa: score a LeVJEPA model from a downloaded folder (external.py).
+    # It brings its own architecture, so nothing is built here.
+    levjepa = args_eval.get("levjepa")
+    if levjepa is not None:
+        encoder, geometry = external.load_levjepa(levjepa)
+        cfg.update(geometry)
     else:
-        with open(os.path.join(pretrain_folder, "params-pretrain.yaml"), "r") as f:
-            pretrain_cfg = yaml.safe_load(f)
-    cfg["patch_size"] = pretrain_cfg["data"]["patch_size"]
-    cfg["tubelet_size"] = pretrain_cfg["data"]["tubelet_size"]
-    n_frames = cfg["tubelet_size"] if cfg["feature_mode"] == "frame" else cfg["frames_per_clip"]
-    encoder = build_encoder(pretrain_cfg, cfg["short_side"], n_frames)
+        if released is not None:
+            pretrain_cfg = released_2_1_pretrain_config(released["model_name"])
+        else:
+            with open(os.path.join(pretrain_folder, "params-pretrain.yaml"), "r") as f:
+                pretrain_cfg = yaml.safe_load(f)
+        cfg["patch_size"] = pretrain_cfg["data"]["patch_size"]
+        cfg["tubelet_size"] = pretrain_cfg["data"]["tubelet_size"]
+        n_frames = (
+            cfg["tubelet_size"] if cfg["feature_mode"] == "frame" else cfg["frames_per_clip"]
+        )
+        encoder = build_encoder(pretrain_cfg, cfg["short_side"], n_frames)
 
     epoch = None
-    if random_init:
+    if levjepa is not None:
+        checkpoint_name = os.path.basename(os.path.normpath(levjepa))
+        logger.info(f"loaded LeVJEPA from {levjepa}")
+    elif random_init:
         logger.info("random_init: scoring an untrained encoder (probe floor)")
         checkpoint_name = "random-init"
     elif released is not None:
@@ -366,7 +385,20 @@ def _cli():
         help="instead of --run: path of a released V-JEPA 2.1 file "
         "(e.g. vjepa2_1_vitb_dist_vitG_384.pt); needs --out",
     )
-    parser.add_argument("--out", help="with --released: folder to write the result into")
+    parser.add_argument(
+        "--levjepa",
+        help="instead of --run: folder of a downloaded LeVJEPA model "
+        "(see evals/video_tracking_frozen/external.py); needs --out",
+    )
+    parser.add_argument(
+        "--out", help="with --released or --levjepa: folder to write the result into"
+    )
+    parser.add_argument(
+        "--short-side", type=int, default=480, help="frames are resized to this short side"
+    )
+    parser.add_argument(
+        "--frames-per-clip", type=int, default=16, help="clip mode: frames per window"
+    )
     parser.add_argument("--davis", required=True, help="DAVIS root folder")
     parser.add_argument("--checkpoint", default="latest.pth.tar")
     parser.add_argument("--mode", default="frame", choices=["frame", "clip"])
@@ -374,12 +406,12 @@ def _cli():
     parser.add_argument("--split", default="val")
     parser.add_argument("--random-init", action="store_true")
     args = parser.parse_args()
-    if (args.run is None) == (args.released is None):
-        parser.error("give exactly one of --run and --released")
+    if sum(source is not None for source in (args.run, args.released, args.levjepa)) != 1:
+        parser.error("give exactly one of --run, --released and --levjepa")
+    if args.run is None and args.out is None:
+        parser.error("--released and --levjepa need --out")
     released = None
     if args.released is not None:
-        if args.out is None:
-            parser.error("--released needs --out")
         name = os.path.basename(args.released).replace(".pt", "")
         if name not in RELEASED_2_1:
             parser.error(
@@ -393,14 +425,20 @@ def _cli():
         }
     return main(
         {
-            "folder": args.run if released is None else args.out,
+            "folder": args.run if args.run is not None else args.out,
             "released": released,
+            "levjepa": args.levjepa,
             "checkpoint": args.checkpoint,
             "random_init": args.random_init,
             "experiment": {
                 "feature_mode": args.mode,
                 "dtype": args.dtype,
-                "data": {"davis_root": args.davis, "split": args.split},
+                "data": {
+                    "davis_root": args.davis,
+                    "split": args.split,
+                    "short_side": args.short_side,
+                    "frames_per_clip": args.frames_per_clip,
+                },
             },
         }
     )
