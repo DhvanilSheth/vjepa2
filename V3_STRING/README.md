@@ -120,6 +120,7 @@ Outside `app/vjepa_3/`:
 | `configs/eval_3/vitb16/cluster-probe.yaml` | config for that probe |
 | `evals/video_tracking_frozen/` | **NEW** — frozen-feature object-tracking probe on DAVIS 2017: `propagate.py` (label propagation), `metrics.py` (J and F), `davis.py` (dataset reader), `eval.py` (§9.6) |
 | `configs/eval_3/vitb16/davis-tracking.yaml` | config for that probe |
+| `evals/input_format_study/` | **NEW** — G0: how a frozen encoder depends on the time format of its input: `stimuli.py` (clips with known motion), `kinematics.py` (motion probes), `timescale.py` (tubelet embedding, stride decoding), `formats.py` (nine ways of feeding a video to the tracking probe), `probes.py`, `run.py` (§9.12) |
 | `configs/train_3/proxy/base-1gpu.yaml` | single-GPU, video-only base recipe (§9.5) |
 | `configs/train_3/ladder/*.yaml` | **GENERATED** ablation arms — do not edit |
 | `scripts/make_ladder_configs.py` | the generator, and the `ARMS` table that defines the ladder; `--local` writes copies with one machine's paths (§9.5) |
@@ -860,7 +861,8 @@ All of it was judged on classification, never on a per-patch task.
 training videos, at a 0.25 s gap, 57% of patches are explained by the one
 motion most of the frame shares; at a one-frame gap, 80%. `t3-frames`, which
 hides whole time-steps and counts every patch equally, is the one time-focused
-arm that came out clearly worse than the control (−3.8 in 16-frame mode).
+arm that came out lower than the control (−3.8 in 16-frame mode). That gap is
+from one run per arm and is not established: see `PROGRESS.md` §8.6.
 
 **What `target_weight: unexplained` does.** On a mask with
 `hide_time_steps > 0`, each hidden token gets a weight in [0, 1]:
@@ -898,3 +900,41 @@ motion to decide where a mask is placed in pixel-reconstruction models. One
 search did not turn up a weighting of the loss by unexplained change, or
 either idea applied to a JEPA. That is one search, not a literature review.
 
+**Correction (2026-11-29).** `t5-frames-weighted` against `t3-frames` tests
+whether weights repair whole-time-step masking. That masking is what creates
+same-place-other-time targets in the first place; V-JEPA's blocks have none.
+The claim that weighting beats V-JEPA's masking needs `t5` above
+`a0-control`. See `PROGRESS.md` §8.6.
+
+### 9.12 The input-format study (`evals/input_format_study`, G0)
+
+**Why.** The encoder is given an ordered list of frames and integer
+positions. The sampling interval is discarded before the first layer, so a
+displacement of d pixels between two frames is all it can see: a velocity v
+sampled at interval D gives d = v·D, and every (v, D) with the same product
+is the same input. On top of that, a tubelet token is
+
+    Ws(xa + xb) + Wd(xa − xb),   Ws = (W0 + W1)/2,  Wd = (W0 − W1)/2
+
+an average of two frames plus their difference, and the tracking probe feeds
+frames in ways training never did (one frame twice; 24 fps in place of 4).
+G0 measures what a frozen encoder does under these formats before anything is
+changed. Design, predictions and reading guide: `G0_DESIGN.md`.
+
+| Subcommand | Measures |
+|---|---|
+| `weights` | how large the difference filter Wd is against the average filter Ws; how the image tokenizer relates to 2·Ws |
+| `synthetic` | on rendered pans and moving objects: can a linear probe read direction, displacement and "moving or not" from one token, per displacement, for real pairs and for duplicated pairs |
+| `timescale` | on real videos sampled at strides 1, 2, 3, 6, 12: can a linear classifier name the stride, against baselines without temporal input |
+| `tracking` | DAVIS J&F under nine ways of feeding the same frames; each contrast isolates one difference |
+
+    python -m evals.input_format_study.run <subcommand> --released <file> --out <folder> ...
+
+**Reading it.** Real pairs minus duplicated pairs is what the within-tubelet
+difference contributes. The intervals are over scenes or videos, never over
+tokens. For `tracking` the interval over videos is the right one: a single
+fixed checkpoint has no training variance.
+
+**Limits.** Translations only; no motion blur, so nothing here speaks about
+velocity in physical units; one checkpoint at a time; nothing about training.
+Tested on CPU with stand-in and untrained encoders only.

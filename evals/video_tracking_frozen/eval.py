@@ -181,8 +181,12 @@ def scored_frames(n_frames):
 
 
 @torch.no_grad()
-def evaluate_sequence(encoder, davis_root, sequence, device, cfg):
-    """Track one sequence; returns one record per object."""
+def evaluate_sequence(encoder, davis_root, sequence, device, cfg, feature_fn=None):
+    """Track one sequence; returns one record per object.
+
+    `feature_fn(encoder, frames, cfg) -> [N, h, w, D]` replaces the two
+    built-in feature modes; evals/input_format_study uses it to compare other
+    ways of feeding the same frames."""
     frame_paths, mask_paths = sequence_files(davis_root, sequence)
     frames, original_size = load_frames(frame_paths, cfg["short_side"], cfg["patch_size"])
     first = read_annotation(mask_paths[0])
@@ -190,16 +194,19 @@ def evaluate_sequence(encoder, davis_root, sequence, device, cfg):
     if n_objects == 0:
         return []
 
-    feats = frame_features(
-        encoder,
-        frames.to(device),
-        mode=cfg["feature_mode"],
-        patch_size=cfg["patch_size"],
-        tubelet_size=cfg["tubelet_size"],
-        frames_per_clip=cfg["frames_per_clip"],
-        batch_size=cfg["batch_size"],
-        autocast_dtype=DTYPES[cfg["dtype"]],
-    )
+    if feature_fn is not None:
+        feats = feature_fn(encoder, frames.to(device), cfg)
+    else:
+        feats = frame_features(
+            encoder,
+            frames.to(device),
+            mode=cfg["feature_mode"],
+            patch_size=cfg["patch_size"],
+            tubelet_size=cfg["tubelet_size"],
+            frames_per_clip=cfg["frames_per_clip"],
+            batch_size=cfg["batch_size"],
+            autocast_dtype=DTYPES[cfg["dtype"]],
+        )
     soft = propagate_video(
         feats,
         labels.to(device),
@@ -276,7 +283,12 @@ def resolve_config(args_eval):
     return cfg
 
 
-def main(args_eval, resume_preempt=False):
+def load_probe_encoder(args_eval, cfg, device):
+    """Build and load the encoder named by `args_eval`; fills the model's
+    `patch_size` and `tubelet_size` into `cfg`.
+
+    Returns (encoder in eval mode on `device`, checkpoint name, epoch or None).
+    """
     pretrain_folder = args_eval.get("folder")
     checkpoint_name = args_eval.get("checkpoint", "latest.pth.tar")
     checkpoint_key = args_eval.get("checkpoint_key", "target_encoder")
@@ -284,10 +296,6 @@ def main(args_eval, resume_preempt=False):
     # is the floor of this probe (label propagation gets some overlap from
     # the spatial neighbourhood alone), the number a trained arm must beat.
     random_init = args_eval.get("random_init", False)
-    tag = args_eval.get("tag", "davis-tracking")
-    cfg = resolve_config(args_eval)
-
-    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
     # released: score one of Meta's released V-JEPA 2.1 encoders instead of a
     # run of ours.  There is no params-pretrain.yaml for those, so the
@@ -336,6 +344,18 @@ def main(args_eval, resume_preempt=False):
         epoch = checkpoint.get("epoch")
         logger.info(f"loaded {checkpoint_key} from epoch {epoch}")
     encoder.to(device).eval()
+
+    return encoder, checkpoint_name, epoch
+
+
+def main(args_eval, resume_preempt=False):
+    pretrain_folder = args_eval.get("folder")
+    tag = args_eval.get("tag", "davis-tracking")
+    cfg = resolve_config(args_eval)
+
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+
+    encoder, checkpoint_name, epoch = load_probe_encoder(args_eval, cfg, device)
 
     records, start = [], time.time()
     sequences = read_sequences(cfg["davis_root"], cfg["split"])

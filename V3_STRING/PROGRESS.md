@@ -544,8 +544,146 @@ and views taken at different moments.
 **Built:** `--levjepa` in the tracking probe (`external.py`), with a check of
 the model's code before it is run. The like-for-like comparison is Meta's
 V-JEPA 2.1 ViT-L (`vjepa2_1_vitl_dist_vitG_384.pt`), which `--released`
-already loads. Neither has been scored yet. Not like for like in training:
-Meta's ViT-L was distilled from ViT-G at 384 px with a per-patch loss.
+already loads. Not like for like in training: Meta's ViT-L was distilled
+from ViT-G at 384 px with a per-patch loss.
+
+**Scored 2026-11-28** (DAVIS 2017 val, single-frame mode; several-frame mode
+below). The adapter ran on the real model at the first attempt.
+
+| Model | Input short side | J&F | Small / medium / large |
+|---|---|---|---|
+| V-JEPA 2.1 ViT-L (Meta) | 480 | 70.8 | 49.4 / 72.6 / 81.0 |
+| V-JEPA 2.1 ViT-B (Meta) | 480 | 68.9 | 47.3 / 71.2 / 78.7 |
+| LeVJEPA 1.5 ViT-L | 480 | 57.7 | 35.7 / 58.4 / 69.4 |
+| LeVJEPA 1.5 ViT-L | 224 | 41.5 | 22.3 / 40.8 / 53.1 |
+| our from-scratch control (ViT-B) | 480 | 34.9 | about 10 / 30 / 50 |
+
+- LeVJEPA's patch features track, although they were never trained directly:
+  57.7, far above our from-scratch runs and 13 below Meta's ViT-L.
+- It matches Meta on videos with one large, slow object (`blackswan` 92.0 and
+  92.0, `dog` 90.9 and 90.4) and falls behind on fast motion and several
+  objects (`drift-straight` 54.0 against 86.3, `shooting` 56.4 against 82.7)
+  and on small objects (35.7 against 49.4).
+- It works better at 480 px than at the 224 px it was trained on, so its
+  position encoding carries over to a larger picture. Meta's model has not
+  been scored at 224, so the 224 row has nothing to be compared with yet.
+- As far as we know this is the first tracking score for LeVJEPA; its authors
+  list dense tasks as not evaluated.
+
+**Several frames at once** (clip mode, short side 480, scored 2026-11-28).
+Meta's models see 16-frame windows; LeVJEPA sees 8-frame windows
+(`--frames-per-clip 8`) so that both handle the same number of tokens.
+
+| Model | One frame | Several frames | Change | Small / medium / large (several frames) |
+|---|---|---|---|---|
+| V-JEPA 2.1 ViT-L (Meta) | 70.8 | 63.6 | -7.2 | 43.8 / 64.0 / 74.5 |
+| V-JEPA 2.1 ViT-B (Meta) | 68.9 | 62.3 | -6.6 | not noted |
+| LeVJEPA 1.5 ViT-L | 57.7 | 53.3 | -4.4 | 34.1 / 51.5 / 66.1 |
+
+- Every released model tracks worse when it sees several frames together.
+  None gets better. Seeing more of the video ought to help tracking.
+- LeVJEPA loses less (4.4 against 7.2), so the gap to Meta's ViT-L narrows
+  from 13.1 to 10.3. In this mode it is ahead of Meta's ViT-L on 7 of 30
+  videos (`dog` 89.2 against 72.2, `drift-chicane` 78.4 against 57.5,
+  `libby` 75.4 against 58.8, `parkour` 79.7 against 65.0, `breakdance` 73.5
+  against 63.4, `horsejump-high`, `kite-surf`).
+- Of the four videos compared per video in both modes, Meta's ViT-L falls
+  sharply on three: `drift-straight` 86.3 to 60.3, `dog` 90.4 to 72.2,
+  `shooting` 82.7 to 67.8 (`blackswan` holds, 92.0 to 91.5). LeVJEPA on the
+  same four: `drift-straight` 54.0 to 42.7, `dog` 90.9 to 89.2, `shooting`
+  56.4 to 57.2, `blackswan` 92.0 to 90.5. The full per-video comparison
+  has not been made.
+- LeVJEPA keeps one feature per frame, so "one feature has to stand for two
+  frames" cannot explain its drop. That cause exists only in Meta's models
+  and would fit their larger overall fall. It is not proven: the two rows
+  also differ in window length (8 and 16 frames), in attention (LeVJEPA's
+  frames see only earlier frames) and in training.
+- Still not separated: how much of each drop comes from the test feeding
+  24 fps frames to models trained on slower video.
+
+### 8.6 Second chain scored; validity review; two papers (2026-11-29)
+
+**Scores** (DAVIS 2017 val, J&F, frame / clip):
+
+| Run | Frame | Clip | Reference |
+|---|---|---|---|
+| `s1-sigreg` | 37.2 | 35.9 | `a0-control` 34.9 / 35.0, `-s2` 32.3 / 32.4 |
+| `s2-visreg` | 37.5 | 36.4 | same |
+| `w0-warm-control-seed1239` | 66.3 | 60.4 | `w0-warm-control` 66.0 / 60.5 |
+| `w5-warm-frames` | 66.0 | 59.8 | the two warm controls |
+| `n1-dyt` | 18.7 | 17.7 | broken run |
+
+- The two regulariser runs hold ranks 1 and 2 of the 13 healthy from-scratch
+  frame scores (rank 1 and tied 2 in clip). Under exchangeability of the 13
+  runs that has probability 1/78; the pair was one of about four predefined
+  families, so roughly 5% after that. One seed each: a lead, not a result.
+- The warm controls differ by 0.3 (frame) and 0.1 (clip): one pair, so the
+  variance is still not estimated, but the gap is an order of magnitude
+  below the from-scratch pair's 2.6.
+- `w5-warm-frames` is inside the control pair in frame mode and 0.6 to 0.7
+  below both in clip mode: the same sign as `t3-frames` from scratch.
+
+**Validity review.** Statements made earlier in this file that do not hold:
+
+- "Beats the control by more than 2.6" is not a valid decision rule. 2.6 is
+  one replicate pair; the seed variance is unknown, and the bootstrap in
+  `compare_tracking.py` resamples videos for two fixed checkpoints, so it
+  carries no seed variance. No method-level conclusion exists for any arm
+  except `n1-dyt`; "`t3-frames` clear: worse" was overstated.
+- Frame-mode J&F depends only on the encoder restricted to clips of
+  identical frames, so it is invariant to temporal modelling by construction.
+- Clip mode is confounded: token spacing 1/12 s against 1/2 s in training;
+  one feature per two frames; features depend on the window and the position
+  in it while label propagation mixes windows; padding of the last window.
+- Warm track: the control drifts down (68.9, 68.3, 66.0), so an arm that
+  moves the weights less scores higher without learning more. Read scores
+  against drift, or against 68.9.
+- `t5-frames-weighted` against `t3-frames` tests whether weights repair
+  whole-time-step masking, which itself creates the same-place-other-time
+  targets; the 2.1 tube masks have none. The thesis needs `t5` above
+  `a0-control`. The weight also rises on parallax, stochastic texture and
+  disocclusion, and its correlation with per-token error is not measured.
+
+**Input handling, as coded.** Training: 16 frames at stride ceil(fps)//4
+(0.25 s at 24 fps, 0.233 s at 30), tubelet 2, temporal position = token
+index. Probe frame mode: one frame duplicated into a tubelet. Probe clip
+mode: non-overlapping 16-frame windows at 1/24 s. With patch-embedding
+weights W0 = Ws + Wd and W1 = Ws - Wd, a token is Ws(xa + xb) + Wd(xa - xb);
+the Wd term is zero in frame mode and about six times smaller than in
+training at 24 fps.
+
+**Papers read** (`papers/SyPE.pdf`, `papers/MV-JEPA.pdf`):
+
+- SyPE (StretchTime, ICML 2026, time-series forecasting). Theorem 3.1:
+  index-based RoPE can represent only affine sampling of time. Remedy: a
+  per-token clock tau in the rotary phase, learned from content. Its
+  Sp(2,R) flow is S(t) = K^(-1/2) R(wt) K^(1/2), so with free query and key
+  projections it is RoPE with a learnable frequency per band; the new part
+  is tau. Its theory assumes one token per time step and its authors list
+  patch tokens as open.
+- MV-JEPA (arXiv 2611.25172). 9,000 post-training updates of V-JEPA 2-L /
+  2.1-g: views encoded independently, a joint predictor predicts masked
+  context tokens and every token of a held-out view; 148 of 300 updates per
+  epoch replay the original objective on ImageNet, K700 and SSv2. Its
+  single-view post-training control does not improve on the released model
+  (as our `w0-warm-control` does not). Held-out-view prediction carries the
+  gain. No seeds, no dense-correspondence evaluation.
+
+**Built, not yet run on a real model:** G0, the input-format study
+(`evals/input_format_study/`, design in `G0_DESIGN.md`, usage in `README.md`
+§9.12). Four parts: the tubelet embedding in weight space; motion probes on
+rendered clips, real against duplicated tubelets; stride decoding on real
+video; DAVIS tracking under nine input formats.
+
+**Agreed direction (2026-11-29).** Time is not an input of the model: only
+the displacement d = v·D reaches it. Two changes are needed together, and
+neither does anything alone: token times in seconds in the rotary phase, and
+a sampling interval that varies in training, supplied per token (midpoint
+time, and the within-tubelet interval as an embedding). Tubelet size stays 2.
+Masking and loss stay V-JEPA 2.1's until the input is right. Order: G0
+(measure the released model), G1 (9,000 updates from Meta's ViT-B, three
+arms: fixed interval; varied, not supplied; varied and supplied), G2
+(tracking in a corrected clip format, and retention), G3 (masking).
 
 ## 9. Next steps, in order
 

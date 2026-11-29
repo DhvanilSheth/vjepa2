@@ -1,0 +1,527 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""G0: how a frozen encoder depends on the time format of its input.
+
+Design and reading guide: V3_STRING/G0_DESIGN.md.  Nothing is trained except
+linear probes.  Four subcommands, one per part of the design:
+
+  weights    A   the tubelet embedding as average filter + difference filter
+  synthetic  B   decodability of motion on rendered clips, real against
+                 duplicated tubelets
+  timescale  C1  what real-video features say about the sampling stride
+  tracking   C2  DAVIS tracking under nine ways of feeding the same frames
+
+Each takes the encoder like the tracking probe does (--released FILE,
+--run FOLDER or --levjepa FOLDER) and writes one JSON file into --out.
+
+    python -m evals.input_format_study.run weights   --released FILE --out DIR
+    python -m evals.input_format_study.run synthetic --released FILE --out DIR --davis DAVIS
+    python -m evals.input_format_study.run timescale --released FILE --out DIR --videos LIST.csv
+    python -m evals.input_format_study.run tracking  --released FILE --out DIR --davis DAVIS
+"""
+
+import argparse
+import json
+import os
+import time
+
+import numpy as np
+import torch
+
+from app.vjepa_3.pretrained import RELEASED_2_1
+from evals.input_format_study import formats, kinematics, probes, stimuli, timescale
+from evals.video_tracking_frozen import eval as tracking
+from evals.video_tracking_frozen.davis import read_sequences
+from src.utils.logging import get_logger
+
+logger = get_logger("input_format_study")
+
+
+# --------------------------------------------------------------------------- #
+# shared
+# --------------------------------------------------------------------------- #
+
+
+def load_encoder(args, resolution, frames_per_clip=16):
+    """(encoder, {"patch_size", "tubelet_size"}, name used in file names)."""
+    sources = [args.run, args.released, args.levjepa]
+    if sum(source is not None for source in sources) != 1:
+        raise SystemExit("give exactly one of --run, --released and --levjepa")
+    released = None
+    if args.released is not None:
+        name = os.path.basename(args.released).replace(".pt", "")
+        if name not in RELEASED_2_1:
+            raise SystemExit(f"{name!r} is not a released V-JEPA 2.1 file name; known: {sorted(RELEASED_2_1)}")
+        model_name, checkpoint_key = RELEASED_2_1[name]
+        released = {"path": args.released, "model_name": model_name, "checkpoint_key": checkpoint_key}
+    args_eval = {
+        "folder": args.run,
+        "released": released,
+        "levjepa": args.levjepa,
+        "checkpoint": args.checkpoint,
+        "random_init": args.random_init,
+    }
+    cfg = {"feature_mode": "clip", "frames_per_clip": frames_per_clip, "short_side": resolution}
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    encoder, checkpoint_name, _ = tracking.load_probe_encoder(args_eval, cfg, device)
+    stem = os.path.basename(checkpoint_name).replace(".pth.tar", "").replace(".pt", "")
+    if args.run is not None:
+        stem = f"{os.path.basename(os.path.normpath(args.run))}_{stem}"
+    geometry = {"patch_size": cfg["patch_size"], "tubelet_size": cfg["tubelet_size"]}
+    return encoder, geometry, stem, device
+
+
+def without_nan(value):
+    """The same nested structure with every NaN replaced by None: NaN is not
+    JSON, and it never equals itself, which makes two reports hard to compare."""
+    if isinstance(value, dict):
+        return {key: without_nan(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [without_nan(item) for item in value]
+    if isinstance(value, float) and value != value:
+        return None
+    return value
+
+
+def write_report(args, part, stem, report):
+    os.makedirs(args.out, exist_ok=True)
+    path = os.path.join(args.out, f"g0_{part}_{stem}.json")
+    with open(path, "w") as f:
+        json.dump(report, f, indent=2, allow_nan=False)
+    logger.info(f"wrote {path}")
+    return path
+
+
+def video_embedding_weight(encoder):
+    """The tubelet Conv3d weight, or None for an encoder without one."""
+    proj = getattr(getattr(encoder, "patch_embed", None), "proj", None)
+    weight = getattr(proj, "weight", None)
+    if weight is None or weight.ndim != 5 or weight.shape[2] != 2:
+        return None
+    return weight.detach()
+
+
+# --------------------------------------------------------------------------- #
+# A
+# --------------------------------------------------------------------------- #
+
+
+def run_weights(args):
+    encoder, _, stem, _ = load_encoder(args, 256)
+    weight = video_embedding_weight(encoder)
+    if weight is None:
+        raise SystemExit("this encoder has no tubelet-2 patch embedding to split")
+    image = getattr(getattr(encoder, "patch_embed_img", None), "proj", None)
+    report = timescale.embedding_report(
+        weight.cpu(), None if image is None else image.weight.detach().cpu()
+    )
+    logger.info(
+        f"difference filter / average filter, Frobenius norm: "
+        f"{report['difference_over_average_norm']:.3f}  "
+        f"(per channel p10/p50/p90: "
+        + "/".join(f"{q:.3f}" for q in report["per_channel_p10_p50_p90"])
+        + ")"
+    )
+    logger.info(
+        f"cosine between the filters of the two frames: "
+        f"{report['cosine_between_the_two_frame_filters']:.3f}"
+    )
+    if "image_tokenizer_vs_static_video" in report:
+        row = report["image_tokenizer_vs_static_video"]
+        logger.info(
+            f"image tokenizer against 2*Ws: cosine {row['cosine_mean']:.3f} "
+            f"(p10/p50/p90 " + "/".join(f"{q:.3f}" for q in row["cosine_p10_p50_p90"]) + f"), "
+            f"norm ratio {row['norm_ratio_image_over_video']:.3f}"
+        )
+    write_report(args, "weights", stem, report)
+    return report
+
+
+# --------------------------------------------------------------------------- #
+# B
+# --------------------------------------------------------------------------- #
+
+
+def run_synthetic(args):
+    encoder, geometry, stem, device = load_encoder(args, args.size)
+    features = kinematics.make_feature_fn(encoder, tracking.DTYPES[args.dtype])
+    object_size = args.object_size or round(0.375 * args.size)  # 96 px on a 256 px canvas
+    sources = stimuli.load_davis_sources(args.davis, split=args.split, object_long_side=object_size)
+    scenes = stimuli.make_scenes(sources, args.scenes, args.size, seed=args.seed)
+    logger.info(
+        f"{len(sources)} DAVIS {args.split} sequences -> "
+        f"{sum(s['split'] == 'train' for s in scenes)} train and "
+        f"{sum(s['split'] == 'test' for s in scenes)} test scenes"
+    )
+    fmts = ["R", "X"] + (["U"] if geometry["tubelet_size"] > 1 else [])
+    report = {
+        "settings": {
+            "size": args.size,
+            "object_size": object_size,
+            "frames": args.frames,
+            "scenes": args.scenes,
+            "tokens_per_clip": args.tokens,
+            "displacements": list(stimuli.DISPLACEMENTS),
+            "directions": stimuli.N_DIRECTIONS,
+            "seed": args.seed,
+            **geometry,
+        },
+        "families": {},
+        "tokens": {},
+    }
+    for family in args.families.split(","):
+        start, data = time.time(), {}
+        for fmt in fmts:
+            data[fmt] = kinematics.collect(
+                features,
+                sources,
+                scenes,
+                family,
+                fmt,
+                size=args.size,
+                n_frames=args.frames,
+                patch_size=geometry["patch_size"],
+                tubelet_size=geometry["tubelet_size"],
+                n_tokens=args.tokens,
+                batch_size=args.batch_size,
+                device=device,
+                seed=args.seed,
+                # the reversed clips are only ever scored, with the R probe
+                splits=("test",) if fmt == "X" else ("train", "test"),
+            )
+            logger.info(f"{family} {fmt}: {len(data[fmt]['scene'])} tokens ({time.time() - start:.0f} s)")
+        report["tokens"][family] = {fmt: int(len(rows["scene"])) for fmt, rows in data.items()}
+        report["families"][family] = without_nan(kinematics.analyse(data, seed=args.seed))
+        for line in kinematics.format_table(report["families"][family], family).split("\n"):
+            logger.info(line)
+    write_report(args, "synthetic", stem, report)
+    return report
+
+
+# --------------------------------------------------------------------------- #
+# C1
+# --------------------------------------------------------------------------- #
+
+
+def run_timescale(args, open_video=timescale.open_with_decord):
+    encoder, geometry, stem, device = load_encoder(args, args.size)
+    weight = video_embedding_weight(encoder)
+    paths = timescale.read_video_list(args.videos)
+    rng = np.random.default_rng(args.seed)
+    order = rng.permutation(len(paths))
+    rows = {"clip": [], "dup": [], "frames": [], "pixels": []}
+    strides, videos, energy = [], [], {s: [] for s in timescale.STRIDES}
+    used, skipped, rates = 0, 0, []
+    for index in order:
+        if used == args.n_videos:
+            break
+        try:
+            clips, fps = timescale.stride_clips(
+                paths[index], n_frames=args.frames, size=args.size, rng=rng, open_video=open_video
+            )
+        except Exception as error:  # an unreadable file must not end the run
+            logger.info(f"skipped {paths[index]}: {error}")
+            skipped += 1
+            continue
+        if clips is None:
+            skipped += 1
+            continue
+        for stride, clip in clips.items():
+            variants = timescale.clip_feature_variants(
+                encoder,
+                clip,
+                geometry["tubelet_size"],
+                args.batch_size,
+                tracking.DTYPES[args.dtype],
+                device,
+            )
+            for name, feature in variants.items():
+                rows[name].append(feature)
+            rows["pixels"].append(timescale.pixel_statistics(clip))
+            strides.append(stride)
+            videos.append(int(index))
+            if weight is not None:
+                energy[stride].append(
+                    timescale.term_energy(weight, stimuli.normalize(clip.to(device)))
+                )
+        used += 1
+        rates.append(fps)
+        if used % 20 == 0:
+            logger.info(f"{used}/{args.n_videos} videos")
+    if used < 10:
+        raise SystemExit(f"only {used} usable videos ({skipped} skipped); need at least 10")
+
+    report = {
+        "settings": {
+            "videos": used,
+            "skipped": skipped,
+            "frames": args.frames,
+            "size": args.size,
+            "strides": list(timescale.STRIDES),
+            "frame_rates": sorted(set(round(r, 2) for r in rates)),
+            "seed": args.seed,
+            **geometry,
+        },
+        "stride_from": {},
+    }
+    logger.info(f"{used} videos, frame rates {report['settings']['frame_rates']}, {skipped} skipped")
+    logger.info(f"{'features':>10} | {'accuracy':>22} | {'log2 stride error, octaves':>28} (training mean)")
+    for name in ("pixels", "frames", "dup", "clip"):
+        if not rows[name]:
+            continue
+        result = timescale.stride_report(np.stack(rows[name]), strides, videos, seed=args.seed)
+        report["stride_from"][name] = result
+        acc, octaves = result["accuracy"], result["log2_stride_error_octaves"]
+        logger.info(
+            f"{name:>10} | {100 * acc['value']:5.1f}% [{100 * acc['low']:4.1f},{100 * acc['high']:5.1f}] | "
+            f"{octaves['value']:6.2f} [{octaves['low']:4.2f},{octaves['high']:5.2f}]"
+            f"         ({result['log2_stride_error_octaves_of_training_mean']:.2f})"
+        )
+    logger.info(f"chance: {100 / len(timescale.STRIDES):.1f}%")
+    if weight is not None:
+        report["embedding_term_variance"] = {}
+        logger.info("variance of the embedding's two terms on these clips:")
+        for stride, pairs in energy.items():
+            average = float(np.mean([p[0] for p in pairs]))
+            difference = float(np.mean([p[1] for p in pairs]))
+            report["embedding_term_variance"][str(stride)] = {
+                "average_term": average,
+                "difference_term": difference,
+                "ratio": difference / average,
+            }
+            logger.info(
+                f"  stride {stride:2d}: difference term / average term = {difference / average:.4f}"
+            )
+    report = without_nan(report)
+    write_report(args, "timescale", stem, report)
+    return report
+
+
+# --------------------------------------------------------------------------- #
+# C2
+# --------------------------------------------------------------------------- #
+
+
+def run_tracking(args):
+    encoder, geometry, stem, device = load_encoder(args, args.short_side)
+    cfg = tracking.resolve_config(
+        {
+            "experiment": {
+                "feature_mode": "clip",
+                "dtype": args.dtype,
+                "data": {"davis_root": args.davis, "split": args.split, "short_side": args.short_side},
+            }
+        }
+    )
+    cfg.update(geometry)
+    has_image = getattr(encoder, "patch_embed_img", None) is not None and args.released is not None
+    codes = args.formats.split(",") if args.formats else list(formats.FORMATS)
+    sequences = read_sequences(args.davis, args.split)
+    if args.sequences:
+        wanted = args.sequences.split(",")
+        missing = sorted(set(wanted) - set(sequences))
+        if missing:
+            raise SystemExit(f"not in the {args.split} split: {missing}")
+        sequences = wanted
+
+    settings = {**cfg, "fps": args.fps, "sequences": sequences}
+    path = os.path.join(args.out, f"g0_tracking_{stem}.json")
+    results = {}
+    if os.path.exists(path) and not args.fresh:
+        # a format takes minutes to half an hour: keep what an earlier,
+        # interrupted call finished, if it was scored under the same settings
+        with open(path, "r") as f:
+            earlier = json.load(f)
+        if earlier.get("settings") == json.loads(json.dumps(settings)):
+            results = {code: row for code, row in earlier["formats"].items() if code in codes}
+            if results:
+                logger.info(f"kept from {path}: {sorted(results)}")
+    for code in codes:
+        if code not in formats.FORMATS:
+            raise SystemExit(f"unknown format {code!r}; known: {sorted(formats.FORMATS)}")
+        if code in results:
+            continue
+        fmt = formats.FORMATS[code]
+        ok, reason = formats.supported(
+            fmt, geometry["tubelet_size"], has_image, formats.can_rescale_time(encoder)
+        )
+        if not ok:
+            logger.info(f"{code} skipped: {reason}")
+            continue
+        stats, clamped, start, records = {}, [], time.time(), []
+
+        def feature_fn(model, frames, settings, fmt=fmt, stats=stats):
+            return formats.tracking_features(
+                model,
+                frames,
+                fmt,
+                patch_size=settings["patch_size"],
+                tubelet_size=settings["tubelet_size"],
+                fps=args.fps,
+                frames_per_clip=settings["frames_per_clip"],
+                batch_size=settings["batch_size"],
+                sliding_batch_size=args.sliding_batch_size,
+                autocast_dtype=tracking.DTYPES[settings["dtype"]],
+                stats=stats,
+            )
+
+        for i, sequence in enumerate(sequences):
+            rows = tracking.evaluate_sequence(encoder, args.davis, sequence, device, cfg, feature_fn)
+            records.extend(rows)
+            clamped.append(stats.get("clamped_share", 0.0))
+            if rows:
+                jf = np.mean([(r["J"] + r["F"]) / 2 for r in rows])
+                logger.info(f"{code} [{i + 1}/{len(sequences)}] {sequence}: J&F {100 * jf:.1f}")
+        summary = tracking.summarize(records)
+        results[code] = {
+            "summary": fmt.summary,
+            "time_scale": stats.get("time_scale", 1.0),
+            "clamped_share": float(np.mean(clamped)) if clamped else 0.0,
+            "seconds": time.time() - start,
+            "scores": summary,
+            "per_object": records,
+        }
+        overall = summary["all"]
+        logger.info(
+            f"{code} ({fmt.summary}): J&F {100 * overall['J&F']:.1f}  J {100 * overall['J']:.1f}  "
+            f"F {100 * overall['F']:.1f}  [{time.time() - start:.0f} s, "
+            f"clamped {100 * results[code]['clamped_share']:.0f}%]"
+        )
+        write_report(
+            args,
+            "tracking",
+            stem,
+            without_nan({"settings": settings, "formats": results, "contrasts": []}),
+        )
+
+    results = {code: results[code] for code in codes if code in results}
+    report = without_nan({"settings": settings, "formats": results, "contrasts": contrasts(results)})
+    logger.info("")
+    logger.info(f"{'format':>6} | {'J&F':>5} | {'small':>5} {'medium':>6} {'large':>5} | fed as")
+    for code, row in results.items():
+        sizes = [
+            f"{100 * row['scores']['by_size'][k]['J&F']:.1f}" if row["scores"]["by_size"][k] else "-"
+            for k in ("small", "medium", "large")
+        ]
+        logger.info(
+            f"{code:>6} | {100 * row['scores']['all']['J&F']:5.1f} | "
+            f"{sizes[0]:>5} {sizes[1]:>6} {sizes[2]:>5} | {row['summary']}"
+        )
+    logger.info("")
+    logger.info("differences (first minus second), 95% interval over videos:")
+    for row in report["contrasts"]:
+        logger.info(
+            f"  {row['a']} - {row['b']}: {row['difference']:+5.1f} [{row['low']:+5.1f}, {row['high']:+5.1f}]"
+            f"  {row['isolates']}"
+        )
+    write_report(args, "tracking", stem, report)
+    return report
+
+
+def contrasts(results, n_boot=2000, seed=0):
+    """Paired J&F differences between formats, in points, with an interval
+    from resampling videos.  One fixed checkpoint, so that interval is the
+    right one: there is no training variance in it to miss."""
+
+    def scores(code):
+        return {(r["sequence"], r["object"]): 50.0 * (r["J"] + r["F"]) for r in results[code]["per_object"]}
+
+    pairs = list(formats.CONTRASTS)
+    others = [code for code in results if code != "F0"]
+    if "F0" in results and others:
+        best = max(others, key=lambda code: results[code]["scores"]["all"]["J&F"])
+        pairs.append((best, "F0", "the best format with temporal input against none"))
+    out = []
+    for a, b, isolates in pairs:
+        if a not in results or b not in results:
+            continue
+        score_a, score_b = scores(a), scores(b)
+        keys = sorted(score_a)
+        diff = np.array([score_a[k] - score_b[k] for k in keys])
+        videos = np.array([k[0] for k in keys])
+        interval = probes.group_bootstrap(lambda pick: float(diff[pick].mean()), videos, n_boot, seed)
+        out.append(
+            {
+                "a": a,
+                "b": b,
+                "isolates": isolates,
+                "difference": interval["value"],
+                "low": interval["low"],
+                "high": interval["high"],
+                "objects": len(keys),
+                "videos": interval["groups"],
+            }
+        )
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# command line
+# --------------------------------------------------------------------------- #
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="part", required=True)
+
+    def common(p):
+        p.add_argument("--run", help="pre-training run folder")
+        p.add_argument("--released", help="a released V-JEPA 2.1 file")
+        p.add_argument("--levjepa", help="folder of a downloaded LeVJEPA model")
+        p.add_argument("--checkpoint", default="latest.pth.tar", help="with --run")
+        p.add_argument("--random-init", action="store_true", help="with --run: untrained weights")
+        p.add_argument("--out", required=True, help="folder for the result file")
+        p.add_argument("--dtype", default="float32", choices=sorted(tracking.DTYPES))
+        p.add_argument("--seed", type=int, default=0)
+
+    p = sub.add_parser("weights", help="part A")
+    common(p)
+    p.set_defaults(fn=run_weights)
+
+    p = sub.add_parser("synthetic", help="part B")
+    common(p)
+    p.add_argument("--davis", required=True, help="DAVIS root: source of images and objects")
+    p.add_argument("--split", default="train", help="DAVIS split the sources come from")
+    p.add_argument("--families", default="pan,object")
+    p.add_argument("--scenes", type=int, default=240)
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--frames", type=int, default=16)
+    p.add_argument("--tokens", type=int, default=8, help="tokens kept per clip")
+    p.add_argument("--object-size", type=int, help="object's long side, px (default 0.375 x size)")
+    p.add_argument("--batch-size", type=int, default=16)
+    p.set_defaults(fn=run_synthetic)
+
+    p = sub.add_parser("timescale", help="part C1")
+    common(p)
+    p.add_argument("--videos", required=True, help="video list (first column: path)")
+    p.add_argument("--n-videos", type=int, default=200)
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--frames", type=int, default=16)
+    p.add_argument("--batch-size", type=int, default=8)
+    p.set_defaults(fn=run_timescale)
+
+    p = sub.add_parser("tracking", help="part C2")
+    common(p)
+    p.add_argument("--davis", required=True, help="DAVIS root")
+    p.add_argument("--split", default="val")
+    p.add_argument("--short-side", type=int, default=480)
+    p.add_argument("--fps", type=float, default=24.0, help="frame rate of the DAVIS frames")
+    p.add_argument("--formats", help="comma-separated codes; default: all that apply")
+    p.add_argument("--sequences", help="comma-separated subset of the split")
+    p.add_argument("--sliding-batch-size", type=int, default=2)
+    p.add_argument("--fresh", action="store_true", help="ignore results of an earlier call")
+    p.set_defaults(fn=run_tracking)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    main()
