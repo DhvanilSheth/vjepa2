@@ -77,6 +77,33 @@ class TimedVideoDataset(VideoDataset if VideoDataset is not None else torch.util
         return frames, timing_item(times, kind)
 
 
+def build_loader(dataset, batch_size, collator, rank, world_size, num_workers, pin_mem, persistent_workers):
+    """(data loader, sampler) around `dataset`, exactly as `make_videodataset`
+    builds them: the weighted sampler when the dataset carries per-sample
+    weights (every shipped config sets `datasets_weights`, so that is the
+    usual case and the one the control arms run with), else the plain
+    distributed sampler."""
+    if getattr(dataset, "sample_weights", None) is not None:
+        from src.datasets.utils.weighted_sampler import DistributedWeightedSampler
+
+        sampler = DistributedWeightedSampler(dataset, num_replicas=world_size, rank=rank, shuffle=True)
+    else:
+        sampler = torch.utils.data.distributed.DistributedSampler(
+            dataset, num_replicas=world_size, rank=rank, shuffle=True
+        )
+    loader = torch.utils.data.DataLoader(
+        dataset,
+        collate_fn=collator,
+        sampler=sampler,
+        batch_size=batch_size,
+        drop_last=True,
+        pin_memory=pin_mem,
+        num_workers=num_workers,
+        persistent_workers=(num_workers > 0) and persistent_workers,
+    )
+    return loader, sampler
+
+
 def init_timed_data(
     batch_size,
     root_path,
@@ -92,12 +119,12 @@ def init_timed_data(
     pin_mem=True,
     persistent_workers=False,
 ):
-    """(data loader, sampler), built like `make_videodataset` does for the
-    cases train.py uses, around a TimedVideoDataset."""
-    if datasets_weights is not None:
-        raise ValueError("interval sampling does not support datasets_weights")
+    """(data loader, sampler) for interval sampling: V-JEPA 2.1's videos,
+    weights, transform, collator and sampler; only the choice of frames, and
+    what travels with them, differ."""
     dataset = TimedVideoDataset(
         data_paths=root_path,
+        datasets_weights=datasets_weights,
         dataset_fpcs=dataset_fpcs,
         fps=interval_settings["reference_fps"],
         frame_step=None,
@@ -105,17 +132,6 @@ def init_timed_data(
         interval_settings=interval_settings,
         tubelet_size=tubelet_size,
     )
-    sampler = torch.utils.data.distributed.DistributedSampler(
-        dataset, num_replicas=world_size, rank=rank, shuffle=True
+    return build_loader(
+        dataset, batch_size, collator, rank, world_size, num_workers, pin_mem, persistent_workers
     )
-    loader = torch.utils.data.DataLoader(
-        dataset,
-        collate_fn=collator,
-        sampler=sampler,
-        batch_size=batch_size,
-        drop_last=True,
-        pin_memory=pin_mem,
-        num_workers=num_workers,
-        persistent_workers=(num_workers > 0) and persistent_workers,
-    )
-    return loader, sampler

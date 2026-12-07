@@ -258,6 +258,85 @@ class TestReadClip(unittest.TestCase):
         self.assertAlmostEqual(static, 0.5)
 
 
+class _Videos(torch.utils.data.Dataset):
+    """Stands in for TimedVideoDataset where no decoder is installed: takes
+    the same arguments and serves random clips with drawn times."""
+
+    def __init__(self, data_paths=None, datasets_weights=None, dataset_fpcs=None, fps=None,
+                 frame_step=None, transform=None, interval_settings=None, tubelet_size=2):  # fmt: skip
+        self.kwargs = dict(data_paths=data_paths, fps=fps, frame_step=frame_step, transform=transform)
+        self.settings, self.tubelet_size, self.fpc = interval_settings, tubelet_size, dataset_fpcs[0]
+        self.sample_weights = None if datasets_weights is None else [datasets_weights[0] / 12] * 12
+
+    def __len__(self):
+        return 12
+
+    def __getitem__(self, index):
+        _, times, kind = intervals.sample_clip(
+            400, 24.0, self.fpc, self.tubelet_size, self.settings, np.random.default_rng(index)
+        )
+        return [torch.zeros(3, self.fpc, 32, 32)], 0, intervals.timing_item(times, kind)
+
+
+class TestLoaderConstruction(unittest.TestCase):
+    """`init_timed_data` with the arguments train.py passes for a real arm.
+    The training-loop tests replace this function, so nothing else calls it."""
+
+    def setUp(self):
+        self._real = data.TimedVideoDataset
+        data.TimedVideoDataset = _Videos
+        self.addCleanup(setattr, data, "TimedVideoDataset", self._real)
+
+    def _arm(self, name):
+        import yaml
+        from pathlib import Path
+
+        path = Path(__file__).resolve().parents[2] / "configs" / "train_3" / "ladder" / f"{name}.yaml"
+        return yaml.safe_load(path.read_text())["data"]
+
+    def _build(self, cfg, **overrides):
+        kwargs = dict(
+            root_path=cfg["datasets"],
+            batch_size=4,
+            dataset_fpcs=cfg["dataset_fpcs"],
+            interval_settings=intervals.resolve_interval_settings(cfg),
+            tubelet_size=cfg["tubelet_size"],
+            transform=None,
+            rank=0,
+            world_size=1,
+            datasets_weights=cfg.get("datasets_weights"),
+            collator=None,
+            num_workers=0,
+            pin_mem=False,
+            persistent_workers=cfg.get("persistent_workers", False),
+        )
+        kwargs.update(overrides)
+        return data.init_timed_data(**kwargs)
+
+    def test_the_shipped_arms_build_a_loader(self):
+        from src.datasets.utils.weighted_sampler import DistributedWeightedSampler
+
+        for name in ("w8-warm-varied", "w9-warm-varied-timed"):
+            cfg = self._arm(name)
+            # every shipped config sets dataset weights; the 2.1 loader then
+            # samples with the weighted sampler, and so must this one
+            self.assertEqual(cfg["datasets_weights"], [1.0], name)
+            loader, sampler = self._build(cfg)
+            self.assertIsInstance(sampler, DistributedWeightedSampler, name)
+            self.assertEqual(loader.dataset.kwargs["fps"], cfg["fps"])
+            self.assertIsNone(loader.dataset.kwargs["frame_step"])
+            clips, labels, timing = next(iter(loader))
+            self.assertEqual(tuple(clips[0].shape), (4, 3, 16, 32, 32))
+            self.assertEqual(tuple(timing[0].shape), (4, 16))  # frame times
+            self.assertEqual(tuple(timing[1].shape), (4, 16))  # native flag, per frame
+            self.assertTrue(loader.drop_last)
+
+    def test_without_weights_the_plain_sampler_is_used(self):
+        loader, sampler = self._build(self._arm("w8-warm-varied"), datasets_weights=None)
+        self.assertIs(type(sampler), torch.utils.data.distributed.DistributedSampler)
+        self.assertIsNone(loader.dataset.sample_weights)
+
+
 class TestDataset(unittest.TestCase):
     @unittest.skipIf(data.VideoDataset is not None, "decord is installed")
     def test_without_a_decoder_the_module_imports_and_says_why_it_cannot_load(self):

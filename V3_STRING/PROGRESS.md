@@ -798,9 +798,16 @@ recoverable from content; it has to be supplied.
    input, so it would be out of distribution in G2. This replaces the earlier
    recommendation of coupled sampling first.
 
-**Limits.** One checkpoint. Translations without blur. Intervals of C1's rows
-are unpaired. The object-against-background AUC is in the JSON and has not
-been read. ViT-L and LeVJEPA have not been run through G0.
+**The clip-mode finding holds for ViT-L** (scored 2026-12-07,
+`vjepa2_1_vitl_dist_vitG_384.pt`): F0 70.8, F2 63.6 (both reproduce the
+probe), F3 71.6, F5 71.2. F3 - F2 = +7.9 [+5.9, +10.1]; F5 - F3 = -0.3
+[-1.4, +0.6]; F3 - F0 = +0.7 [-0.8, +2.4]. Same three conclusions as for
+ViT-B: the loss is one feature for two frames, window placement does not
+matter, temporal context gives no measurable gain.
+
+**Limits.** Parts A, B and C1 on one checkpoint (ViT-B). Translations without
+blur. Intervals of C1's rows are unpaired. The object-against-background AUC
+is in the JSON and has not been read. LeVJEPA has not been run through G0.
 
 ### 8.8 G1 built (2026-12-07): time as an input
 
@@ -820,6 +827,15 @@ octaves).
 Not verified: decoding real files through `TimedVideoDataset`; training speed
 with interval sampling (static clips decode 8 frames, the others 16); anything
 on the GPU.
+
+**First launch, 2026-12-07.** `w9` and `w8` stopped at startup:
+`init_timed_data` refused `datasets_weights`, which every shipped config sets
+(to `[1.0]`). The training-loop tests replace that function with a stand-in,
+so nothing had called it. Fixed: the timed loader now takes the weights and
+uses the weighted sampler exactly as V-JEPA 2.1's loader does, and a test
+builds it from the real arm configs. `w10-warm-anchored`, which uses the 2.1
+loader, started normally (1.94 s per iteration, loss 0.413 after one epoch).
+The timed loader has still not decoded a real file.
 
 **Plan** (revised in 8.9). Preflight, then run `w9-warm-varied-timed`,
 `w8-warm-varied` and `w10-warm-anchored`; score each with `velocity`, with
