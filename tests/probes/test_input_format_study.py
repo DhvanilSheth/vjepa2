@@ -497,6 +497,265 @@ class TestKinematics(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
+# G1: the velocity study, and encoders that take frame times
+# --------------------------------------------------------------------------- #
+
+
+class _SpeedEncoder(torch.nn.Module):
+    """Stand-in with a known answer for the velocity study.  Per token: patch
+    means of Ix*It and Iy*It, and the log of the mean |It| (roughly the log
+    of the displacement).  With `timed`, it is given the frame times and
+    divides It by the interval inside each tubelet, so the same features
+    describe velocity instead."""
+
+    def __init__(self, timed):
+        super().__init__()
+        self.takes_frame_times = timed
+        self.seen = []
+
+    def forward(self, clip, frame_times=None):
+        self.seen.append(frame_times)
+        gray = clip.mean(dim=1)
+        first, second = gray[:, 0::2], gray[:, 1::2]
+        it = second - first
+        if self.takes_frame_times:
+            interval = (frame_times[:, 1::2] - frame_times[:, 0::2]).clamp_min(1e-6)
+            it = it / interval[:, :, None, None]
+        ix = F.pad(first[..., :, 2:] - first[..., :, :-2], (1, 1)) / 2
+        iy = F.pad(first[..., 2:, :] - first[..., :-2, :], (0, 0, 1, 1)) / 2
+        b, t, h, w = it.shape
+        pooled = F.avg_pool2d(torch.stack([ix * it, iy * it, it.abs()], dim=2).reshape(b * t, 3, h, w), 16)
+        pooled = pooled.reshape(b, t, 3, -1).permute(0, 1, 3, 2).reshape(b, -1, 3)
+        return torch.cat([pooled[..., :2], torch.log(pooled[..., 2:] + 1e-8)], dim=-1)
+
+
+class TestVelocityStudy(unittest.TestCase):
+    VELOCITIES = (2.0, 4.0, 8.0, 16.0)  # px per second: displacements of 0.08 to 4 px per frame
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sources = _fake_sources(12)
+        cls.scenes = stimuli.make_scenes(cls.sources, 30, 64, seed=0, n_static=2)
+        cls.conditions = kinematics.velocity_conditions(cls.VELOCITIES, kinematics.INTERVALS, 8, 2)
+        cls.reports, cls.rows, cls.encoders = {}, {}, {}
+        for timed in (False, True):
+            encoder = _SpeedEncoder(timed)
+            cls.encoders[timed] = encoder
+            cls.rows[timed] = kinematics.collect(
+                kinematics.make_feature_fn(encoder),
+                cls.sources,
+                cls.scenes,
+                "pan",
+                "R",
+                size=64,
+                n_frames=8,
+                n_tokens=6,
+                batch_size=32,
+                conditions=cls.conditions,
+            )
+            cls.reports[timed] = kinematics.analyse_velocity(cls.rows[timed], n_boot=200)
+
+    def test_conditions(self):
+        self.assertEqual(len(self.conditions), 4 * 4 * 8 + 4 * 2)
+        self.assertEqual(self.conditions[0], (2.0 / 24, 0, -1, 1 / 24))
+        self.assertEqual(self.conditions[-1], (0.0, -1, 1, 1 / 4))
+        rows = self.rows[False]
+        moving = rows["d"] > 0
+        self.assertTrue(np.allclose(rows["v"][moving] * rows["interval"][moving], rows["d"][moving]))
+        self.assertEqual(sorted(set(np.round(rows["v"][moving]).tolist())), [2.0, 4.0, 8.0, 16.0])
+
+    def test_only_a_timed_encoder_is_given_times_and_they_are_the_frames_times(self):
+        self.assertTrue(all(times is None for times in self.encoders[False].seen))
+        seen = torch.cat(self.encoders[True].seen)
+        self.assertEqual(seen.shape[1], 8)
+        steps = seen[:, 1] - seen[:, 0]
+        drawn = np.unique(np.round(steps.numpy(), 5))
+        self.assertTrue(np.allclose(drawn, sorted(kinematics.INTERVALS), atol=1e-4))
+        self.assertTrue(torch.allclose(seen, torch.arange(8.0)[None] * steps[:, None], atol=1e-6))
+        # duplicated pairs are two samples of one instant
+        encoder = _SpeedEncoder(True)
+        kinematics.collect(
+            kinematics.make_feature_fn(encoder), self.sources, self.scenes[:1], "pan", "U",
+            size=64, n_frames=8, n_tokens=2, conditions=[(1.0, 0, -1, 0.1)],
+        )  # fmt: skip
+        self.assertTrue(torch.allclose(encoder.seen[0][0], torch.tensor([0, 0, 0.2, 0.2, 0.4, 0.4, 0.6, 0.6])))
+        with self.assertRaisesRegex(ValueError, "frame times"):
+            kinematics.collect(
+                kinematics.make_feature_fn(_SpeedEncoder(True)), self.sources, self.scenes[:1], "pan", "R",
+                size=64, n_frames=8, n_tokens=2, displacements=(1.0,), n_static=1,
+            )  # fmt: skip
+
+    def test_displacement_bound(self):
+        # d = 1 is produced by v = 4 at 0.25 s and v = 8 at 0.125 s: an exact
+        # reader of d is half an octave off either way.  d = 3 is unique.
+        d = np.array([1.0, 1.0, 1.0, 1.0, 3.0, 3.0])
+        log_v = np.log2(np.array([4.0, 8.0, 4.0, 8.0, 12.0, 12.0]))
+        everything = np.ones(6, dtype=bool)
+        self.assertAlmostEqual(kinematics.displacement_bound(d, log_v, everything, everything), 2 / 6)
+        self.assertAlmostEqual(kinematics.displacement_bound(d, log_v, everything, d == 3.0), 0.0)
+        self.assertAlmostEqual(kinematics.displacement_bound(d, log_v, everything, d == 1.0), 0.5)
+
+    def test_speed_constancy_needs_the_interval(self):
+        untimed, timed = self.reports[False]["overall"], self.reports[True]["overall"]
+        bound = untimed["log2_v_error_from_d"]
+        self.assertGreater(bound, 0.3)  # the design leaves real ambiguity in d
+        self.assertAlmostEqual(timed["log2_v_error_from_d"], bound)  # same clips, same labels
+        # not told the interval: no better than an exact reader of displacement
+        self.assertGreater(untimed["log2_v_error"], 0.9 * bound)
+        # told the interval: clearly better than the encoder that is not
+        self.assertLess(timed["log2_v_error"], 0.7 * untimed["log2_v_error"])
+        for key, row in self.reports[True]["log2_v_error"].items():
+            self.assertLess(row["high"], self.reports[False]["log2_v_error"][key]["low"], key)
+
+    def test_the_transfer_row_separates_the_two(self):
+        """Fit the readout at 0.25 s, use it at 1/24 s: a displacement reader
+        is off by log2(6) = 2.6 octaves, an encoder with speed constancy by
+        what it is off at 0.25 s."""
+        untimed, timed = self.reports[False], self.reports[True]
+        far, near = min(untimed["log2_v_error_transfer"], key=float), "0.25"
+        self.assertAlmostEqual(untimed["displacement_reader"][far], 2.585, places=2)
+        self.assertAlmostEqual(untimed["displacement_reader"][near], 0.0, places=5)
+        self.assertGreater(untimed["log2_v_error_transfer"][far]["value"], 1.5)
+        self.assertLess(
+            abs(timed["log2_v_error_transfer"][far]["value"] - timed["log2_v_error_transfer"][near]["value"]), 0.2
+        )
+        self.assertLess(timed["log2_v_error_transfer"][far]["value"], 0.8)
+
+    def test_every_interval_takes_a_turn_and_the_slope_tells_the_two_apart(self):
+        untimed, timed = self.reports[False], self.reports[True]
+        keys = sorted(untimed["transfer"], key=float)
+        self.assertEqual(len(keys), len(kinematics.INTERVALS))
+        self.assertEqual(untimed["log2_v_error_transfer"], untimed["transfer"]["0.25"])
+        for fitted in keys:
+            self.assertEqual(sorted(untimed["transfer"][fitted], key=float), keys)
+            # a reader of displacement: slope near 1; speed constancy: near 0
+            self.assertGreater(untimed["transfer_slope"][fitted]["low"], 0.6, fitted)
+            self.assertLess(abs(timed["transfer_slope"][fitted]["value"]), 0.25, fitted)
+            self.assertLess(timed["transfer_slope"][fitted]["high"], untimed["transfer_slope"][fitted]["low"])
+        # both directions: fitted at the smallest interval and used at the
+        # largest is as wrong for the displacement reader as the reverse
+        small, large = keys[0], keys[-1]
+        self.assertGreater(untimed["transfer"][small][large]["value"], 1.5)
+        self.assertGreater(untimed["transfer"][large][small]["value"], 1.5)
+        self.assertLess(timed["transfer"][small][large]["value"], 0.8)
+        text = kinematics.format_velocity_table(untimed, "pan")
+        self.assertIn("slope 0 = speed constancy", text)
+        # slope 0 counts only with a low error: the timed stand-in is well
+        # below the error of always answering the mean, on the diagonal
+        baseline = timed["overall"]["log2_v_error_of_training_mean"]
+        self.assertGreater(baseline, 0.8)
+        for fitted in keys:
+            self.assertLess(timed["transfer"][fitted][fitted]["value"], 0.6 * baseline, fitted)
+
+    def test_an_encoder_without_velocity_has_slope_zero_and_the_error_of_the_mean(self):
+        """Why slope 0 is not enough: features that carry no motion give a
+        readout that answers the mean, which has no slope either."""
+        rows = {k: v.copy() for k, v in self.rows[False].items()}
+        rows["output"] = np.random.default_rng(0).normal(size=rows["output"].shape).astype(np.float32)
+        report = kinematics.analyse_velocity(rows, n_boot=100)
+        baseline = report["overall"]["log2_v_error_of_training_mean"]
+        for fitted, entry in report["transfer_slope"].items():
+            self.assertLess(abs(entry["value"]), 0.2, fitted)
+            self.assertGreater(report["transfer"][fitted][fitted]["value"], 0.9 * baseline, fitted)
+
+    def test_what_each_encoder_can_and_cannot_read(self):
+        untimed, timed = self.reports[False], self.reports[True]
+        for key in untimed["direction_error_deg"]:
+            self.assertLess(untimed["direction_error_deg"][key]["value"], 45.0, key)
+            self.assertLess(timed["direction_error_deg"][key]["value"], 45.0, key)
+            # displacement is what the untimed encoder sees
+            self.assertLess(untimed["log2_d_error"][key]["value"], untimed["log2_v_error"][key]["value"], key)
+        self.assertEqual(sorted(untimed["log2_v_error_transfer"]), sorted(untimed["log2_v_error"]))
+        # fitted at 0.25 s only, the untimed readout is wrong elsewhere by
+        # about the ratio of the intervals: log2(0.25 * 24) = 2.6 octaves at 1/24 s
+        far = min(untimed["log2_v_error_transfer"], key=float)  # the 1/24 s row
+        self.assertAlmostEqual(float(far), 1 / 24, places=4)
+        self.assertGreater(untimed["log2_v_error_transfer"][far]["value"], 1.5)
+        self.assertLess(timed["log2_v_error_transfer"][far]["value"], 1.0)
+
+    def test_table(self):
+        text = kinematics.format_velocity_table(self.reports[True], "pan")
+        # a header and one row per interval, twice: the joint table and the transfer matrix
+        self.assertEqual(sum("|" in line for line in text.split("\n")), 2 * (1 + len(kinematics.INTERVALS)))
+        self.assertIn("from displacement alone", text)
+
+
+class _RecordingTimedEncoder(_PoolingEncoder):
+    """A pooling encoder that insists on frame times and remembers them."""
+
+    takes_frame_times = True
+
+    def __init__(self, tubelet_size=2):
+        super().__init__(tubelet_size)
+        self.seen = []
+
+    def forward(self, clip, frame_times=None):
+        if frame_times is None:
+            raise ValueError("frame_times")
+        self.seen.append(frame_times.clone())
+        return super().forward(clip)
+
+
+class TestFrameTimesInTheProbes(unittest.TestCase):
+    def setUp(self):
+        self.frames = _index_frames()  # 11 frames
+        self.encoder = _RecordingTimedEncoder()
+
+    def _times(self, code, **kwargs):
+        self.encoder.seen.clear()
+        feats = formats.tracking_features(
+            self.encoder, self.frames, formats.FORMATS[code], frames_per_clip=4, fps=4, **kwargs
+        )
+        self.assertEqual(feats.shape[0], 11)
+        return torch.cat(self.encoder.seen)
+
+    def test_each_format_reports_the_true_time_of_every_fed_frame(self):
+        # frame mode: one instant, fed twice
+        self.assertTrue(torch.equal(self._times("F0"), torch.zeros(11, 2)))
+        # clip mode at 4 fps: 0.25 s apart; the padded tail stands still
+        clip = self._times("F2")
+        self.assertEqual(clip[0].tolist(), [0.0, 0.25, 0.5, 0.75])
+        self.assertEqual(clip[2].tolist(), [0.0, 0.25, 0.5, 0.5])  # frames 8, 9, 10, (10)
+        # block windows, each frame fed twice: pairs share a time
+        block = self._times("F3")
+        self.assertEqual(block[0].tolist(), [t for k in range(8) for t in (k / 4, k / 4)])
+        self.assertEqual(block[1][:8].tolist(), [2.0, 2.0, 2.25, 2.25, 2.5, 2.5, 2.5, 2.5])
+        # a window around every frame: frame numbers / fps, clamped frames keep their time
+        sliding = self._times("F5")
+        self.assertEqual(sliding[6].tolist(), [t for k in range(2, 10) for t in (k / 4, k / 4)])
+        self.assertEqual(sliding[0][:10].tolist(), [0.0] * 10)
+        # real pairs at the trained interval: 0.25 s inside a token, 0.5 s between tokens
+        pairs = self._times("F7")
+        self.assertEqual(pairs[4].tolist(), [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25])
+
+    def test_index_rescaling_is_not_offered_to_a_timed_encoder(self):
+        ok, reason = formats.supported(formats.FORMATS["F4"], 2, False, True, takes_frame_times=True)
+        self.assertFalse(ok)
+        self.assertIn("frame times", reason)
+        self.assertTrue(formats.supported(formats.FORMATS["F3"], 2, False, True, takes_frame_times=True)[0])
+        self.assertTrue(formats.supported(formats.FORMATS["F4"], 2, False, True)[0])
+
+    def test_the_tracking_probe_and_the_stride_study_supply_times(self):
+        feats = tracking.frame_features(self.encoder, self.frames, "frame", batch_size=4)
+        self.assertEqual(feats.shape[0], 11)
+        self.assertTrue(all(torch.equal(t, torch.zeros_like(t)) for t in self.encoder.seen))
+        self.encoder.seen.clear()
+        tracking.frame_features(self.encoder, self.frames, "clip", frames_per_clip=4, fps=24.0)
+        self.assertTrue(torch.allclose(self.encoder.seen[0], torch.arange(4.0)[None] / 24))
+        with self.assertRaisesRegex(ValueError, "frame times"):
+            tracking.encode(self.encoder, torch.zeros(1, 3, 2, 16, 16))
+        # an encoder that does not take times is called exactly as before
+        self.assertEqual(tracking.encode(_PoolingEncoder(), torch.zeros(1, 3, 2, 16, 16), [0.0, 0.0]).shape[1], 1)
+
+        self.encoder.seen.clear()
+        variants = timescale.clip_feature_variants(self.encoder, torch.rand(3, 8, 32, 32), 2, interval_s=0.125)
+        self.assertEqual(sorted(variants), ["clip", "dup", "frames"])
+        self.assertEqual(self.encoder.seen[0][0].tolist(), [0.125 * i for i in range(8)])
+        self.assertEqual(self.encoder.seen[1][0].tolist(), [0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75])
+        self.assertTrue(torch.equal(self.encoder.seen[2], torch.zeros_like(self.encoder.seen[2])))
+
+
+# --------------------------------------------------------------------------- #
 # part C2
 # --------------------------------------------------------------------------- #
 

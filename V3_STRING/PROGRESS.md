@@ -612,6 +612,7 @@ Meta's models see 16-frame windows; LeVJEPA sees 8-frame windows
 | `w0-warm-control-seed1239` | 66.3 | 60.4 | `w0-warm-control` 66.0 / 60.5 |
 | `w5-warm-frames` | 66.0 | 59.8 | the two warm controls |
 | `n1-dyt` | 18.7 | 17.7 | broken run |
+| `t5-frames-weighted` (scored 2026-12-04) | 33.6 | 33.9 | `t3-frames` 33.1 / 31.2; `a0-control` 34.9 / 35.0, `-s2` 32.3 / 32.4 |
 
 - The two regulariser runs hold ranks 1 and 2 of the 13 healthy from-scratch
   frame scores (rank 1 and tied 2 in clip). Under exchangeability of the 13
@@ -622,6 +623,13 @@ Meta's models see 16-frame windows; LeVJEPA sees 8-frame windows
   below the from-scratch pair's 2.6.
 - `w5-warm-frames` is inside the control pair in frame mode and 0.6 to 0.7
   below both in clip mode: the same sign as `t3-frames` from scratch.
+- `t5-frames-weighted` is +0.5 (frame) and +2.7 (clip) on `t3-frames`, and lies
+  between the two controls in both modes. The clip gain has the size of the
+  gap between the two identical control runs (2.6), from one run per arm, so
+  it is not established. It is the direction expected if the weights undo
+  what whole-time-step masking costs; it is not above `a0-control`, so it
+  gives no support to weighting over V-JEPA's own masks.
+  `w7-warm-frames-weighted` had not been run as of 2026-12-04.
 
 **Validity review.** Statements made earlier in this file that do not hold:
 
@@ -684,6 +692,208 @@ Masking and loss stay V-JEPA 2.1's until the input is right. Order: G0
 (measure the released model), G1 (9,000 updates from Meta's ViT-B, three
 arms: fixed interval; varied, not supplied; varied and supplied), G2
 (tracking in a corrected clip format, and retention), G3 (masking).
+
+### 8.7 G0 on Meta's ViT-B (run 2026-12-04, read 2026-12-07)
+
+Checkpoint `vjepa2_1_vitb_dist_vitG_384.pt`. Design and reading guide:
+`G0_DESIGN.md`. F0 and F2 reproduce the probe's 68.9 and 62.3, as required.
+
+**A. The tubelet embedding.** ||Wd|| / ||Ws|| = 0.69 (per channel
+0.56 / 0.69 / 0.79); cosine between the two frames' filters 0.44. On real
+SA-V frame pairs the variance of the difference term against the average
+term is 0.20 at stride 1 (24 fps), 0.34, 0.47, 0.68 at stride 6 (the trained
+interval) and 0.90 at stride 12. The tubelet is not a temporal average; the
+composition of a token changes by a factor of 3.4 between 24 fps and the
+trained interval, and the difference term is exactly zero in frame mode.
+Image tokenizer against 2 Ws: cosine 0.71, norm ratio 0.70.
+
+**B. Motion probes on rendered clips** (80 test scenes; direction error in
+degrees, chance 90; R real pairs, U duplicated pairs).
+
+| d px/frame | pan R | pan U | object R | object U |
+|---|---|---|---|---|
+| 0.25 | 41.7 | 76.1 | 32.0 | 73.7 |
+| 0.5 | 28.3 | 52.3 | 23.8 | 51.0 |
+| 1 | 20.7 | 30.9 | 20.4 | 33.7 |
+| 2 | 16.8 | 21.9 | 18.7 | 24.1 |
+| 4 | 13.1 | 16.4 | 15.5 | 21.3 |
+| 8 | 10.7 | 14.7 | 12.7 | 18.8 |
+| 16 | 9.3 | 13.0 | 10.0 | 15.6 |
+| 32 | 8.7 | 11.4 | 10.4 | 17.1 |
+
+- At the encoder output a single token linearly encodes the direction of
+  motion over the whole range tested, 0.25 to 32 px per frame, with no upper
+  limit found. Reversing the clip turns the decoded direction by 180 degrees
+  (errors against the turned target equal the R column).
+- Displacement magnitude decodes to 0.37 to 0.76 octaves (training-mean
+  baseline 0.5 to 3.5). Moving against static: AUC 0.96 at 0.25 px, at least
+  0.99 from 0.5 px.
+- R against U: the within-tubelet difference carries most of the signal
+  below about 1 px per frame; from 2 px up, attention between tokens carries
+  it and the two formats are within 3 to 7 degrees.
+- At the patch-embedding output nothing decodes linearly (pan at chance).
+  The prediction that direction would decode there for small d was wrong:
+  Wd(xa - xb) is about -d . Wd grad(x), bilinear in displacement and image
+  gradient, so direction is not a linear function of one token at that depth.
+
+**C1. Stride from real video** (200 SA-V videos, 5 strides, chance 20%).
+
+| Features | Accuracy | log2-stride error, octaves |
+|---|---|---|
+| pixel statistics | 37.3% [32.0, 43.0] | 0.88 |
+| frames encoded one by one | 20.7% [18.3, 23.0] | 1.07 (training mean: 1.07) |
+| duplicated pairs | 42.3% [36.7, 48.3] | 0.78 |
+| clip as sampled | 44.0% [39.0, 49.0] | 0.76 |
+
+The encoder knows the sampling interval about as well as raw frame
+differences do, and single frames carry nothing. The interval is not
+recoverable from content; it has to be supplied.
+
+**C2. Tracking under nine input formats** (DAVIS 2017 val, J&F).
+
+| Format | J&F | Fed as |
+|---|---|---|
+| F0 | 68.9 | one frame, duplicated into a tubelet (frame mode) |
+| F1 | 68.9 | one frame through the image tokenizer |
+| F2 | 62.3 | block windows of 16 consecutive frames, real pairs (clip mode) |
+| F3 | 69.1 | block windows of 8 frames, each fed twice |
+| F4 | 67.6 | F3, temporal positions rescaled to trained units |
+| F5 | 69.3 | 8 frames around t, each fed twice |
+| F6 | 68.5 | F5, temporal positions rescaled |
+| F7 | 38.0 | 4 tokens at 0.5 s spacing, real pairs 0.25 s apart |
+| F8 | 68.1 | 4 tokens at 0.5 s spacing, each frame fed twice |
+
+| Contrast | Difference [95% over videos] |
+|---|---|
+| F3 - F2 | +6.8 [+4.4, +9.6] |
+| F5 - F3 | +0.2 [-1.7, +1.9] |
+| F4 - F3 | -1.5 [-4.0, +0.7] |
+| F6 - F5 | -0.7 [-2.0, +0.6] |
+| F8 - F5 | -1.2 [-2.5, +0.1] |
+| F7 - F8 | -30.1 [-34.4, -26.4] |
+| F1 - F0 | +0.0 [-0.7, +0.8] |
+| F5 - F0 | +0.4 [-0.8, +1.6] |
+
+- The whole clip-mode loss comes from real frame pairs inside a tubelet: one
+  feature for two frames. Feeding each frame twice in the same windows
+  recovers it (F3). Window placement, the frame-rate mismatch of the context
+  and the units of temporal position do not matter measurably.
+- At the trained interval a token is useless as a per-frame feature (F7,
+  38.0): it describes two instants 0.25 s apart.
+- Temporal context, fed so that it does no harm, does not help tracking
+  either (F5 - F0 = +0.4 [-0.8, +1.6]). Label-propagation tracking is
+  insensitive to this model's temporal input.
+- **From now on clip-mode tracking means F3**; F2 is retired as a defective
+  format.
+
+**What G0 settles for G1.**
+
+1. Supply the within-tubelet interval from the first version: Wd is a real
+   displacement sensor.
+2. No upper limit on the interval comes from decodability; use the native
+   interval up to 0.5 s.
+3. Decouple the two intervals. Per-frame readout needs a within-tubelet
+   interval of zero with real time between tokens (F3, F5); coupled sampling
+   (token spacing = twice the within-tubelet interval) never produces that
+   input, so it would be out of distribution in G2. This replaces the earlier
+   recommendation of coupled sampling first.
+
+**Limits.** One checkpoint. Translations without blur. Intervals of C1's rows
+are unpaired. The object-against-background AUC is in the JSON and has not
+been read. ViT-L and LeVJEPA have not been run through G0.
+
+### 8.8 G1 built (2026-12-07): time as an input
+
+Code: `app/vjepa_3/models/utils/timing.py`, `intervals.py`, `data.py`; the
+encoder, predictor, wrappers and `train.py` pass frame times through; arms
+`w8-warm-varied` and `w9-warm-varied-timed`; the `velocity` subcommand of the
+input-format study. Description and reading guide: `README.md` §9.13.
+
+Verified locally (CPU, untrained and stand-in models): defaults remain
+bit-identical to V-JEPA 2.1; a timed model on a reference clip equals the
+plain model exactly; the varied-only arm equals the default run bit for bit
+when the clips do not depend on the drawn times (so times do not leak into an
+untimed model); the velocity study separates a stand-in that is told the
+interval from one that is not (transfer error at 1/24 s: 0.36 against 2.1
+octaves).
+
+Not verified: decoding real files through `TimedVideoDataset`; training speed
+with interval sampling (static clips decode 8 frames, the others 16); anything
+on the GPU.
+
+**Plan** (revised in 8.9). Preflight, then run `w9-warm-varied-timed`,
+`w8-warm-varied` and `w10-warm-anchored`; score each with `velocity`, with
+tracking in formats F0, F3 and F5, and with `timescale`. One seed per arm
+first: the transfer slope is an effect of order 1, not of tenths.
+
+**Read alongside: CleanJepa** (github.com/HappyFox001/CleanJepa, MIT, created
+2026-11-30). Plain-PyTorch reimplementations of JEPAs and latent world models
+(LeWM, LpWM, DINO-WM, VICReg, token, V-JEPA 2-AC, I-JEPA, V-JEPA, LeWAM, SADL,
+INTACT, DSReg, SplitJEPA) and Grid9, a six-level planning benchmark that
+trains in minutes on one consumer GPU. Relevant to us: (a) its V-JEPA recipe
+notes the same loader quirk we found, that the official code cuts masks to a
+common length by keeping the first k indices; (b) time enters as a fixed
+`--frameskip` and integer positions, as in V-JEPA: no time input there either;
+(c) its small worlds with known state are the cheap, many-seed test bench our
+5-hour runs lack: interval conditioning could be tried there in minutes.
+
+### 8.9 Two outside reviews of G1, and what changed (2026-12-07)
+
+**The point that matters most.** A prediction task inside one clip is
+invariant to rescaling time: with evenly spaced tokens, interpolating or
+extrapolating a hidden token needs index ratios only. The earlier claim, that
+predicting across varied gaps forces a velocity code in physical units, was
+too strong. G1 as built gives ACCESS to time and requires RATIOS of intervals;
+`w9` may use the supplied time and still fail the speed-constancy test.
+
+**Accepted and built.**
+
+- Token spacing is embedded next to the within-tubelet interval (the rotary
+  encoding cannot resolve it at fine spacing).
+- Anchor loss to the frozen initial encoder on natively sampled clips, and
+  `w10-warm-anchored` to test it alone. It replaces LoRA as the first control
+  of drift: it keeps the full capacity of the model.
+- Velocity probe: transfer between every pair of intervals, in both
+  directions, and the slope metric. The joint fit is reported and explicitly
+  not evidence.
+- Preflight reports the gradient reaching the new parameters.
+
+**Checked and found already true.** The predictor receives token times and
+intervals for context and target tokens. New parameters sit in their own
+optimizer groups at the full learning rate and stay still during the encoder
+freeze. The rotary rotation is computed in float32 in every precision.
+
+**Rejected, with the reason.**
+
+- A gain on the tubelet's difference term: right only for sub-pixel motion,
+  amplifies noise; with all weights trainable the network can learn the
+  content-dependent version.
+- "Static pairs should be static videos": a static pair is a frame fed twice
+  on a moving video, the input per-frame readout needs (G0: 69.1 against 62.3).
+- "Replay of the native objective removes the drift": our control is 100%
+  native and drifts; the distilled ViT-B's own objective cannot be replayed.
+- Probe leaks through the frame boundary or one texture: the pan stimulus is
+  an infinite reflected plane, readouts are per token, sources are natural
+  frames split by sequence.
+
+**Deferred.** A fourth arm with whole time-steps hidden (needs an untimed
+twin to attribute anything). LoRA (if built: attention and MLP). A probe
+variant with motion blur at a FIXED exposure, which is the physically right
+model for strided sampling and gives a real cue to velocity.
+
+**Open risk.** Fine-scale temporal resolution of the rotary encoding (two
+useful frequency pairs at 1/24 s spacing).
+
+**Designed, not built: canonical-interval targets.** To force absolute units,
+make the target independent of how the context was sampled. The student sees
+a clip with whatever intervals were drawn. For every token time, the teacher
+sees a frame pair at one fixed reference interval (0.2667 s) starting at that
+time. The target's difference term is then v x reference interval, so to
+predict it from a context whose own interval was D the predictor has to
+divide by D, which it is given. This is MV-JEPA's held-out view applied to
+time. Cost: the loader decodes a second set of frames per clip (up to 16
+more), the same crop and flip must be applied to both sets, and the teacher's
+forward runs on the second set. To be written up for review before coding.
 
 ## 9. Next steps, in order
 

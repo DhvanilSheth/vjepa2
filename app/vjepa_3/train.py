@@ -26,10 +26,14 @@ from app.vjepa_3.diagnostics import gaussian_floor, isotropy_report
 from app.vjepa_3.masks import build_mask_collator
 from app.vjepa_3.models.utils.masks_dist import compute_mask_distance
 from app.vjepa_3.models.utils.modules import Lambda_LinearWarmupHold
+from app.vjepa_3.data import init_timed_data
+from app.vjepa_3.intervals import resolve_interval_settings, timing_summary
 from app.vjepa_3.pretrained import load_pretrained_encoder
+from app.vjepa_3.anchor import anchor_distance
 from app.vjepa_3.regularizers import gather_reg_tokens, resolve_regularizer
 from app.vjepa_3.transforms import make_transforms
 from app.vjepa_3.utils import (
+    NEW_ENCODER_PARAM_TAG,
     init_opt,
     init_video_model,
     lambda_warmup_iters,
@@ -144,6 +148,12 @@ def main(args, resume_preempt=False):
     pred_ffn_type = cfgs_model.get("pred_ffn_type", None)
     norm_type = cfgs_model.get("norm_type", None)
     norm_out_type = cfgs_model.get("norm_out_type", None)
+    # -- V-JEPA 3 (G1) time as an input (models/utils/timing.py).  Both
+    #    switches off => frame times are neither loaded into nor read by the
+    #    models: V-JEPA 2.1.
+    time_positions = cfgs_model.get("time_positions", False)
+    interval_embedding = cfgs_model.get("interval_embedding", False)
+    time_unit_s = cfgs_model.get("time_unit_s", 0.5333)
     lambda_value_img = cfgs_model.get("lambda_value_img", 0.0)
     lambda_value_vid = cfgs_model.get("lambda_value_vid", 0.0)
     n_registers_predictor = cfgs_model.get("n_registers_predictor", 0)
@@ -208,6 +218,15 @@ def main(args, resume_preempt=False):
     #    their yaml said; keep it False for any arm compared with them, since
     #    kept-alive workers draw a different augmentation and mask stream.
     persistent_workers = cfgs_data.get("persistent_workers", False)
+    # -- V-JEPA 3 (G1): which frames make a clip, and whether their times
+    #    travel with it (app/vjepa_3/intervals.py).  None => 2.1's loader.
+    interval_settings = resolve_interval_settings(cfgs_data)
+    models_take_times = bool(time_positions or interval_embedding)
+    if models_take_times and interval_settings is None:
+        raise ValueError(
+            "model.time_positions / model.interval_embedding need the time of every frame: "
+            "set data.interval_sampling to 'reference' or 'varied'"
+        )
 
     # -- IMG DATA
     cfgs_img_data = args.get("img_data")
@@ -248,6 +267,14 @@ def main(args, resume_preempt=False):
         num_slices=cfgs_loss.get("reg_num_slices", 1024),
     )
     reg_max_tokens = cfgs_loss.get("reg_max_tokens", 4096)
+    # -- V-JEPA 3 (G1): anchor to the encoder the run started from.  On clips
+    #    sampled the way V-JEPA 2.1 samples them, the encoder's output is held
+    #    to that of a frozen copy of its initial weights.  A released ViT-B
+    #    was distilled from ViT-G; continuing it with its own EMA as teacher
+    #    lets it slide (68.9 -> 66.0 on DAVIS in 9,000 iterations).  0 = off.
+    anchor_weight = float(cfgs_loss.get("anchor_weight", 0.0) or 0.0)
+    if anchor_weight < 0:
+        raise ValueError(f"loss.anchor_weight must be >= 0, got {anchor_weight}")
 
     # -- OPTIMIZATION
     cfgs_opt = args.get("optimization")
@@ -474,6 +501,29 @@ def main(args, resume_preempt=False):
             ("%.4f", "share_above_half"),
         )
 
+    # -- V-JEPA 3 (G1): what the interval sampler actually drew, every
+    #    iteration, so a run can be checked against its settings.
+    timing_logger = None
+    if interval_settings is not None and rank == 0:
+        timing_logger = CSVLogger(
+            os.path.join(folder, f"timing_r{rank}.csv"),
+            ("%d", "epoch"),
+            ("%d", "itr"),
+            ("%.4f", "pair_interval_s"),
+            ("%.4f", "token_spacing_s"),
+            ("%.3f", "share_static"),
+        )
+
+    anchor_logger = None
+    if anchor_weight > 0 and rank == 0:
+        anchor_logger = CSVLogger(
+            os.path.join(folder, f"anchor_r{rank}.csv"),
+            ("%d", "epoch"),
+            ("%d", "itr"),
+            ("%.4e", "loss_anchor"),
+            ("%.3f", "share_anchored"),
+        )
+
     reg_logger = None
     if regularizer is not None and rank == 0:
         reg_logger = CSVLogger(
@@ -526,6 +576,9 @@ def main(args, resume_preempt=False):
         pred_ffn_type=pred_ffn_type,
         norm_type=norm_type,
         norm_out_type=norm_out_type,
+        time_positions=time_positions,
+        interval_embedding=interval_embedding,
+        time_unit_s=time_unit_s,
     )
     if pretrained_encoder is not None:
         load_pretrained_encoder(encoder, pretrained_encoder, pretrained_encoder_key)
@@ -534,6 +587,14 @@ def main(args, resume_preempt=False):
             "the predictor starts untrained"
         )
     target_encoder = copy.deepcopy(encoder)
+    # -- V-JEPA 3 (G1): the anchor is the encoder as it is NOW, after any
+    #    released weights were loaded and before any step.  It is never
+    #    updated, never saved, and a resumed run rebuilds it the same way.
+    anchor_encoder = None
+    if anchor_weight > 0:
+        anchor_encoder = copy.deepcopy(encoder).eval()
+        for p in anchor_encoder.parameters():
+            p.requires_grad_(False)
 
     if compile_model:
         logger.info("Compiling encoder, target_encoder, and predictor.")
@@ -563,24 +624,44 @@ def main(args, resume_preempt=False):
     )
 
     # -- init data-loaders/samplers
-    (unsupervised_loader, unsupervised_sampler) = init_data(
-        data=dataset_type,
-        root_path=dataset_paths,
-        batch_size=batch_size,
-        training=True,
-        # clip_len=clip_len,
-        dataset_fpcs=dataset_fpcs,
-        fps=fps,
-        transform=transform,
-        rank=data_rank,
-        world_size=data_world_size,
-        datasets_weights=datasets_weights,
-        collator=mask_collator,
-        num_workers=num_workers,
-        pin_mem=pin_mem,
-        persistent_workers=persistent_workers,
-        log_dir=None,
-    )
+    if interval_settings is not None:
+        # -- V-JEPA 3 (G1): same videos, transform and collator; the frames
+        #    are chosen by app/vjepa_3/intervals.py and arrive with their times.
+        (unsupervised_loader, unsupervised_sampler) = init_timed_data(
+            root_path=dataset_paths,
+            batch_size=batch_size,
+            dataset_fpcs=dataset_fpcs,
+            interval_settings=interval_settings,
+            tubelet_size=tubelet_size,
+            transform=transform,
+            rank=data_rank,
+            world_size=data_world_size,
+            datasets_weights=datasets_weights,
+            collator=mask_collator,
+            num_workers=num_workers,
+            pin_mem=pin_mem,
+            persistent_workers=persistent_workers,
+        )
+        logger.info(f"interval sampling: {interval_settings}")
+    else:
+        (unsupervised_loader, unsupervised_sampler) = init_data(
+            data=dataset_type,
+            root_path=dataset_paths,
+            batch_size=batch_size,
+            training=True,
+            # clip_len=clip_len,
+            dataset_fpcs=dataset_fpcs,
+            fps=fps,
+            transform=transform,
+            rank=data_rank,
+            world_size=data_world_size,
+            datasets_weights=datasets_weights,
+            collator=mask_collator,
+            num_workers=num_workers,
+            pin_mem=pin_mem,
+            persistent_workers=persistent_workers,
+            log_dir=None,
+        )
     try:
         _dlen = len(unsupervised_loader)
     except Exception:
@@ -671,7 +752,12 @@ def main(args, resume_preempt=False):
     # -- V-JEPA 3: which optimizer groups hold encoder parameters, found by
     #    identity AFTER any resume (load_state_dict replaces the group dicts,
     #    so a tag stored on a group would not survive it).
-    _encoder_param_ids = {id(p) for p in encoder.parameters()}
+    #    Parameters that are NEW in a warm-started encoder (G1's interval
+    #    embedding, which init_opt puts in a group of its own) are left out:
+    #    `encoder_lr_scale` protects released weights, and these have none.
+    _encoder_param_ids = {
+        id(p) for n, p in encoder.named_parameters() if NEW_ENCODER_PARAM_TAG not in n
+    }
     encoder_group_indices = [
         i
         for i, group in enumerate(optimizer.param_groups)
@@ -784,9 +870,16 @@ def main(args, resume_preempt=False):
 
             def load_clips():
                 all_clips, all_masks_enc, all_masks_pred, all_weights = [], [], [], []
+                all_times, all_native = [], []
                 for fpc_sample in sample:
                     udata, masks_enc, masks_pred = fpc_sample[:3]
                     all_clips += [udata[0][0].to(device, non_blocking=True)]
+                    # -- V-JEPA 3 (G1): with interval sampling the third item
+                    #    of a sample is the time of every frame, [B, T] seconds
+                    #    (app/vjepa_3/data.py); 2.1 has frame numbers there.
+                    if interval_settings is not None:
+                        all_times += [udata[2][0].float().to(device, non_blocking=True)]
+                        all_native += [udata[2][1][:, 0].bool().to(device, non_blocking=True)]
                     all_masks_enc += [
                         [m.to(device, non_blocking=True) for m in masks_enc]
                     ]
@@ -803,9 +896,14 @@ def main(args, resume_preempt=False):
                             for w in weights
                         ]
                     ]
-                return all_clips, all_masks_enc, all_masks_pred, all_weights
+                return all_clips, all_masks_enc, all_masks_pred, all_weights, all_times, all_native
 
-            clips, masks_enc, masks_pred, target_weights = load_clips()
+            clips, masks_enc, masks_pred, target_weights, clip_times, clip_native = load_clips()
+            # None unless the models take frame times: an arm that only varies
+            # the sampling loads the times and does not show them to the model.
+            frame_times = clip_times if models_take_times else None
+            if timing_logger is not None:
+                timing_logger.log(epoch + 1, itr, *timing_summary(clip_times[0], tubelet_size))
             data_elapsed_time_ms = (time.time() - itr_start_time) * 1000.0
 
             if sync_gc and (itr + 1) % GARBAGE_COLLECT_ITR_FREQ == 0:
@@ -820,6 +918,7 @@ def main(args, resume_preempt=False):
             )
             diag_stats = {}
             reg_stats = {}
+            anchor_stats = {}
             global_itr = epoch * ipe + itr
 
             def train_step():
@@ -831,7 +930,9 @@ def main(args, resume_preempt=False):
 
                 def forward_target(c, embed_dim=embed_dim_encoder):
                     with torch.no_grad():
-                        h = target_encoder(c, gram_mode=False, training_mode=True)
+                        h = target_encoder(
+                            c, gram_mode=False, training_mode=True, frame_times=frame_times
+                        )
                         if diag_due:
                             # Last deep-supervision level of the first clip
                             # group, BEFORE the loss-side F.layer_norm below:
@@ -866,9 +967,15 @@ def main(args, resume_preempt=False):
                     if img_temporal_dim_size is not None:
                         if clips[0].shape[2] == img_temporal_dim_size:
                             modality = "image"
-                    z = encoder(clips, masks_enc, gram_mode=False, training_mode=True)
+                    z = encoder(
+                        clips,
+                        masks_enc,
+                        gram_mode=False,
+                        training_mode=True,
+                        frame_times=frame_times,
+                    )
                     z_pred, z_context = predictor(
-                        z, masks_enc, masks_pred, mod=modality
+                        z, masks_enc, masks_pred, mod=modality, frame_times=frame_times
                     )
                     if normalize_predictor:
                         z_pred = normalize_nested(z_pred, embed_dim)
@@ -962,6 +1069,35 @@ def main(args, resume_preempt=False):
                         else:
                             lambda_value_step = lambda_value
                         loss += loss_context * lambda_value_step
+
+                    # -- V-JEPA 3 (G1): optional anchor to the initial encoder
+                    #    on natively sampled clips (all clips when there is
+                    #    no interval sampling).  The frozen copy sees the same
+                    #    visible tokens as the encoder.  If it takes frame
+                    #    times it is given the evenly spaced reference grid,
+                    #    on which it computes exactly what the released model
+                    #    computes with integer positions.
+                    if anchor_encoder is not None:
+                        native = (
+                            clip_native
+                            if interval_settings is not None
+                            else [torch.ones(len(c), dtype=torch.bool, device=device) for c in clips]
+                        )
+                        grid = None
+                        if models_take_times:
+                            grid = [
+                                (time_unit_s / tubelet_size)
+                                * torch.arange(c.shape[2], device=device, dtype=torch.float32)[None].expand(len(c), -1)
+                                for c in clips
+                            ]
+                        with torch.no_grad():
+                            anchored = anchor_encoder(
+                                clips, masks_enc, gram_mode=False, training_mode=True, frame_times=grid
+                            )
+                        loss_anchor, share = anchor_distance(z_enc, anchored, native)
+                        anchor_stats["loss"] = float(loss_anchor.detach())
+                        anchor_stats["share"] = share
+                        loss = loss + anchor_weight * loss_anchor
 
                     # -- V-JEPA 3: optional regulariser on the encoder tokens.
                     #    Skipped entirely when off, so the default path is
@@ -1087,6 +1223,8 @@ def main(args, resume_preempt=False):
                 )
                 if reg_stats and reg_logger is not None:
                     reg_logger.log(epoch + 1, itr, reg_stats["main"], reg_stats["reg"])
+                if anchor_stats and anchor_logger is not None:
+                    anchor_logger.log(epoch + 1, itr, anchor_stats["loss"], anchor_stats["share"])
                 if weight_logger is not None:
                     sent = torch.cat(
                         [w.flatten() for group in target_weights for w in group if w is not None]

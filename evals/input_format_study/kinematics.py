@@ -32,6 +32,7 @@ import numpy as np
 import torch
 
 from evals.input_format_study import probes, stimuli
+from evals.video_tracking_frozen.eval import encode
 
 DEPTHS = ("embed", "output")
 TRANSFER_FIT = (1.0, 2.0, 4.0)
@@ -51,17 +52,15 @@ def make_feature_fn(encoder, autocast_dtype=None):
         )
 
     @torch.no_grad()
-    def features(clip):
+    def features(clip, frame_times=None):
+        """`frame_times` [B, T] seconds reaches only an encoder that takes
+        frame times (V-JEPA 3 G1); such an encoder cannot be run without."""
         captured.clear()
-        with torch.autocast(
-            device_type=clip.device.type,
-            dtype=autocast_dtype,
-            enabled=autocast_dtype is not None,
-        ):
-            output = encoder(clip)
+        output = encode(encoder, clip, frame_times, autocast_dtype)
         embed = captured.get("embed")
-        return {"output": output.float(), "embed": None if embed is None else embed.float()}
+        return {"output": output, "embed": None if embed is None else embed.float()}
 
+    features.takes_frame_times = bool(getattr(encoder, "takes_frame_times", False))
     return features
 
 
@@ -70,6 +69,14 @@ def scene_conditions(displacements, n_directions, n_static):
     each displacement in each direction, then `n_static` static clips."""
     moving = [(d, k, -1) for d in displacements for k in range(n_directions)]
     return moving + [(0.0, -1, j) for j in range(n_static)]
+
+
+def velocity_conditions(velocities, intervals, n_directions, n_static):
+    """(d, direction index, static variant, interval) for the velocity study:
+    every velocity (px per second) at every sampling interval (seconds), so
+    d = v * interval; then `n_static` static clips per interval."""
+    moving = [(v * dt, k, -1, dt) for dt in intervals for v in velocities for k in range(n_directions)]
+    return moving + [(0.0, -1, j, dt) for dt in intervals for j in range(n_static)]
 
 
 def _render(family, fmt, sources, scene, condition, size, n_frames, tubelet_size, device):
@@ -109,8 +116,17 @@ def collect(
     device="cpu",
     seed=0,
     splits=("train", "test"),
+    conditions=None,
+    frame_interval_s=None,
 ):
     """Token features for every clip of every scene.
+
+    `conditions` replaces the default displacement grid; a condition's fourth
+    entry, if present, is the interval between sampled frames in seconds.
+    `frame_interval_s` is that interval for conditions without one.  The
+    interval is recorded per row ("interval", and "v" = d / interval) and,
+    for an encoder that takes frame times, turned into the times of the fed
+    frames.  For any other encoder it is a label only: the clip depends on d.
 
     Returns a dict of arrays, one row per kept token:
       embed, output  [n, D] float32 (embed is absent if the encoder has none)
@@ -124,18 +140,24 @@ def collect(
     The tokens kept from a clip depend on (seed, scene, condition) only, not
     on the format, so R, U and X are probed at the same places.
     """
-    conditions = scene_conditions(displacements, n_directions, n_static)
+    if conditions is None:
+        conditions = scene_conditions(displacements, n_directions, n_static)
+    takes_times = getattr(features, "takes_frame_times", False)
     rows = {
-        key: [] for key in ("embed", "output", "scene", "test", "d", "direction", "object", "token")
+        key: []
+        for key in (
+            "embed", "output", "scene", "test", "d", "direction", "object", "token", "interval", "v"
+        )  # fmt: skip
     }
-    pending = []  # (clip, token index tensor, meta rows)
+    pending = []  # (clip, token index tensor, meta rows, frame times)
 
     def flush():
         if not pending:
             return
         clips = stimuli.normalize(torch.stack([item[0] for item in pending]))
-        out = features(clips)
-        for b, (_, token_index, meta) in enumerate(pending):
+        times = torch.stack([item[3] for item in pending]).to(clips.device) if takes_times else None
+        out = features(clips, times)
+        for b, (_, token_index, meta, _) in enumerate(pending):
             for depth in DEPTHS:
                 if out[depth] is not None:
                     rows[depth].append(out[depth][b, token_index].cpu().numpy())
@@ -149,9 +171,17 @@ def collect(
         if family == "object" and scene["object"] is None:
             continue
         for c, condition in enumerate(conditions):
+            interval = condition[3] if len(condition) > 3 else frame_interval_s
+            if takes_times and interval is None:
+                raise ValueError(
+                    "this encoder takes frame times: give the interval between sampled frames "
+                    "(frame_interval_s, or use the velocity study)"
+                )
+            condition = condition[:3]
             clip, alpha = _render(
                 family, fmt, sources, scene, condition, size, n_frames, tubelet_size, device
             )
+            frame_times = stimuli.format_times(fmt, n_frames, tubelet_size) * (interval or 0.0)
             rng = np.random.default_rng([seed, scene["id"], c])
             n_all = (n_frames // tubelet_size) * (size // patch_size) ** 2
             if family == "pan":
@@ -175,8 +205,12 @@ def collect(
                 "direction": np.full(len(chosen), condition[1], dtype=np.int64),
                 "object": on_object,
                 "token": chosen.astype(np.int64),
+                "interval": np.full(len(chosen), np.nan if interval is None else interval, dtype=np.float32),
+                "v": np.full(
+                    len(chosen), np.nan if not interval else condition[0] / interval, dtype=np.float32
+                ),
             }
-            pending.append((clip, torch.as_tensor(chosen, device=device), meta))
+            pending.append((clip, torch.as_tensor(chosen, device=device), meta, frame_times))
             if len(pending) == batch_size:
                 flush()
     flush()
@@ -401,4 +435,232 @@ def format_table(report, family):
                 f"{value(cell('R', 'magnitude_error_octaves_of_training_mean'), 7)} | "
                 f"{value(cell('R', 'moving_auc'), 6)} {value(cell('U', 'moving_auc'), 6)}"
             )
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- #
+# the velocity study (experiment G1)
+# --------------------------------------------------------------------------- #
+
+VELOCITIES = (6.0, 12.0, 24.0, 48.0, 96.0, 192.0)  # px per second
+INTERVALS = (1 / 24, 1 / 12, 1 / 6, 1 / 4)  # seconds between sampled frames
+REFERENCE_INTERVAL = 1 / 4
+
+
+def displacement_bound(d, log_v, fit, at):
+    """Mean absolute error, in octaves, of the best readout of log2(v) that
+    sees the displacement d exactly and nothing else: for every d, the median
+    log2(v) among the fitting rows with that d.
+
+    An encoder that is not told the sampling interval sees d only (the clip
+    for (v, D) is the clip for (v D / D', D')), so no readout of its features
+    can do better than this on average.
+    """
+    keys = np.round(np.log2(np.maximum(d, 1e-9)), 4)
+    table = {key: float(np.median(log_v[fit & (keys == key)])) for key in np.unique(keys[fit])}
+    overall = float(np.median(log_v[fit]))
+    predicted = np.array([table.get(key, overall) for key in keys[at]])
+    return float(np.abs(predicted - log_v[at]).mean()) if at.any() else float("nan")
+
+
+def analyse_velocity(rows, n_directions=stimuli.N_DIRECTIONS, n_boot=1000, seed=0, depth="output"):
+    """Speed constancy: can ONE linear readout give the physical velocity of
+    a token's content whatever the sampling interval?
+
+    Per interval, on the test scenes:
+      direction_error_deg     ridge onto (cos, sin), fitted on all intervals;
+      log2_v_error            ridge onto log2(v), fitted on all intervals;
+      log2_v_error_from_d     the bound of `displacement_bound`;
+      log2_v_error_transfer   the same readout fitted at the reference
+                              interval only;
+      displacement_reader     what that transfer error is for an encoder
+                              that reads displacement: |log2(interval /
+                              reference)|, 2.6 octaves at 1/24 s;
+      log2_d_error            ridge onto log2(d): displacement, which every
+                              encoder can see;
+      log2_interval_error     ridge onto log2(interval): is the interval
+                              itself in the features?
+
+      transfer                {fitted interval: {tested interval: error}}:
+                              the readout fitted at one interval only;
+      transfer_slope          {fitted interval: slope of the signed error
+                              against log2(tested / fitted interval)}: 0 for
+                              speed constancy, 1 for a reader of displacement.
+
+    HOW TO READ IT.  Only the transfer counts as evidence.  A readout fitted
+    at a single interval cannot learn to subtract log2(interval), which is
+    constant there; if it is right at other intervals, the encoder normalised
+    by the interval itself.  Speed constancy is BOTH of: an error on the
+    diagonal (fitted and tested at the same interval) well below
+    overall["log2_v_error_of_training_mean"], and a slope near 0 in every
+    row, in both directions.  A slope near 1 is displacement.  Slope 0 alone
+    means nothing: a readout that always answers the mean has slope 0, and
+    that is what an encoder without any velocity information gives.  The gap
+    between slope 0 and slope 1 at the extremes is 2.6 octaves, against the
+    0.4 or so a magnitude probe is off by in the best case (PROGRESS.md 8.7).
+
+    The joint fit (log2_v_error) is NOT evidence of that: log2(v) = log2(d) -
+    log2(interval) is linear, so where both are decodable (and the interval
+    always is, for an encoder that is given it) a readout shown every
+    interval does the subtraction itself.  It says the information is
+    present, nothing more.
+    """
+    x_all = rows[depth]
+    train = rows["test"] == 0
+    test = ~train
+    use = (rows["d"] > 0) & (rows["object"] == 1)
+    validation = np.zeros(len(train), dtype=bool)
+    validation[train] = _validation_scenes(rows["scene"][train], seed=seed)
+    fit = train & ~validation
+    x = probes.scale(x_all, probes.fit_scaler(x_all[fit & use]))
+    intervals = sorted(set(np.round(rows["interval"][use], 6).tolist()))
+    angles = _angles(rows["direction"], n_directions)
+    log_v = np.log2(np.where(use, rows["v"], 1.0).astype(np.float64))
+    log_d = np.log2(np.where(use, rows["d"], 1.0).astype(np.float64))
+    log_dt = np.log2(np.where(use, rows["interval"], 1.0).astype(np.float64))
+
+    def per_interval(fn):
+        return {f"{dt:g}": fn(np.isclose(rows["interval"], dt)) for dt in intervals}
+
+    def scene_error(errors):
+        return per_interval(
+            lambda at: probes.bootstrap_mean(
+                probes.group_reduce(errors[at & use & test], rows["scene"][at & use & test], np.mean),
+                n_boot,
+                seed,
+            )
+        )
+
+    def fitted_error(target, fit_rows):
+        model, _ = probes.ridge_select(
+            x[fit_rows & use], target[fit_rows & use], x[validation & use], target[validation & use]
+        )
+        errors = np.full(len(x), np.nan)
+        errors[use] = np.abs(probes.ridge_predict(x[use], model)[:, 0] - target[use])
+        return scene_error(errors)
+
+    out = {"tokens": {"train": int((train & use).sum()), "test": int((test & use).sum())}}
+    targets = np.stack([np.cos(angles), np.sin(angles)], axis=1)
+    direction_model, _ = probes.ridge_select(
+        x[fit & use], targets[fit & use], x[validation & use], targets[validation & use]
+    )
+    direction = np.full(len(x), np.nan)
+    direction[use] = probes.angular_error_deg(probes.ridge_predict(x[use], direction_model), angles[use])
+    out["direction_error_deg"] = per_interval(
+        lambda at: probes.bootstrap_mean(
+            probes.group_reduce(direction[at & use & test], rows["scene"][at & use & test]), n_boot, seed
+        )
+    )
+    out["log2_v_error"] = fitted_error(log_v, fit)
+    out["log2_v_error_from_d"] = per_interval(
+        lambda at: displacement_bound(rows["d"], log_v, fit & use, at & use & test)
+    )
+    # -- the evidence: a readout fitted at ONE interval, used at every other.
+    #    At a single interval log2(interval) is constant, so the readout
+    #    cannot learn to subtract it; if it is still right elsewhere, the
+    #    encoder did the normalising.  Every interval takes a turn as the one
+    #    fitted at, so both directions are covered: from large displacements
+    #    (motion between tokens) to small (inside a tubelet) and back.
+    out["transfer"], out["transfer_slope"] = {}, {}
+    scored = np.flatnonzero(use & test)
+    for dt_fit in intervals:
+        at_fit = np.isclose(rows["interval"], dt_fit)
+        if not ((fit & use & at_fit).any() and (validation & use & at_fit).any()):
+            continue
+        model, _ = probes.ridge_select(
+            x[fit & use & at_fit],
+            log_v[fit & use & at_fit],
+            x[validation & use & at_fit],
+            log_v[validation & use & at_fit],
+        )
+        signed = np.full(len(x), np.nan)
+        signed[use] = probes.ridge_predict(x[use], model)[:, 0] - log_v[use]
+        key = f"{dt_fit:g}"
+        out["transfer"][key] = scene_error(np.abs(signed))
+        # slope of the signed error against log2(test interval / fitted
+        # interval): 0 for speed constancy, 1 for a reader of displacement,
+        # whose answer is log2(d) - log2(fitted interval)
+        shift = log_dt - np.log2(dt_fit)
+
+        def slope(pick, signed=signed, shift=shift):
+            rows_ = scored[pick]
+            centred = shift[rows_] - shift[rows_].mean()
+            denominator = float((centred**2).sum())
+            return float((centred * signed[rows_]).sum() / denominator) if denominator > 0 else float("nan")
+
+        out["transfer_slope"][key] = probes.group_bootstrap(
+            slope, rows["scene"][scored], min(n_boot, 300), seed
+        )
+    reference_key = f"{REFERENCE_INTERVAL:g}"
+    if reference_key in out["transfer"]:
+        out["log2_v_error_transfer"] = out["transfer"][reference_key]
+    out["displacement_reader"] = per_interval(
+        lambda at: float(np.abs(log_dt[at & use] - np.log2(REFERENCE_INTERVAL)).mean())
+    )
+    out["log2_d_error"] = fitted_error(log_d, fit)
+    out["log2_interval_error"] = fitted_error(log_dt, fit)
+    out["log2_interval_error_of_training_mean"] = per_interval(
+        lambda at: float(np.abs(log_dt[at & use & test] - log_dt[fit & use].mean()).mean())
+    )
+    pooled = test & use
+    out["overall"] = {
+        "log2_v_error": float(
+            np.mean([row["value"] for row in out["log2_v_error"].values() if row["groups"]])
+        ),
+        "log2_v_error_from_d": displacement_bound(rows["d"], log_v, fit & use, pooled),
+        # what a readout that always answers the training mean is off by: an
+        # encoder with no velocity information sits here, with slope 0
+        "log2_v_error_of_training_mean": float(np.abs(log_v[pooled] - log_v[fit & use].mean()).mean()),
+    }
+    return out
+
+
+def format_velocity_table(report, family):
+    lines = [
+        f"\n{family}: one readout for every interval; errors in octaves unless marked",
+        f"{'interval s':>10} | {'dir deg':>7} | {'log2 v':>17} | {'from d only':>11} | "
+        f"{'transfer':>8} {'(d reader)':>10} | {'log2 d':>6} | {'log2 interval':>13} {'(mean)':>7}",
+    ]
+    lines.append("-" * len(lines[-1]))
+
+    def number(table, key, digits=2):
+        entry = (table or {}).get(key)
+        value = entry["value"] if isinstance(entry, dict) else entry
+        return "-" if value is None else f"{value:.{digits}f}"
+
+    for key, row in report["log2_v_error"].items():
+        spread = "-" if row["low"] is None else f"[{row['low']:.2f},{row['high']:.2f}]"
+        lines.append(
+            f"{key:>10} | {number(report['direction_error_deg'], key, 1):>7} | "
+            f"{number(report['log2_v_error'], key):>5} {spread:>11} | "
+            f"{number(report['log2_v_error_from_d'], key):>11} | "
+            f"{number(report.get('log2_v_error_transfer'), key):>8} "
+            f"{number(report['displacement_reader'], key):>10} | "
+            f"{number(report['log2_d_error'], key):>6} | "
+            f"{number(report['log2_interval_error'], key):>13} "
+            f"{number(report['log2_interval_error_of_training_mean'], key):>7}"
+        )
+    overall = report["overall"]
+    lines.append(
+        f"all intervals: log2 v error {overall['log2_v_error']:.2f}, "
+        f"from displacement alone {overall['log2_v_error_from_d']:.2f}"
+    )
+    keys = list(report.get("transfer", {}))
+    if keys:
+        lines.append("")
+        lines.append(
+            "readout fitted at ONE interval (rows), used at each (columns): log2 v error, octaves; "
+            "slope 0 = speed constancy, 1 = displacement"
+        )
+        lines.append(
+            f"(always answering the mean is off by {overall['log2_v_error_of_training_mean']:.2f}: "
+            "slope 0 counts only where the diagonal is well below that)"
+        )
+        lines.append(f"{'fitted at':>10} | " + " ".join(f"{k:>9}" for k in keys) + " | slope [95%]")
+        for fitted in keys:
+            cells = " ".join(f"{number(report['transfer'][fitted], k):>9}" for k in keys)
+            entry = report["transfer_slope"][fitted]
+            spread = "-" if entry["low"] is None else f"[{entry['low']:+.2f},{entry['high']:+.2f}]"
+            value = "-" if entry["value"] is None else f"{entry['value']:+.2f}"
+            lines.append(f"{fitted:>10} | {cells} | {value} {spread}")
     return "\n".join(lines)

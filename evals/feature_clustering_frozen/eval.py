@@ -101,6 +101,9 @@ def encoder_kwargs_from_pretrain(cfg, resolution, frames_per_clip):
         ffn_type=model.get("ffn_type", None),
         norm_type=model.get("norm_type", None),
         norm_out_type=model.get("norm_out_type", None),
+        time_positions=model.get("time_positions", False),
+        interval_embedding=model.get("interval_embedding", False),
+        time_unit_s=model.get("time_unit_s", 0.5333),
     )
 
 

@@ -12,6 +12,7 @@ from timm.layers import drop_path
 
 from app.vjepa_3.models.utils.ffn import GLU_GATES, MLP_ACTS
 from app.vjepa_3.models.utils.string import apply_string
+from app.vjepa_3.models.utils.timing import gather_positions
 
 
 # -- V-JEPA 3: default RoPE base ("max wavelength").  V-JEPA 2.1 hardcoded
@@ -379,6 +380,7 @@ class RoPEAttention(nn.Module):
         W_patches=None,
         return_attn=False,
         string_P=None,
+        time_pos=None,
     ):
         B, N, C = x.size()
         N_ctx = N - self.n_registers
@@ -418,6 +420,14 @@ class RoPEAttention(nn.Module):
         #    the 16f -> 64f shift between the pretrain and cooldown recipes
         #    (8 vs 32 temporal positions through the same frequency table).
         #    Applied BEFORE interpolate_rope, which only touches h/w.
+        # -- V-JEPA 3 (G1): temporal positions from the clip's own frame times.
+        #    `d_mask` so far is the integer time-step of every token; with
+        #    `time_pos` [B, T'] it becomes that time-step's position in
+        #    seconds / time_unit (models/utils/timing.py).  None (the default)
+        #    leaves the integer index: the V-JEPA 2.1 path, untouched.
+        if time_pos is not None:
+            d_mask = gather_positions(time_pos, d_mask, self.num_heads)
+
         if self.rope_temporal_scale != 1.0:
             d_mask = d_mask * self.rope_temporal_scale
 
@@ -657,6 +667,7 @@ class Block(nn.Module):
         return_attn=False,
         mode="video",
         string_P=None,
+        time_pos=None,
     ):
         # -- V-JEPA 3: string_P arrives at FORWARD time, not construction time.
         #    Unlike rope_theta (a Block.__init__ param), the orthogonal basis is
@@ -672,6 +683,7 @@ class Block(nn.Module):
                 W_patches=W_patches,
                 return_attn=return_attn,
                 string_P=string_P,
+                time_pos=time_pos,
             )
         else:
             y = self.attn(self.norm1(x))

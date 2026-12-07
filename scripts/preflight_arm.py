@@ -69,7 +69,10 @@ def one_step(cfg_path, folder, tiny=False, batch_size=2):
         {
             "data": {"batch_size": batch_size, "num_workers": 0, "pin_mem": False},
             "meta": {"dtype": "float32", "sigreg_diag_freq": 0, "load_checkpoint": False},
-            "optimization": {"epochs": 1, "ipe": 1},
+            # No encoder freeze: a warm-start arm keeps the encoder still for
+            # its first iterations, and a frozen encoder has no gradient to
+            # inspect.  What is checked is the gradient it WILL receive.
+            "optimization": {"epochs": 1, "ipe": 1, "freeze_encoder_iters": 0},
             # Full context-loss weight from the first step.  In a real run it
             # is ramped in later; here it must be on, or half of the loss
             # would go unchecked.
@@ -116,6 +119,26 @@ def summarize(grads):
     }
 
 
+NEW_PARAMETER_TAG = "interval_embed."
+
+
+def new_parameters(arm):
+    """Gradient size of parameters an arm ADDS to the model (G1's interval
+    embedding), per model: {label: {parameter name: gradient rms}}.
+
+    Such a module starts as a no-op: its last layer is zero.  At the first
+    step that layer must receive a gradient (or the module can never wake),
+    and the layer before it receives none yet (it sits behind the zero)."""
+    return {
+        label: {
+            name: float(grad.double().square().mean().sqrt())
+            for name, grad in arm["grads"][label].items()
+            if NEW_PARAMETER_TAG in name
+        }
+        for label in ("encoder", "predictor")
+    }
+
+
 def new_share(arm, control, label):
     """||g_arm - g_control|| / ||g_control|| when the two start identical, else None."""
     a, c = arm["init"][label], control["init"][label]
@@ -150,6 +173,10 @@ def check(arm, control):
                 f"{100 * a['below_eps']:.0f}% of {label} gradient elements are below Adam's "
                 f"epsilon (control: {100 * c['below_eps']:.0f}%)"
             )
+    for label, grads in new_parameters(arm).items():
+        last = [rms for name, rms in grads.items() if name.endswith("fc2.weight")]
+        if last and not (last[0] > ADAM_EPS):
+            problems.append(f"the {label}'s new interval embedding receives no gradient: it cannot wake")
     return rows, problems
 
 
@@ -192,6 +219,10 @@ def main(argv=None):
                     f"  {label:10s} {rms:10.3g} {ratio:10.3g}x {100 * below:9.1f}% "
                     f"{100 * below_c:9.1f}% {share_text}"
                 )
+            for label, grads in new_parameters(arm).items():
+                for pname, rms in grads.items():
+                    if pname.endswith("weight"):
+                        print(f"  new       {label}.{pname.split('.', 1)[-1]:<28s} grad rms {rms:.3g}")
             if problems:
                 failed += 1
                 for problem in problems:

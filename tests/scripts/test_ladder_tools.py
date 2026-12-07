@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+import torch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -165,6 +166,32 @@ class TestPreflight(unittest.TestCase):
         # an arm with different parameters has no comparable start
         dyt = {row[0]: row for row in preflight.check(self.arms["n1-dyt"], self.control)[0]}
         self.assertIsNone(dyt["encoder"][5])
+
+    def test_new_parameters_of_a_timed_arm_are_reported_and_must_get_a_gradient(self):
+        """G1's interval embedding starts as a no-op: its last layer is zero.
+        At the first step that layer gets a gradient and the one behind it
+        does not; an arm where the last layer gets none can never wake."""
+        import yaml
+
+        ladder = REPO_ROOT / "configs" / "train_3" / "ladder"
+        cfg = yaml.safe_load((ladder / "w9-warm-varied-timed.yaml").read_text())
+        cfg["meta"]["pretrained_encoder"] = None  # the released file is not on this machine
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "timed.yaml"
+            path.write_text(yaml.safe_dump(cfg))
+            arm = preflight.one_step(path, Path(tmp) / "run", tiny=True)
+        new = preflight.new_parameters(arm)
+        for label in ("encoder", "predictor"):
+            self.assertGreater(new[label][next(k for k in new[label] if k.endswith("fc2.weight"))], 1e-8, label)
+            self.assertEqual(new[label][next(k for k in new[label] if k.endswith("fc1.weight"))], 0.0, label)
+        self.assertEqual(preflight.new_parameters(self.control), {"encoder": {}, "predictor": {}})
+        _, problems = preflight.check(arm, self.control)
+        self.assertFalse(any("cannot wake" in p for p in problems))
+        dead = {"loss": arm["loss"], "init": arm["init"], "grads": {
+            label: {k: (torch.zeros_like(g) if "interval_embed.fc2" in k else g) for k, g in grads.items()}
+            for label, grads in arm["grads"].items()}}  # fmt: skip
+        _, problems = preflight.check(dead, self.control)
+        self.assertEqual(sum("cannot wake" in p for p in problems), 2)
 
     def test_the_control_against_itself_is_a_clean_pass(self):
         rows, problems = preflight.check(self.control, self.control)

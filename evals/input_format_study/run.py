@@ -14,6 +14,9 @@ linear probes.  Four subcommands, one per part of the design:
                  duplicated tubelets
   timescale  C1  what real-video features say about the sampling stride
   tracking   C2  DAVIS tracking under nine ways of feeding the same frames
+  velocity   G1  one linear readout of velocity for several sampling
+                 intervals (speed constancy): the test of a model that is
+                 given the time of every frame
 
 Each takes the encoder like the tracking probe does (--released FILE,
 --run FOLDER or --levjepa FOLDER) and writes one JSON file into --out.
@@ -149,6 +152,11 @@ def run_weights(args):
 def run_synthetic(args):
     encoder, geometry, stem, device = load_encoder(args, args.size)
     features = kinematics.make_feature_fn(encoder, tracking.DTYPES[args.dtype])
+    if features.takes_frame_times and args.interval is None:
+        raise SystemExit(
+            "this encoder takes frame times: give --interval (seconds between sampled frames), "
+            "or use the `velocity` subcommand, which covers several intervals"
+        )
     object_size = args.object_size or round(0.375 * args.size)  # 96 px on a 256 px canvas
     sources = stimuli.load_davis_sources(args.davis, split=args.split, object_long_side=object_size)
     scenes = stimuli.make_scenes(sources, args.scenes, args.size, seed=args.seed)
@@ -168,6 +176,7 @@ def run_synthetic(args):
             "displacements": list(stimuli.DISPLACEMENTS),
             "directions": stimuli.N_DIRECTIONS,
             "seed": args.seed,
+            "interval_s": args.interval,
             **geometry,
         },
         "families": {},
@@ -192,6 +201,7 @@ def run_synthetic(args):
                 seed=args.seed,
                 # the reversed clips are only ever scored, with the R probe
                 splits=("test",) if fmt == "X" else ("train", "test"),
+                frame_interval_s=args.interval,
             )
             logger.info(f"{family} {fmt}: {len(data[fmt]['scene'])} tokens ({time.time() - start:.0f} s)")
         report["tokens"][family] = {fmt: int(len(rows["scene"])) for fmt, rows in data.items()}
@@ -199,6 +209,71 @@ def run_synthetic(args):
         for line in kinematics.format_table(report["families"][family], family).split("\n"):
             logger.info(line)
     write_report(args, "synthetic", stem, report)
+    return report
+
+
+# --------------------------------------------------------------------------- #
+# G1: speed constancy
+# --------------------------------------------------------------------------- #
+
+
+def run_velocity(args):
+    """The primary measurement of experiment G1.  The same physical
+    velocities are rendered at several sampling intervals; one linear readout
+    is asked for the velocity at all of them (kinematics.analyse_velocity).
+    An encoder that is not told the interval cannot beat the bound "from
+    displacement alone"; one that is told can."""
+    encoder, geometry, stem, device = load_encoder(args, args.size)
+    features = kinematics.make_feature_fn(encoder, tracking.DTYPES[args.dtype])
+    object_size = args.object_size or round(0.375 * args.size)
+    sources = stimuli.load_davis_sources(args.davis, split=args.split, object_long_side=object_size)
+    scenes = stimuli.make_scenes(sources, args.scenes, args.size, seed=args.seed, n_static=args.static)
+    conditions = kinematics.velocity_conditions(
+        kinematics.VELOCITIES, kinematics.INTERVALS, stimuli.N_DIRECTIONS, args.static
+    )
+    logger.info(
+        f"encoder takes frame times: {features.takes_frame_times}; "
+        f"{len(scenes)} scenes x {len(conditions)} clips"
+    )
+    report = {
+        "settings": {
+            "size": args.size,
+            "object_size": object_size,
+            "frames": args.frames,
+            "scenes": args.scenes,
+            "tokens_per_clip": args.tokens,
+            "velocities_px_per_s": list(kinematics.VELOCITIES),
+            "intervals_s": list(kinematics.INTERVALS),
+            "directions": stimuli.N_DIRECTIONS,
+            "takes_frame_times": features.takes_frame_times,
+            "seed": args.seed,
+            **geometry,
+        },
+        "families": {},
+    }
+    for family in args.families.split(","):
+        start = time.time()
+        rows = kinematics.collect(
+            features,
+            sources,
+            scenes,
+            family,
+            "R",
+            size=args.size,
+            n_frames=args.frames,
+            patch_size=geometry["patch_size"],
+            tubelet_size=geometry["tubelet_size"],
+            n_tokens=args.tokens,
+            batch_size=args.batch_size,
+            device=device,
+            seed=args.seed,
+            conditions=conditions,
+        )
+        logger.info(f"{family}: {len(rows['scene'])} tokens ({time.time() - start:.0f} s)")
+        report["families"][family] = without_nan(kinematics.analyse_velocity(rows, seed=args.seed))
+        for line in kinematics.format_velocity_table(report["families"][family], family).split("\n"):
+            logger.info(line)
+    write_report(args, "velocity", stem, report)
     return report
 
 
@@ -238,6 +313,7 @@ def run_timescale(args, open_video=timescale.open_with_decord):
                 args.batch_size,
                 tracking.DTYPES[args.dtype],
                 device,
+                interval_s=stride / fps,
             )
             for name, feature in variants.items():
                 rows[name].append(feature)
@@ -347,7 +423,11 @@ def run_tracking(args):
             continue
         fmt = formats.FORMATS[code]
         ok, reason = formats.supported(
-            fmt, geometry["tubelet_size"], has_image, formats.can_rescale_time(encoder)
+            fmt,
+            geometry["tubelet_size"],
+            has_image,
+            formats.can_rescale_time(encoder),
+            getattr(encoder, "takes_frame_times", False),
         )
         if not ok:
             logger.info(f"{code} skipped: {reason}")
@@ -493,7 +573,24 @@ def build_parser():
     p.add_argument("--tokens", type=int, default=8, help="tokens kept per clip")
     p.add_argument("--object-size", type=int, help="object's long side, px (default 0.375 x size)")
     p.add_argument("--batch-size", type=int, default=16)
+    p.add_argument(
+        "--interval", type=float, help="seconds between sampled frames, for an encoder that takes frame times"
+    )
     p.set_defaults(fn=run_synthetic)
+
+    p = sub.add_parser("velocity", help="G1: one velocity readout for several sampling intervals")
+    common(p)
+    p.add_argument("--davis", required=True, help="DAVIS root: source of images and objects")
+    p.add_argument("--split", default="train", help="DAVIS split the sources come from")
+    p.add_argument("--families", default="pan,object")
+    p.add_argument("--scenes", type=int, default=120)
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--frames", type=int, default=16)
+    p.add_argument("--tokens", type=int, default=8, help="tokens kept per clip")
+    p.add_argument("--static", type=int, default=4, help="static clips per scene and interval")
+    p.add_argument("--batch-size", type=int, default=16)
+    p.add_argument("--object-size", type=int, help="object's long side, px (default 0.375 x size)")
+    p.set_defaults(fn=run_velocity)
 
     p = sub.add_parser("timescale", help="part C1")
     common(p)

@@ -18,6 +18,13 @@ from app.vjepa_3.models.utils.modules import DEFAULT_ROPE_THETA, Block
 from app.vjepa_3.models.utils.norms import build_norm_layer
 from app.vjepa_3.models.utils.patch_embed import PatchEmbed, PatchEmbed3D
 from app.vjepa_3.models.utils.string import CayleySTRING
+from app.vjepa_3.models.utils.timing import (
+    IntervalEmbedding,
+    repeat_to_batch,
+    time_positions,
+    token_spacing,
+    token_timing,
+)
 
 
 class VisionTransformer(nn.Module):
@@ -75,6 +82,11 @@ class VisionTransformer(nn.Module):
         #    following norm_type.
         norm_type=None,
         norm_out_type=None,
+        # -- V-JEPA 3 (G1) time as an input (models/utils/timing.py).  Both
+        #    off => the forward pass ignores frame times: V-JEPA 2.1.
+        time_positions=False,
+        interval_embedding=False,
+        time_unit_s=0.5333,
         **kwargs,
     ):
         super().__init__()
@@ -188,6 +200,20 @@ class VisionTransformer(nn.Module):
         self.init_std = init_std
         self.apply(self._init_weights)
         self._rescale_blocks()
+
+        # -- V-JEPA 3 (G1).  Created AFTER the weight initialisation above,
+        #    which would overwrite the zero start of the embedding's last
+        #    layer; with that zero start the encoder computes exactly what it
+        #    did without the module.
+        self.time_positions = bool(time_positions)
+        self.time_unit_s = float(time_unit_s)
+        if self.time_positions and not use_rope:
+            raise ValueError("time_positions replaces the rotary temporal index; it needs use_rope")
+        self.interval_embed = (
+            IntervalEmbedding(embed_dim, self.time_unit_s / tubelet_size, self.time_unit_s)
+            if interval_embedding
+            else None
+        )
         # NOTE: self.apply(self._init_weights) above runs AFTER CayleySTRING is
         # built, but _init_weights only touches Linear/LayerNorm/Conv, so the
         # zero-init of string.weight survives.  Asserted by
@@ -298,10 +324,18 @@ class VisionTransformer(nn.Module):
 
         return False
 
-    def forward(self, x, masks=None, training=False):
+    @property
+    def takes_frame_times(self):
+        """True if a video forward pass needs `frame_times`."""
+        return self.time_positions or self.interval_embed is not None
+
+    def forward(self, x, masks=None, training=False, frame_times=None):
         """
         :param x: input image/video
         :param masks: indices of patch tokens to mask (remove)
+        :param frame_times: [B, T] time of every frame in seconds; required
+            for video when `time_positions` or `interval_embedding` is on,
+            ignored otherwise
         """
         if masks is not None and not isinstance(masks, list):
             masks = [masks]
@@ -336,12 +370,29 @@ class VisionTransformer(nn.Module):
             if self.modality_embedding:
                 x += self.video_mod_embed.repeat(x.shape[0], 1, 1)
 
+        # -- V-JEPA 3 (G1): when each token is, and how long it spans.
+        time_pos = None
+        if mode == "video" and self.takes_frame_times:
+            if frame_times is None:
+                raise ValueError(
+                    "this encoder takes the time of every frame (time_positions / "
+                    "interval_embedding); call it with frame_times=[B, T] seconds"
+                )
+            mid, interval = token_timing(frame_times.to(x.device), self.tubelet_size)
+            if self.interval_embed is not None:
+                per_step = self.interval_embed(interval, token_spacing(mid)).to(x.dtype)  # [B, T', D]
+                x = x + per_step.repeat_interleave(x.shape[1] // per_step.shape[1], dim=1)
+            if self.time_positions:
+                time_pos = time_positions(mid, self.time_unit_s)
+
         if not self.use_rope:
             x += pos_embed
 
         if masks is not None:
             x = apply_masks(x, masks)
             masks = torch.cat(masks, dim=0)
+            if time_pos is not None:
+                time_pos = repeat_to_batch(time_pos, x.shape[0])
 
         # -- V-JEPA 3 STRING: materialise the orthogonal bases ONCE per forward.
         #    Deliberately outside the block loop: one batched [L,D,D] solve
@@ -375,6 +426,7 @@ class VisionTransformer(nn.Module):
                     return_attn=self.attn_out,
                     mode=mode,
                     string_P=string_P,
+                    time_pos=time_pos,
                 )
             else:
                 x, attn = blk(
@@ -386,6 +438,7 @@ class VisionTransformer(nn.Module):
                     return_attn=self.attn_out,
                     mode=mode,
                     string_P=string_P,
+                    time_pos=time_pos,
                 )
 
             if self.out_layers is not None and i in self.out_layers:

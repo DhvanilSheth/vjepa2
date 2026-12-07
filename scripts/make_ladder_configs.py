@@ -139,6 +139,24 @@ WHOLE_CLIP = {"mask.0.truncation": "random", "mask.1.truncation": "random"}
 # plain loss.
 WEIGHTED = {"mask.0.target_weight": "unexplained"}
 
+# G1, time as an input (app/vjepa_3/intervals.py, models/utils/timing.py).
+# VARIED: per clip, the interval inside a token and the spacing between
+# tokens are drawn separately, a quarter of the clips keeping 2.1's own frames.
+# TIMED: the model is told when each token is (rotary temporal position in
+# seconds) and how long it spans (interval embedding).  Either alone should
+# do nothing useful: time in seconds under one fixed interval is the integer
+# index rescaled, and varied intervals that are not supplied are unexplained
+# variation.  Both arms start from the released encoder, the only setting in
+# which 9,000 iterations can show an effect.
+VARIED = {"data.interval_sampling": "varied"}
+TIMED = {"time_positions": True, "interval_embedding": True}
+# ANCHORED: on natively sampled clips the encoder's output is held to that of
+# a frozen copy of the released encoder (app/vjepa_3/anchor.py).  The released
+# ViT-B was distilled from ViT-G; continued with its own EMA as teacher it
+# slides from 68.9 to 66.0 on DAVIS.  w10-warm-anchored tests this on its own
+# and is the control of the two G1 arms.  The weight 1.0 is not tuned.
+ANCHORED = {"loss.anchor_weight": 1.0}
+
 # name -> (what it tests, can the encoder be loaded from a 2.1 checkpoint, overrides)
 ARMS = {
     "a0-control": (
@@ -260,6 +278,24 @@ ARMS = {
         "t5-frames-weighted on top of the released encoder. Compare with w5-warm-frames.",
         True,
         dict(WARM_START, **FRAMES, **WEIGHTED),
+    ),
+    "w8-warm-varied": (
+        "G1 arm ii: intervals varied per clip, time NOT supplied, anchored. Compare with "
+        "w10-warm-anchored (arm i) and w9-warm-varied-timed (arm iii).",
+        True,
+        dict(WARM_START, **VARIED, **ANCHORED),
+    ),
+    "w9-warm-varied-timed": (
+        "G1 arm iii: intervals varied per clip AND supplied to the model (temporal position in "
+        "seconds, interval and spacing embedding), anchored. Compare with w8-warm-varied.",
+        True,
+        dict(WARM_START, **VARIED, **TIMED, **ANCHORED),
+    ),
+    "w10-warm-anchored": (
+        "G1 arm i, and the test of the anchor itself: w0-warm-control plus the anchor loss. "
+        "Compare with w0-warm-control (does the slide from 68.9 stop?).",
+        True,
+        dict(WARM_START, **ANCHORED),
     ),
 }
 

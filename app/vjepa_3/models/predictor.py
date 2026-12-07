@@ -17,6 +17,13 @@ from app.vjepa_3.models.utils.ffn import resolve_ffn_type
 from app.vjepa_3.models.utils.modules import DEFAULT_ROPE_THETA, Block
 from app.vjepa_3.models.utils.norms import build_norm_layer
 from app.vjepa_3.models.utils.string import CayleySTRING
+from app.vjepa_3.models.utils.timing import (
+    IntervalEmbedding,
+    repeat_to_batch,
+    time_positions,
+    token_spacing,
+    token_timing,
+)
 
 
 class VisionTransformerPredictor(nn.Module):
@@ -74,6 +81,10 @@ class VisionTransformerPredictor(nn.Module):
         ffn_type=None,
         norm_type=None,
         norm_out_type=None,
+        # -- V-JEPA 3 (G1) time as an input; see vision_transformer.py.
+        time_positions=False,
+        interval_embedding=False,
+        time_unit_s=0.5333,
         **kwargs
     ):
         super().__init__()
@@ -244,6 +255,22 @@ class VisionTransformerPredictor(nn.Module):
         self.apply(self._init_weights)
         self._rescale_blocks()
 
+        # -- V-JEPA 3 (G1).  After the weight initialisation, for the same
+        #    reason as in the encoder.
+        self.time_positions = bool(time_positions)
+        self.time_unit_s = float(time_unit_s)
+        if self.time_positions and not use_rope:
+            raise ValueError("time_positions replaces the rotary temporal index; it needs use_rope")
+        self.interval_embed = (
+            IntervalEmbedding(predictor_embed_dim, self.time_unit_s / tubelet_size, self.time_unit_s)
+            if interval_embedding
+            else None
+        )
+
+    @property
+    def takes_frame_times(self):
+        return self.time_positions or self.interval_embed is not None
+
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
             trunc_normal_(m.weight, std=self.init_std)
@@ -261,11 +288,13 @@ class VisionTransformerPredictor(nn.Module):
             rescale(layer.attn.proj.weight.data, layer_id + 1)
             rescale(layer.mlp.fc2.weight.data, layer_id + 1)
 
-    def forward(self, x, masks_x, masks_y, mod="video", mask_index=1):
+    def forward(self, x, masks_x, masks_y, mod="video", mask_index=1, frame_times=None):
         """
         :param x: context tokens
         :param masks_x: indices of context tokens in input
         :params masks_y: indices of target tokens in input
+        :param frame_times: [B, T] seconds; required for video when
+            `time_positions` or `interval_embedding` is on
         """
         assert (masks_x is not None) and (
             masks_y is not None
@@ -316,6 +345,27 @@ class VisionTransformerPredictor(nn.Module):
             else:
                 x += self.video_mod_embed.repeat(B, 1, 1)
 
+        # -- V-JEPA 3 (G1).  `masks` now holds, per token of the sorted
+        #    sequence (context and targets together), its index in the full
+        #    clip; its time-step follows from the grid.  A target token has
+        #    no content, so its time and its interval are all it knows about
+        #    WHAT moment it is asked to describe.
+        time_pos = None
+        if mod != "image" and self.takes_frame_times:
+            if frame_times is None:
+                raise ValueError(
+                    "this predictor takes the time of every frame (time_positions / "
+                    "interval_embedding); call it with frame_times=[B, T] seconds"
+                )
+            mid, interval = token_timing(frame_times.to(x.device), self.tubelet_size)
+            if self.interval_embed is not None:
+                steps = (masks // (self.grid_height * self.grid_width)).long()  # [B', N]
+                per_step = self.interval_embed(interval, token_spacing(mid))
+                per_step = repeat_to_batch(per_step, x.shape[0]).to(x.dtype)
+                x = x + per_step.gather(1, steps[..., None].expand(-1, -1, per_step.shape[-1]))
+            if self.time_positions:
+                time_pos = repeat_to_batch(time_positions(mid, self.time_unit_s), x.shape[0])
+
         # -- V-JEPA 3 STRING: one batched solve per forward, outside the
         #    block loop and outside the checkpoint boundary.  See the matching
         #    comment in vision_transformer.py and the DDP note in string.py.
@@ -329,10 +379,10 @@ class VisionTransformerPredictor(nn.Module):
             )
             if self.use_activation_checkpointing:
                 x, attn = torch.utils.checkpoint.checkpoint(
-                    blk, x, masks, use_reentrant=False, string_P=string_P
+                    blk, x, masks, use_reentrant=False, string_P=string_P, time_pos=time_pos
                 )
             else:
-                x, attn = blk(x, mask=masks, string_P=string_P)
+                x, attn = blk(x, mask=masks, string_P=string_P, time_pos=time_pos)
         x = self.predictor_norm(x)
 
         if not self.return_all_tokens:

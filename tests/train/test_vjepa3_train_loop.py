@@ -286,6 +286,180 @@ class TestTargetWeights(TrainLoopCase):
             run_train(cfg)
 
 
+class TestTimeAsInput(TrainLoopCase):
+    """Experiment G1 through the real loop: interval sampling
+    (app/vjepa_3/intervals.py) and the two model switches
+    (app/vjepa_3/models/utils/timing.py)."""
+
+    VARIED = {"interval_sampling": "varied"}
+    TIMED = {"time_positions": True, "interval_embedding": True}
+    FC2 = "interval_embed.fc2.weight"
+
+    def _timing_log(self, name):
+        with open(self.root / name / "timing_r0.csv") as f:
+            return list(csv.DictReader(f))
+
+    def test_default_run_loads_no_times(self):
+        run = run_train(self.cfg("default", epochs=1, ipe=2))
+        self.assertIn("init_data_kwargs", run)
+        self.assertNotIn("init_timed_data_kwargs", run)
+        self.assertFalse((self.root / "default" / "timing_r0.csv").exists())
+        self.assertFalse(any("interval_embed" in k for k in run["latest"]["encoder"]))
+
+    def test_varied_sampling_alone_never_shows_the_times_to_the_model(self):
+        """Arm ii.  The stand-in clips do not depend on the drawn times, so if
+        the models are not told the times the run must equal the default run
+        bit for bit; any difference would be a leak."""
+        default = run_train(self.cfg("default", epochs=1, ipe=3))
+        varied = run_train(self.cfg("varied", epochs=1, ipe=3, data=self.VARIED))
+        self.assertIn("init_timed_data_kwargs", varied)
+        self.assertEqual(varied["init_timed_data_kwargs"]["interval_settings"]["mode"], "varied")
+        for model in MODELS:
+            self.assertTrue(states_equal(varied["latest"][model], default["latest"][model]), model)
+        rows = self._timing_log("varied")
+        self.assertEqual(len(rows), 3)
+        for row in rows:
+            self.assertTrue(0.0 <= float(row["pair_interval_s"]) <= 0.3)
+            self.assertTrue(0.0 < float(row["token_spacing_s"]) <= 0.6)
+            self.assertTrue(0.0 <= float(row["share_static"]) <= 1.0)
+
+    def test_timed_run_trains_and_is_a_different_run(self):
+        """Arm iii."""
+        varied = run_train(self.cfg("varied", epochs=1, ipe=3, data=self.VARIED))
+        timed = run_train(self.cfg("timed", epochs=1, ipe=3, data=self.VARIED, model=self.TIMED))
+        for model in MODELS:
+            state = bare(timed["latest"][model]) if model != "predictor" else timed["latest"][model]
+            self.assertTrue(any(k.endswith(self.FC2) for k in state), model)
+            self.assertTrue(all(v.isfinite().all() for v in state.values() if v.is_floating_point()))
+        # the embedding started at zero and has been trained
+        self.assertEqual(float(bare(timed["init_encoder"])[self.FC2].abs().max()), 0.0)
+        self.assertGreater(float(bare(timed["latest"]["encoder"])[self.FC2].abs().max()), 0.0)
+        shared = [k for k in bare(varied["latest"]["encoder"])]
+        self.assertFalse(
+            states_equal(
+                {k: bare(timed["latest"]["encoder"])[k] for k in shared}, bare(varied["latest"]["encoder"])
+            )
+        )
+        self.assertEqual(len(self._timing_log("timed")), 3)
+
+    def test_models_that_take_times_need_a_loader_that_gives_them(self):
+        with self.assertRaisesRegex(ValueError, "interval_sampling"):
+            run_train(self.cfg("no-times", epochs=1, ipe=1, model=self.TIMED))
+        with self.assertRaisesRegex(ValueError, "interval_sampling"):
+            run_train(self.cfg("bad-mode", epochs=1, ipe=1, data={"interval_sampling": "sometimes"}))
+
+    def test_new_parameters_keep_the_full_learning_rate(self):
+        """`encoder_lr_scale` protects released weights; the interval
+        embedding has none.  Adam's first update is ~lr per element, so it
+        must move as far with the encoder slowed a thousandfold as without."""
+        kwargs = dict(epochs=1, ipe=1, data=self.VARIED, model=self.TIMED)
+        base = run_train(self.cfg("base", **kwargs))
+        slow = run_train(self.cfg("slow", optimization={"encoder_lr_scale": 1e-3}, **kwargs))
+
+        def moved(run, keep):
+            after, before = bare(run["latest"]["encoder"]), bare(run["init_encoder"])
+            keys = [k for k in after if keep(k)]
+            return _delta_norm({k: after[k] for k in keys}, {k: before[k] for k in keys})
+
+        new = lambda k: "interval_embed." in k  # noqa: E731
+        old = lambda k: "interval_embed." not in k  # noqa: E731
+        self.assertGreater(moved(base, new), 0.0)
+        self.assertAlmostEqual(moved(slow, new) / moved(base, new), 1.0, delta=0.02)
+        self.assertAlmostEqual(moved(slow, old) / moved(base, old), 1e-3, delta=2e-4)
+
+    def test_a_frozen_encoder_keeps_its_new_parameters_still_too(self):
+        """While the encoder is frozen the target must equal it, so nothing
+        inside it moves; the predictor's own embedding trains from step one."""
+        run = run_train(
+            self.cfg(
+                "frozen",
+                epochs=1,
+                ipe=2,
+                data=self.VARIED,
+                model=self.TIMED,
+                optimization={"freeze_encoder_iters": 2},
+            )
+        )
+        self.assertTrue(states_equal(bare(run["latest"]["encoder"]), bare(run["init_encoder"])))
+        self.assertTrue(states_equal(bare(run["latest"]["target_encoder"]), bare(run["init_encoder"])))
+        self.assertGreater(float(run["latest"]["predictor"]["module.backbone." + self.FC2].abs().max()), 0.0)
+
+    def test_a_released_encoder_starts_a_timed_run(self):
+        donor = run_train(self.cfg("donor", meta={"seed": 77}, epochs=1, ipe=2))
+        weights = {k: v.clone() for k, v in donor["latest"]["target_encoder"].items()}
+        path = self.root / "released.pt"
+        torch.save({"ema_encoder": weights}, path)
+        run = run_train(
+            self.cfg(
+                "warm",
+                epochs=1,
+                ipe=1,
+                data=self.VARIED,
+                model=self.TIMED,
+                meta={"pretrained_encoder": str(path)},
+            )
+        )
+        start = bare(run["init_encoder"])
+        for key, value in bare(weights).items():
+            self.assertTrue(torch.equal(start[key], value), key)
+        self.assertEqual(float(start[self.FC2].abs().max()), 0.0)
+
+
+class TestAnchor(TrainLoopCase):
+    """loss.anchor_weight: hold the encoder to a frozen copy of the encoder
+    the run started from, on natively sampled clips (app/vjepa_3/anchor.py)."""
+
+    def _log(self, name):
+        with open(self.root / name / "anchor_r0.csv") as f:
+            return list(csv.DictReader(f))
+
+    def test_off_by_default(self):
+        run_train(self.cfg("default", epochs=1, ipe=2))
+        self.assertFalse((self.root / "default" / "anchor_r0.csv").exists())
+
+    def test_the_anchor_is_the_starting_encoder_and_holds_it(self):
+        free = run_train(self.cfg("free", epochs=1, ipe=4))
+        held = run_train(self.cfg("held", epochs=1, ipe=4, loss={"anchor_weight": 100.0}))
+        rows = self._log("held")
+        self.assertEqual(len(rows), 4)
+        # before any step the encoder IS its anchor, on every clip
+        self.assertEqual(float(rows[0]["loss_anchor"]), 0.0)
+        self.assertEqual(float(rows[0]["share_anchored"]), 1.0)
+        self.assertGreater(float(rows[-1]["loss_anchor"]), 0.0)
+        # a different run, and the anchored encoder is not part of the checkpoint
+        self.assertFalse(states_equal(held["latest"]["encoder"], free["latest"]["encoder"]))
+        self.assertFalse(any("anchor" in key for key in held["latest"]))
+        self.assertEqual(set(held["latest"]["encoder"]), set(free["latest"]["encoder"]))
+        with self.assertRaisesRegex(ValueError, "anchor_weight"):
+            run_train(self.cfg("negative", epochs=1, ipe=1, loss={"anchor_weight": -1.0}))
+
+    def test_only_natively_sampled_clips_are_anchored(self):
+        varied = {"interval_sampling": "varied"}
+        run_train(self.cfg("mixed", epochs=1, ipe=6, data=varied, loss={"anchor_weight": 1.0}))
+        shares = [float(row["share_anchored"]) for row in self._log("mixed")]
+        self.assertTrue(all(0.0 <= share <= 1.0 for share in shares))
+        self.assertLess(sum(shares) / len(shares), 0.75)  # a quarter of the clips on average
+        self.assertGreater(max(shares), 0.0)
+        none = dict(varied, interval_p_reference=0.0)
+        run_train(self.cfg("none", epochs=1, ipe=3, data=none, loss={"anchor_weight": 1.0}))
+        for row in self._log("none"):
+            self.assertEqual(float(row["share_anchored"]), 0.0)
+            self.assertEqual(float(row["loss_anchor"]), 0.0)
+
+    def test_a_timed_model_is_anchored_to_what_it_computes_on_the_reference_grid(self):
+        """The frozen copy of a timed model is given evenly spaced times, on
+        which it equals the plain model.  The drawn clips' own times differ
+        slightly (2.1 takes frames 6 or 7 apart), so the first loss is small
+        but not zero; with only static and free clips nothing is anchored."""
+        timed = {"time_positions": True, "interval_embedding": True}
+        native = {"interval_sampling": "reference"}
+        run_train(self.cfg("timed", epochs=1, ipe=2, data=native, model=timed, loss={"anchor_weight": 1.0}))
+        rows = self._log("timed")
+        self.assertEqual(float(rows[0]["share_anchored"]), 1.0)
+        self.assertGreater(float(rows[0]["loss_anchor"]), 0.0)
+        self.assertLess(float(rows[0]["loss_anchor"]), 0.05)
+
+
 class TestClipGrad(TrainLoopCase):
     def _norms(self, name, **optimization):
         norms = []

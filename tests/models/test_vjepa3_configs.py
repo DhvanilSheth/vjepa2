@@ -53,6 +53,9 @@ V3_MODEL_DEFAULTS = {
     "pred_ffn_type": None,
     "norm_type": None,
     "norm_out_type": None,
+    "time_positions": False,
+    "interval_embedding": False,
+    "time_unit_s": 0.5333,
 }
 
 # Every V-JEPA 3 knob OUTSIDE `model:` and the value that reproduces V-JEPA 2.1,
@@ -62,11 +65,17 @@ V3_OTHER_DEFAULTS = {
     ("loss", "reg_weight"): 0.0,
     ("loss", "reg_num_slices"): 1024,
     ("loss", "reg_max_tokens"): 4096,
+    ("loss", "anchor_weight"): 0.0,
     ("meta", "pretrained_encoder"): None,
     ("meta", "pretrained_encoder_key"): "ema_encoder",
     ("optimization", "clip_grad"): None,
     ("optimization", "freeze_encoder_iters"): 0,
     ("optimization", "encoder_lr_scale"): 1.0,
+    ("data", "interval_sampling"): "none",
+    ("data", "interval_p_reference"): 0.25,
+    ("data", "interval_p_static_pair"): 0.25,
+    ("data", "interval_max_pair_s"): 0.25,
+    ("data", "interval_max_spacing_s"): 0.5,
 }
 
 # Keys that exist in V-JEPA 2.1 and that the time-focused arms move: override
@@ -520,7 +529,14 @@ class TestAblationLadder(unittest.TestCase):
                 torch.manual_seed(0)
                 enc = build_encoder(cfg, resolution=64, frames_per_clip=8).eval()
                 with torch.no_grad():
-                    outputs[name] = enc(x)
+                    if enc.takes_frame_times:
+                        # G1: a model that is told when each frame was cannot
+                        # be run without being told.
+                        with self.assertRaisesRegex(ValueError, "frame_times"):
+                            enc(x)
+                        outputs[name] = enc(x, frame_times=0.1 * torch.arange(8.0)[None])
+                    else:
+                        outputs[name] = enc(x)
                 self.assertTrue(torch.isfinite(outputs[name]).all())
         # p3-string starts at P = I, so it is SUPPOSED to equal the control.
         # So is every arm that changes no `model:` key: a regulariser or a

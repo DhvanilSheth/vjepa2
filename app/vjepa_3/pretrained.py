@@ -44,6 +44,11 @@ RELEASED_2_1 = {
 
 _PREFIXES = ("module.", "backbone.")
 
+# Encoder parameters V-JEPA 3 adds that a released file cannot contain.  Each
+# starts as an exact no-op (models/utils/timing.py), so leaving it at its
+# initial value keeps the loaded encoder's function unchanged.
+ADDED_PARAMETER_PREFIXES = ("interval_embed.",)
+
 
 def released_2_1_pretrain_config(model_name):
     """The part of a pre-training config the probes need to rebuild a released
@@ -108,5 +113,14 @@ def load_pretrained_encoder(encoder, path, checkpoint_key="ema_encoder"):
     model under a "warm start" label.
     """
     backbone = getattr(encoder, "backbone", encoder)
-    backbone.load_state_dict(read_encoder_state_dict(path, checkpoint_key), strict=True)
+    result = backbone.load_state_dict(read_encoder_state_dict(path, checkpoint_key), strict=False)
+    # Strict in everything but one named exception: parameters this fork adds
+    # on top of a released encoder and starts as a no-op (G1's interval
+    # embedding).  Any other missing or unexpected key is an error.
+    missing = [key for key in result.missing_keys if not key.startswith(ADDED_PARAMETER_PREFIXES)]
+    if missing or result.unexpected_keys:
+        raise RuntimeError(
+            f"{path} does not fit this encoder: missing {missing}, "
+            f"unexpected {list(result.unexpected_keys)}"
+        )
     return encoder

@@ -234,6 +234,10 @@ def init_video_model(
     pred_ffn_type=None,
     norm_type=None,
     norm_out_type=None,
+    # -- V-JEPA 3 (G1) time as an input; one switch each for both models.
+    time_positions=False,
+    interval_embedding=False,
+    time_unit_s=0.5333,
 ):
     encoder = video_vit.__dict__[model_name](
         img_size=crop_size,
@@ -261,6 +265,9 @@ def init_video_model(
         ffn_type=ffn_type,
         norm_type=norm_type,
         norm_out_type=norm_out_type,
+        time_positions=time_positions,
+        interval_embedding=interval_embedding,
+        time_unit_s=time_unit_s,
     )
     encoder = MultiSeqWrapper(encoder)
     predictor = vit_pred.__dict__["vit_predictor"](
@@ -299,6 +306,9 @@ def init_video_model(
         ffn_type=pred_ffn_type,
         norm_type=norm_type,
         norm_out_type=norm_out_type,
+        time_positions=time_positions,
+        interval_embedding=interval_embedding,
+        time_unit_s=time_unit_s,
     )
     predictor = PredictorMultiSeqWrapper(predictor)
 
@@ -314,6 +324,11 @@ def init_video_model(
     logger.info(f"Predictor number of parameters: {count_parameters(predictor)}")
 
     return encoder, predictor
+
+
+# Parameters whose name contains this are new in a warm-started encoder
+# (models/utils/timing.py: IntervalEmbedding is stored as `interval_embed`).
+NEW_ENCODER_PARAM_TAG = "interval_embed."
 
 
 def init_opt(
@@ -355,13 +370,21 @@ def init_opt(
     def _is_string_param(name):
         return "string.weight" in name
 
+    # -- V-JEPA 3 (G1): the interval embedding is NEW in a warm-started
+    #    encoder.  It gets a group of its own so that train.py can leave it at
+    #    the full learning rate while the released weights around it run at
+    #    `encoder_lr_scale`.  No weight decay: its last layer starts at zero
+    #    and decay would only hold it there.
+    def _is_interval_param(name):
+        return NEW_ENCODER_PARAM_TAG in name
+
     def _is_decay_param(name, param):
-        if _is_string_param(name):
+        if _is_string_param(name) or _is_interval_param(name):
             return False
         return ("bias" not in name) and (len(param.shape) != 1)
 
     def _is_nodecay_param(name, param):
-        if _is_string_param(name):
+        if _is_string_param(name) or _is_interval_param(name):
             return False
         return ("bias" in name) or (len(param.shape) == 1)
 
@@ -370,6 +393,8 @@ def init_opt(
 
     encoder_string = _select(encoder, lambda n, p: _is_string_param(n))
     predictor_string = _select(predictor, lambda n, p: _is_string_param(n))
+    encoder_interval = _select(encoder, lambda n, p: _is_interval_param(n))
+    predictor_interval = _select(predictor, lambda n, p: _is_interval_param(n))
 
     param_groups = [
         {"params": _select(encoder, _is_decay_param)},
@@ -387,7 +412,7 @@ def init_opt(
     ]
     # Only add STRING groups when STRING is enabled; an empty param group is
     # legal but clutters the optimizer state and the checkpoint diff.
-    for string_params in (encoder_string, predictor_string):
+    for string_params in (encoder_string, predictor_string, encoder_interval, predictor_interval):
         if string_params:
             param_groups.append(
                 {

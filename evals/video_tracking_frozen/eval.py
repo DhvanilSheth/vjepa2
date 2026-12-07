@@ -112,6 +112,24 @@ SIZE_BUCKETS = (("small", 0.0, 0.01), ("medium", 0.01, 0.05), ("large", 0.05, 1.
 DTYPES = {"float32": None, "float16": torch.float16, "bfloat16": torch.bfloat16}
 
 
+def encode(encoder, clip, frame_times=None, autocast_dtype=None):
+    """encoder(clip) as float32.  A V-JEPA 3 encoder trained with time as an
+    input (`takes_frame_times`, experiment G1) is also given the time of every
+    fed frame, [T] or [B, T] seconds; any other encoder is called as before."""
+    kwargs = {}
+    if getattr(encoder, "takes_frame_times", False):
+        if frame_times is None:
+            raise ValueError("this encoder takes frame times; the caller must supply them")
+        times = torch.as_tensor(frame_times, dtype=torch.float32, device=clip.device)
+        kwargs["frame_times"] = times[None].expand(clip.shape[0], -1) if times.ndim == 1 else times
+    with torch.autocast(
+        device_type=clip.device.type,
+        dtype=autocast_dtype,
+        enabled=autocast_dtype is not None,
+    ):
+        return encoder(clip, **kwargs).float()
+
+
 @torch.no_grad()
 def frame_features(
     encoder,
@@ -122,28 +140,25 @@ def frame_features(
     frames_per_clip=16,
     batch_size=8,
     autocast_dtype=None,
+    fps=24.0,
 ):
     """Frozen features for every frame: [N, 3, H, W] -> [N, h, w, D] float32.
 
-    See the module docstring for the two modes.
+    See the module docstring for the two modes.  `fps` is the frame rate of
+    `frames`; only an encoder that takes frame times uses it.
     """
     n_frames, _, height, width = frames.shape
     h, w = height // patch_size, width // patch_size
-    device = frames.device
     out = []
 
-    def run(clip):
-        with torch.autocast(
-            device_type=device.type,
-            dtype=autocast_dtype,
-            enabled=autocast_dtype is not None,
-        ):
-            return encoder(clip).float()
+    def run(clip, times):
+        return encode(encoder, clip, times, autocast_dtype)
 
     if mode == "frame":
+        still = torch.zeros(tubelet_size)  # one instant, fed tubelet_size times
         for chunk in frames.split(batch_size):
             clip = chunk[:, :, None].expand(-1, -1, tubelet_size, -1, -1)
-            out.append(run(clip).reshape(len(chunk), h, w, -1))
+            out.append(run(clip, still).reshape(len(chunk), h, w, -1))
     elif mode == "clip":
         if frames_per_clip % tubelet_size:
             raise ValueError("frames_per_clip must be a multiple of tubelet_size")
@@ -153,7 +168,9 @@ def frame_features(
             if n_real < frames_per_clip:  # last window: hold the final frame
                 pad = window[-1:].expand(frames_per_clip - n_real, -1, -1, -1)
                 window = torch.cat([window, pad])
-            tokens = run(window.permute(1, 0, 2, 3)[None])  # [1, T/tub * h * w, D]
+            # the padded tail repeats the last real frame: its time stands still
+            times = torch.arange(frames_per_clip).clamp(max=n_real - 1) / fps
+            tokens = run(window.permute(1, 0, 2, 3)[None], times)  # [1, T/tub * h * w, D]
             maps = tokens.reshape(frames_per_clip // tubelet_size, h, w, -1)
             out.append(maps.repeat_interleave(tubelet_size, dim=0)[:n_real])
     else:
@@ -206,6 +223,7 @@ def evaluate_sequence(encoder, davis_root, sequence, device, cfg, feature_fn=Non
             frames_per_clip=cfg["frames_per_clip"],
             batch_size=cfg["batch_size"],
             autocast_dtype=DTYPES[cfg["dtype"]],
+            fps=cfg["fps"],
         )
     soft = propagate_video(
         feats,
@@ -269,6 +287,9 @@ def resolve_config(args_eval):
         "short_side": data.get("short_side", 480),
         "feature_mode": exp.get("feature_mode", "frame"),
         "frames_per_clip": data.get("frames_per_clip", 16),
+        # frame rate of the DAVIS frames; read only by encoders that take
+        # frame times (V-JEPA 3 G1)
+        "fps": data.get("fps", 24.0),
         "batch_size": exp.get("batch_size", 8),
         "dtype": exp.get("dtype", "float32"),
         "n_context": prop.get("n_context", 15),

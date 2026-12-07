@@ -106,6 +106,10 @@ diff -r app/vjepa_2_1 app/vjepa_3 -x '__pycache__'
 | `regularizers.py` | **NEW** — SIGReg and VISReg as optional loss terms on the encoder's tokens (§9.7) |
 | `pretrained.py` | **NEW** — loading a released V-JEPA 2.1 encoder; what can and cannot be carried over (§9.8) |
 | `masks.py` | **NEW** — options on a `mask:` entry: hide whole time-steps, cut token lists at random instead of from the end of the clip (§9.10), and send a weight per hidden token (§9.11) |
+| `models/utils/timing.py` | **NEW** — time as an input: token times and intervals from frame times, rotary temporal positions in seconds, `IntervalEmbedding` (§9.13) |
+| `intervals.py` | **NEW** — which frames make a clip and when each was: `reference` (2.1's choice, with times) and `varied` (decoupled intervals) sampling (§9.13) |
+| `data.py` | **NEW** — `TimedVideoDataset`: the frozen `VideoDataset` with one method replaced, returning frame times (§9.13) |
+| `anchor.py` | **NEW** — anchor loss to a frozen copy of the encoder a run started from, on natively sampled clips (§9.13) |
 | `change.py` | **NEW** — how much of a hidden patch could simply be copied from a shown frame, and the weighted loss built from it (§9.11). Also used by `scripts/measure_change.py` |
 | `train.py` | 10 new `cfgs_model.get`, 3 new `cfgs_meta.get`; `EMBED_DIM_BY_MODEL_NAME` (§6); the diagnostic hook; single-rank guard (§6); the regulariser term (§9.7); encoder warm start, freeze and lr scale (§9.8); gradient clipping; atomic checkpoints and `persistent_workers` (§6) |
 | `utils.py` | 10 new `init_video_model` params; `init_opt` weight-decay exclusion (§4.3) |
@@ -938,3 +942,132 @@ fixed checkpoint has no training variance.
 **Limits.** Translations only; no motion blur, so nothing here speaks about
 velocity in physical units; one checkpoint at a time; nothing about training.
 Tested on CPU with stand-in and untrained encoders only.
+
+### 9.13 Time as an input (experiment G1)
+
+**The finding it answers** (`PROGRESS.md` §8.7). The released encoder encodes
+motion per token as a displacement (direction to about 10–20°, magnitude to
+about 0.4 octaves, from 0.25 to 32 px per frame), and it cannot tell the
+sampling interval (44% on a five-way stride test, raw pixels 37%). A
+displacement is velocity × interval, so velocity is not available to it. Its
+tubelet is a real difference filter (‖Wd‖/‖Ws‖ = 0.69), and a token made of
+two frames 0.25 s apart is useless as a per-frame feature (38.0 J&F against
+68.9).
+
+**What is supplied.** A clip arrives with the time of every frame in seconds.
+
+| Per token | From | Enters the model as |
+|---|---|---|
+| mid: the mean of its frames' times | `timing.token_timing` | the rotary temporal position, `(mid − mid₀) / time_unit_s`, in place of the integer index (`model.time_positions`) |
+| interval: last frame's time − first frame's | same | an embedding added to the token, in encoder and predictor (`model.interval_embedding`) |
+| spacing: time to the neighbouring token | `timing.token_spacing` | the same embedding (it takes both numbers) |
+
+Spacing is embedded although the rotary positions already carry it, because
+the rotary frequencies were laid out for positions one unit apart: at a token
+spacing of 1/24 s positions differ by 0.08 units and only two of the ten
+temporal frequency pairs move noticeably (0.12, 0.06, then 0.009 for
+unit-scale inputs). The rotation itself is computed in float32 whatever the
+autocast precision (checked), so this is a limit of resolution, not of
+rounding.
+
+The embedding's last layer starts at zero and the positions of evenly spaced
+tokens one unit apart are 0, 1, 2, …, so a model that gains both switches
+computes exactly what it did before on such a clip (tested with `torch.equal`).
+
+**What varies** (`data.interval_sampling: varied`, `intervals.py`). Per clip:
+
+| Kind | Share | Frames |
+|---|---|---|
+| reference | `interval_p_reference` (0.25) | V-JEPA 2.1's own choice |
+| static pair | `interval_p_static_pair` (0.25) | each frame fed twice; token spacing log-uniform up to `interval_max_spacing_s` |
+| free | the rest | interval inside a token log-uniform up to `interval_max_pair_s`; token spacing log-uniform from there up |
+
+The two intervals are drawn separately because per-frame readout needs static
+tokens with real time between them, which the tied scheme of 2.1 never
+produces. Neither change is expected to do anything alone: seconds under one
+fixed interval are the integer index rescaled, and varied intervals that are
+not supplied are unexplained variation.
+
+**A fact about 2.1's loader found on the way.** It spreads 16 points evenly
+over 96 frames and truncates: neighbouring frames are 6 or 7 frames apart, 6.4
+on average, so its token spacing on 24-fps video is 0.533 s, not 0.5 s. Hence
+`time_unit_s: 0.5333`.
+
+**What it does not do.** Predicting hidden tokens inside one clip is unchanged
+if every time is multiplied by a constant: with evenly spaced tokens,
+interpolation and linear extrapolation need index ratios, never seconds. So
+these arms give the model access to time and require only ratios of intervals
+(the interval inside a token against the spacing between tokens). Absolute
+time is rewarded only where the scene has a time scale of its own. `w9` can
+use the supplied time and still keep a displacement code. The objective that
+would force a velocity code is in `PROGRESS.md` §8.9 (canonical-interval
+targets); it is designed, not built.
+
+**The anchor** (`loss.anchor_weight`, `anchor.py`). The released ViT-B was
+distilled from ViT-G; continued with its own EMA as teacher it slides from
+68.9 to 66.0 on DAVIS with the native loss and sampling. With the anchor on,
+the encoder's output on natively sampled clips is held (mean squared
+difference, same visible tokens) to that of a frozen copy of the weights the
+run started from. Static and free clips are not anchored: there the encoder
+is meant to change. A timed model's frozen copy is given the evenly spaced
+reference grid, on which it computes what the released model computes.
+`anchor_r0.csv` records the loss and the share of anchored clips per batch.
+The weight 1.0 is not tuned.
+
+**The arms**, all from the released ViT-B:
+
+| Arm | Sampling | Time supplied | Anchor |
+|---|---|---|---|
+| `w0-warm-control` (two seeds exist) | fixed | no | no |
+| `w10-warm-anchored` | fixed | no | yes |
+| `w8-warm-varied` | varied | no | yes |
+| `w9-warm-varied-timed` | varied | yes | yes |
+
+`w10` against `w0` tests the anchor on its own. `w10`, `w8`, `w9` are the
+three arms of G1.
+
+**Warm-start details.** A released file has no interval embedding; the loader
+accepts exactly that absence and nothing else (`pretrained.py`). The new
+parameters sit in optimizer groups of their own, without weight decay, and
+keep the full learning rate while the released weights run at
+`encoder_lr_scale`. They stay still while the encoder is frozen, because the
+target must equal the encoder then. `timing_r0.csv` in the run folder records
+the mean interval, token spacing and share of static clips of every batch.
+
+**The measurement** (`python -m evals.input_format_study.run velocity`). The
+same velocities (6 to 192 px/s) are rendered at four intervals (1/24 to 1/4 s).
+Only one thing counts as evidence: a linear readout of log₂ velocity fitted at
+ONE interval and used at the others, every interval taking a turn. At a single
+interval log₂(interval) is constant, so the readout cannot learn to subtract
+it; if it is right elsewhere, the encoder normalised by the interval. The
+summary number is the slope of the signed error against
+log₂(tested / fitted interval): 0 for speed constancy, 1 for a reader of
+displacement, 2.6 octaves apart at the extremes. Slope 0 counts only together
+with a low error where fitted and tested interval coincide: an encoder with no
+velocity information gives a readout that answers the mean, which has slope 0
+too. The report prints the error of always answering the mean next to the
+table.
+
+A readout fitted on all intervals together is reported too and proves
+nothing: log₂ v = log₂ d − log₂ interval is linear, so where both are
+decodable (and a timed encoder is handed the interval) the readout does the
+subtraction itself.
+
+**Before a run** (`scripts/preflight_arm.py`, with
+`--control configs/train_3/ladder/w0-warm-control.yaml` for these arms): one
+real step against the control. For an arm with an interval embedding it also
+prints the gradient its new parameters receive and fails if the last layer,
+which starts at zero, receives none.
+
+**Probes and timed encoders.** An encoder with either switch on refuses a
+video without `frame_times`. The tracking probe and every part of the
+input-format study supply the true time of each fed frame (a frame fed twice
+is two samples of one instant); formats F4 and F6, which emulate physical time
+by rescaling the index, are not offered to it. The clustering probe does not
+supply times and will stop with that error.
+
+**Limits.** Times are frame number / average frame rate: exact for
+constant-rate files such as SA-V, wrong for variable-rate ones. Playback time
+is not capture time (slow motion, time-lapse). One interval per clip, except
+in reference clips. Tested on CPU with untrained and stand-in models only;
+`TimedVideoDataset` needs decord and has not decoded a real file yet.

@@ -34,7 +34,7 @@ from dataclasses import dataclass
 
 import torch
 
-from evals.video_tracking_frozen.eval import frame_features
+from evals.video_tracking_frozen.eval import encode, frame_features
 
 TRAINED_FRAME_INTERVAL_S = 0.25  # V-JEPA sampling: 4 fps
 CONTRASTS = (
@@ -93,10 +93,14 @@ FORMATS = {
 }
 
 
-def supported(fmt, tubelet_size, has_image_tokenizer, can_rescale_time):
+def supported(fmt, tubelet_size, has_image_tokenizer, can_rescale_time, takes_frame_times=False):
     """Whether `fmt` makes sense for an encoder; returns (bool, reason)."""
     if fmt.kind == "image" and not has_image_tokenizer:
         return False, "the encoder has no image tokenizer"
+    if fmt.rescale_time and takes_frame_times:
+        # F4 and F6 emulate physical time by rescaling the integer index; an
+        # encoder that is given the frames' times already has it
+        return False, "the encoder is given frame times; there is no index to rescale"
     if fmt.rescale_time and not can_rescale_time:
         return False, "the encoder's temporal positions cannot be rescaled from here"
     if fmt.real_pairs and tubelet_size < 2:
@@ -165,17 +169,19 @@ def tracking_features(
 ):
     """[N, 3, H, W] -> [N, h, w, D] float32, one feature map per frame, by
     format `fmt`.  `stats`, if given, receives {"clamped_share", "time_scale"}.
+
+    An encoder that takes frame times (V-JEPA 3 G1) is given the true time of
+    every fed frame, frame number / fps: a frame fed twice is two samples of
+    one instant, and a frame clamped at the end of the video keeps its time.
     """
     n_frames, _, height, width = frames.shape
     h, w = height // patch_size, width // patch_size
     device = frames.device
     info = {"clamped_share": 0.0, "time_scale": 1.0}
 
-    def run(clip):
-        with torch.autocast(
-            device_type=device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None
-        ):
-            return encoder(clip).float()
+    def run(clip, frame_numbers=None):
+        times = None if frame_numbers is None else torch.as_tensor(frame_numbers).float() / fps
+        return encode(encoder, clip, times, autocast_dtype)
 
     if fmt.kind in ("frame", "clip"):
         feats = frame_features(
@@ -187,6 +193,7 @@ def tracking_features(
             frames_per_clip=frames_per_clip,
             batch_size=batch_size,
             autocast_dtype=autocast_dtype,
+            fps=fps,
         )
     elif fmt.kind == "image":
         feats = torch.cat(
@@ -208,14 +215,17 @@ def tracking_features(
                         pad = window[-1:].expand(fmt.n_tokens - n_real, -1, -1, -1)
                         window = torch.cat([window, pad])
                     clip = window.repeat_interleave(tubelet_size, dim=0).permute(1, 0, 2, 3)[None]
-                    out.append(run(clip).reshape(fmt.n_tokens, h, w, -1)[:n_real])
+                    numbers = (start + torch.arange(fmt.n_tokens).clamp(max=n_real - 1)).repeat_interleave(
+                        tubelet_size
+                    )
+                    out.append(run(clip, numbers).reshape(fmt.n_tokens, h, w, -1)[:n_real])
                 feats = torch.cat(out)
             elif fmt.kind == "sliding":
                 index, info["clamped_share"] = sliding_indices(n_frames, fmt, tubelet_size, fps)
                 out = []
                 for rows in index.to(device).split(sliding_batch_size):
                     clip = frames[rows].permute(0, 2, 1, 3, 4)  # [b, 3, L, H, W]
-                    tokens = run(clip).reshape(len(rows), fmt.n_tokens, h, w, -1)
+                    tokens = run(clip, rows).reshape(len(rows), fmt.n_tokens, h, w, -1)
                     out.append(tokens[:, fmt.target])
                 feats = torch.cat(out)
             else:

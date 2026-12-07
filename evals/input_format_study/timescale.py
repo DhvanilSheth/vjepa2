@@ -29,6 +29,7 @@ import torch
 import torch.nn.functional as F
 
 from evals.input_format_study import probes, stimuli
+from evals.video_tracking_frozen.eval import encode
 
 STRIDES = (1, 2, 3, 6, 12)
 
@@ -155,7 +156,9 @@ def pixel_statistics(clip):
 
 
 @torch.no_grad()
-def clip_feature_variants(encoder, clip, tubelet_size, batch_size=8, autocast_dtype=None, device="cpu"):
+def clip_feature_variants(
+    encoder, clip, tubelet_size, batch_size=8, autocast_dtype=None, device="cpu", interval_s=None
+):
     """Pooled features of one clip [3, T, H, W] (in [0, 1]) under three ways
     of feeding it.  Returns {"clip", "dup", "frames"} -> [D] numpy; "dup" is
     absent for an encoder with one token per frame.
@@ -166,19 +169,23 @@ def clip_feature_variants(encoder, clip, tubelet_size, batch_size=8, autocast_dt
     """
     device = torch.device(device)
     normalised = stimuli.normalize(clip.to(device))
+    # `interval_s`, the time between sampled frames, reaches only an encoder
+    # that takes frame times (V-JEPA 3 G1), as the true time of each fed frame
+    step = torch.arange(clip.shape[1], dtype=torch.float32)
 
-    def run(batch):
-        with torch.autocast(
-            device_type=device.type, dtype=autocast_dtype, enabled=autocast_dtype is not None
-        ):
-            return encoder(batch).float().mean(dim=1)
+    def run(batch, frame_numbers):
+        times = None if interval_s is None else frame_numbers * interval_s
+        return encode(encoder, batch, times, autocast_dtype).mean(dim=1)
 
-    out = {"clip": run(normalised[None])[0].cpu().numpy()}
+    out = {"clip": run(normalised[None], step)[0].cpu().numpy()}
     if tubelet_size > 1:
         keep = (torch.arange(clip.shape[1]) // tubelet_size) * tubelet_size
-        out["dup"] = run(normalised[:, keep][None])[0].cpu().numpy()
+        out["dup"] = run(normalised[:, keep][None], keep.float())[0].cpu().numpy()
     singles = normalised.transpose(0, 1)[:, :, None].expand(-1, -1, tubelet_size, -1, -1)
-    out["frames"] = torch.cat([run(chunk) for chunk in singles.split(batch_size)]).mean(dim=0).cpu().numpy()
+    still = torch.zeros(tubelet_size)
+    out["frames"] = (
+        torch.cat([run(chunk, still) for chunk in singles.split(batch_size)]).mean(dim=0).cpu().numpy()
+    )
     return out
 
 

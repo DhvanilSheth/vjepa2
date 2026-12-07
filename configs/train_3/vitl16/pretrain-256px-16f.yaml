@@ -25,6 +25,16 @@ data:
   fps: 4
   num_workers: 8
   persistent_workers: true
+  # -- V-JEPA 3 (G1): which frames make a clip (app/vjepa_3/intervals.py).
+  #    interval_sampling: none = the 2.1 loader | reference = 2.1's frames
+  #      with their times | varied = per clip one of: 2.1's frames
+  #      (interval_p_reference), a static pair with real time between tokens
+  #      (interval_p_static_pair), or free intervals up to the two maxima.
+  interval_sampling: none
+  interval_p_reference: 0.25
+  interval_p_static_pair: 0.25
+  interval_max_pair_s: 0.25
+  interval_max_spacing_s: 0.5
   pin_mem: true
 data_aug:
   auto_augment: false
@@ -43,6 +53,10 @@ loss:
   reg_weight: 0.0
   reg_num_slices: 1024
   reg_max_tokens: 4096
+  # -- V-JEPA 3 (G1): hold the encoder to a frozen copy of its initial
+  #    weights on natively sampled clips (app/vjepa_3/anchor.py).  0 = off.
+  #    Meant for runs that start from a released encoder.
+  anchor_weight: 0.0
   loss_exp: 1.0
   predict_all: true
   reg_coeff: 0.0
@@ -166,6 +180,18 @@ model:
   #    from-scratch only.
   norm_type: null
   norm_out_type: null
+  # -- V-JEPA 3 (G1): time as an input (models/utils/timing.py).
+  #    time_positions: the rotary temporal position of a token is its time in
+  #      seconds / time_unit_s, in place of its integer index.
+  #    interval_embedding: a token also receives an embedding of the interval
+  #      between its own frames (0 for a frame fed twice).  Starts as a no-op.
+  #    time_unit_s: seconds per unit of temporal position; 0.5333 is the mean
+  #      token spacing of the 2.1 loader on 24 fps video.
+  #    Both switches need data.interval_sampling, and do nothing useful
+  #    unless it is 'varied'.
+  time_positions: false
+  interval_embedding: false
+  time_unit_s: 0.5333
   is_causal: false
   lambda_value_img: 0.5
   lambda_value_vid: 0.5

@@ -1,0 +1,67 @@
+mindmap
+  root((V-JEPA 3<br/>encode time better))
+    Model changes behind flags
+      Position encoding
+        RoPE frequencies per axis
+        Cayley STRING
+        Result no effect detectable
+      Feed forward and norms
+        SwiGLU and squared ReLU no effect
+        DyT broke training 18.7
+        DyT with SIGReg not run
+      Regularisers on V-JEPA
+        SIGReg 37.2 and VISReg 37.5
+        Ranks 1 and 2 of 14 runs
+        One seed each so a lead only
+    What is hidden and asked
+      Time focused masks
+        Hide the future
+        Hide whole time steps
+        12 fps sampling
+        None established
+      Weighted targets
+        Weight by unexplained change
+        Plus 2.7 on whole step masking
+        Not above the plain control
+        Parked until the input is right
+    Starting from Meta encoder
+      Control drifts 68.9 to 66.0
+      Two seeds differ by 0.1 to 0.3
+      Whole step masking 0.6 lower in clip mode
+    Released models scored
+      V-JEPA 2.1 ViT-B 68.9
+      V-JEPA 2.1 ViT-L 70.8
+      LeVJEPA ViT-L 57.7
+    Validity review
+      One seed pair cannot rank arms
+      Frame mode cannot see temporal modelling
+      Old clip mode was a defective format
+      Warm scores confounded with drift
+    G0 input format study
+      Clip mode loss is the tubelet
+        Each frame fed twice recovers 6.8
+        Real pairs at 0.25 s give 38.0
+        Temporal context gives no tracking gain
+      Motion is encoded as displacement
+        Direction decodes from 0.25 to 32 px
+        Reversal turns it by 180 degrees
+        Within tubelet below 1 px
+        Between tokens above 2 px
+      Interval is not known to the model
+        Stride accuracy 44 percent
+        Pixel baseline 37 percent
+      Tubelet is a difference filter
+        Wd over Ws equals 0.69
+    Reading
+      SyPE index RoPE only fits affine time
+      MV-JEPA held out view and replay
+      LeVJEPA no patch or time task
+      Diffusion forcing per frame randomness
+    Next
+      G1 time as an input
+        Token times in seconds
+        Within tubelet interval supplied
+        Intervals varied and decoupled
+        Three arms from Meta ViT-B
+      G2 tracking in corrected format and retention
+      G3 masking and objective

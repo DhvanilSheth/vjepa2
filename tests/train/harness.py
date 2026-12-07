@@ -81,8 +81,12 @@ class SyntheticClips(torch.utils.data.Dataset):
     is closer to video than white noise is.  Used by scripts/preflight_arm.py.
     """
 
-    def __init__(self, n, frames, crop, kind="noise"):
+    def __init__(self, n, frames, crop, kind="noise", interval_settings=None, tubelet_size=2):
         self.n, self.frames, self.crop, self.kind = n, frames, crop, kind
+        # V-JEPA 3 G1: with interval settings the third item is the frames'
+        # times in seconds, drawn by the real sampler for a pretend 24-fps
+        # video of 400 frames (app/vjepa_3/data.py does this for real files).
+        self.interval_settings, self.tubelet_size = interval_settings, tubelet_size
 
     def __len__(self):
         return self.n
@@ -99,6 +103,18 @@ class SyntheticClips(torch.utils.data.Dataset):
             dx, dy = (int(v) for v in torch.randint(-3, 4, (2,), generator=gen))
             frames = [torch.roll(image, (t * dy, t * dx), dims=(1, 2)) for t in range(self.frames)]
             clip = torch.stack(frames, dim=1)
+        if self.interval_settings is not None:
+            from app.vjepa_3.intervals import sample_clip, timing_item
+
+            _, times, kind = sample_clip(
+                400,
+                24.0,
+                self.frames,
+                self.tubelet_size,
+                self.interval_settings,
+                np.random.default_rng(index),
+            )
+            return [clip], 0, timing_item(times, kind)
         return [clip], 0, [np.arange(self.frames, dtype=np.int64)]
 
 
@@ -135,10 +151,18 @@ def run_train(
     captured = {}
     state = {"step": 0}
 
-    def fake_init_data(batch_size, collator=None, dataset_fpcs=None, **kwargs):
-        captured["init_data_kwargs"] = dict(kwargs, batch_size=batch_size)
+    def fake_init_data(
+        batch_size, collator=None, dataset_fpcs=None, interval_settings=None, tubelet_size=2, **kwargs
+    ):
+        key = "init_data_kwargs" if interval_settings is None else "init_timed_data_kwargs"
+        captured[key] = dict(kwargs, batch_size=batch_size, interval_settings=interval_settings)
         dataset = SyntheticClips(
-            n_clips, dataset_fpcs[0], cfg["data"]["crop_size"], kind=clip_kind
+            n_clips,
+            dataset_fpcs[0],
+            cfg["data"]["crop_size"],
+            kind=clip_kind,
+            interval_settings=interval_settings,
+            tubelet_size=tubelet_size,
         )
         sampler = EpochSampler(n_clips)
         loader = torch.utils.data.DataLoader(
@@ -153,6 +177,7 @@ def run_train(
         return loader, sampler
 
     real_init_data, real_timer = train.init_data, train.gpu_timer
+    real_init_timed_data = getattr(train, "init_timed_data", None)  # V-JEPA 3 only
     real_init_model, real_adamw_step = train.init_video_model, torch.optim.AdamW.step
 
     def init_model(**kwargs):
@@ -181,12 +206,16 @@ def run_train(
     random.seed(0)
     os.makedirs(cfg["folder"], exist_ok=True)
     train.init_data, train.gpu_timer = fake_init_data, timer
+    if real_init_timed_data is not None:
+        train.init_timed_data = fake_init_data
     train.init_video_model, torch.optim.AdamW.step = init_model, adamw_step
     logging.disable(logging.CRITICAL)
     try:
         train.main(args=copy.deepcopy(cfg))
     finally:
         train.init_data, train.gpu_timer = real_init_data, real_timer
+        if real_init_timed_data is not None:
+            train.init_timed_data = real_init_timed_data
         train.init_video_model, torch.optim.AdamW.step = real_init_model, real_adamw_step
         logging.disable(logging.NOTSET)
     captured.pop("models", None)
