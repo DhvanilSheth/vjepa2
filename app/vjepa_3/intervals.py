@@ -16,7 +16,7 @@ A clip of `fpc` frames is `fpc / tubelet` tokens.  Two intervals describe it:
 V-JEPA 2.1 ties them (token stride = tubelet x pair stride) and fixes both.
 G0 showed why they have to be separated: a per-frame readout needs static
 tokens with real time between them, an input the tied scheme never produces
-(PROGRESS.md 8.7).
+(PROGRESS.md 3.2).
 
 `data.interval_sampling`:
 
@@ -30,6 +30,13 @@ tokens with real time between them, an input the tied scheme never produces
                free         otherwise: pair stride log-uniform up to
                             `interval_max_pair_s`, token stride log-uniform
                             from there up to `interval_max_spacing_s`.
+
+`data.canonical_interval_s` (used when `loss.canonical_targets` is on; G1b,
+CANONICAL_TARGETS_DESIGN.md): with every clip come `fpc / tubelet` more
+frames, one per token, each `round(canonical_interval_s x frame rate)` frames
+after its token's first frame.  The frame choice leaves room for them, and a
+video too short for that is refused (`ClipTooShort`), so no clip without a
+valid canonical pair is ever produced.
 
 Times are frame index / frame rate, in seconds, relative to the clip's first
 frame.  That is exact for constant-frame-rate files (SA-V is 24 fps
@@ -46,8 +53,15 @@ SAMPLING_MODES = ("none", "reference", "varied")
 KINDS = ("reference", "static", "free")
 
 
-def resolve_interval_settings(cfgs_data):
-    """Read and check the `data.interval_*` keys.  Returns None for "none"."""
+class ClipTooShort(ValueError):
+    """The video cannot supply the clip asked for."""
+
+
+def resolve_interval_settings(cfgs_data, canonical=False):
+    """Read and check the `data.interval_*` keys.  Returns None for "none".
+
+    canonical: the run uses canonical targets, so every clip must come with
+    its canonical frames, `data.canonical_interval_s` after each token."""
     mode = cfgs_data.get("interval_sampling", "none") or "none"
     if mode not in SAMPLING_MODES:
         raise ValueError(f"data.interval_sampling must be one of {SAMPLING_MODES}, got {mode!r}")
@@ -60,7 +74,10 @@ def resolve_interval_settings(cfgs_data):
         "max_pair_s": float(cfgs_data.get("interval_max_pair_s", 0.25)),
         "max_spacing_s": float(cfgs_data.get("interval_max_spacing_s", 0.5)),
         "reference_fps": cfgs_data.get("fps"),
+        "canonical_s": float(cfgs_data.get("canonical_interval_s", 0.25)) if canonical else None,
     }
+    if canonical and settings["canonical_s"] <= 0:
+        raise ValueError("data.canonical_interval_s must be > 0")
     if settings["reference_fps"] is None:
         raise ValueError("interval sampling needs data.fps, the frame rate of the reference clips")
     if min(settings["p_reference"], settings["p_static_pair"]) < 0 or (
@@ -110,14 +127,37 @@ def strided_indices(start, n_tokens, tubelet_size, pair_stride, token_stride):
     return (tokens + pair_stride * np.arange(tubelet_size)[None, :]).reshape(-1).astype(np.int64)
 
 
+def canonical_step(fps, settings):
+    """Frames between a token's first frame and its canonical frame; 0 when
+    the run has no canonical targets.  The interval realised is this over the
+    frame rate: exactly `canonical_s` at 24 fps and 0.25 s."""
+    seconds = settings.get("canonical_s")
+    return 0 if seconds is None else max(1, round(seconds * fps))
+
+
 def sample_clip(n_video, fps, fpc, tubelet_size, settings, rng):
     """Draw one clip.  Returns (frame numbers [fpc], times in seconds [fpc]
-    relative to the first frame, kind)."""
+    relative to the first frame, kind).
+
+    With canonical frames on, every token's first frame is at least
+    `canonical_step` frames before the video's last, or ClipTooShort is
+    raised."""
     n_tokens = fpc // tubelet_size
     reference_step = max(1, math.ceil(fps) // int(settings["reference_fps"]))
+    canonical = canonical_step(fps, settings)
 
     def reference():
-        indices = reference_indices(n_video, fpc, reference_step, rng=rng)
+        n_usable = n_video
+        if canonical:
+            # 2.1 puts the last token's first frame this far into its window
+            clip_len = int(fpc * reference_step)
+            last_token = (fpc - tubelet_size) * clip_len // (fpc - 1)
+            n_usable = n_video - max(0, last_token + canonical - clip_len)
+            if n_usable <= clip_len:
+                raise ClipTooShort(
+                    f"{n_video} frames: too few for a reference clip and its canonical frames"
+                )
+        indices = reference_indices(n_usable, fpc, reference_step, rng=rng)
         return indices, "reference"
 
     if settings["mode"] == "reference":
@@ -134,8 +174,9 @@ def sample_clip(n_video, fps, fpc, tubelet_size, settings, rng):
             pair = log_uniform_int(1, max_pair, rng)
         if pair is not None:
             within = (tubelet_size - 1) * pair  # frames one token spans beyond its first
+            reach = max(within, canonical)  # frames the last token needs after its first
             # the longest token stride this video allows
-            fits = (n_video - 1 - within) // max(1, n_tokens - 1)
+            fits = (n_video - 1 - reach) // max(1, n_tokens - 1)
             lowest = max(1, within)
             if fits < lowest:
                 pair = None  # too short for this draw: fall back to 2.1's choice, which pads
@@ -143,7 +184,7 @@ def sample_clip(n_video, fps, fpc, tubelet_size, settings, rng):
             indices, kind = reference()
         else:
             token = log_uniform_int(lowest, min(max_token, fits), rng)
-            span = (n_tokens - 1) * token + within
+            span = (n_tokens - 1) * token + reach
             start = int(rng.integers(0, n_video - span))
             indices = strided_indices(start, n_tokens, tubelet_size, pair, token)
             kind = "static" if pair == 0 else "free"
@@ -151,17 +192,30 @@ def sample_clip(n_video, fps, fpc, tubelet_size, settings, rng):
     return indices, times, kind
 
 
+def canonical_indices(indices, fps, tubelet_size, settings):
+    """Frame numbers of the canonical frames of a clip: one per token,
+    `canonical_step` frames after the token's first frame."""
+    return indices[::tubelet_size] + canonical_step(fps, settings)
+
+
 def read_clip(reader, fpc, tubelet_size, settings, rng):
     """Decode one clip from an opened video (`len(reader)`,
     `reader.get_avg_fps()`, `reader.get_batch(indices).asnumpy()`).
 
-    Returns (frames uint8 [fpc, H, W, 3], times float32 [fpc], kind).
+    Returns (frames uint8 [fpc, H, W, 3], times float32 [fpc], kind).  With
+    canonical frames on, the `fpc / tubelet` canonical frames follow the
+    clip's own: frames is [fpc + fpc / tubelet, H, W, 3].
     Repeated frame numbers are decoded once.
     """
-    indices, times, kind = sample_clip(
-        len(reader), float(reader.get_avg_fps()), fpc, tubelet_size, settings, rng
-    )
-    unique, inverse = np.unique(indices, return_inverse=True)
+    n_video, fps = len(reader), float(reader.get_avg_fps())
+    indices, times, kind = sample_clip(n_video, fps, fpc, tubelet_size, settings, rng)
+    wanted = indices
+    if settings.get("canonical_s") is not None:
+        extra = canonical_indices(indices, fps, tubelet_size, settings)
+        if extra.max() > n_video - 1:
+            raise ClipTooShort(f"canonical frame {int(extra.max())} is past the video's end")
+        wanted = np.concatenate([indices, extra])
+    unique, inverse = np.unique(wanted, return_inverse=True)
     frames = reader.get_batch(unique.tolist()).asnumpy()[inverse]
     return frames, times, kind
 

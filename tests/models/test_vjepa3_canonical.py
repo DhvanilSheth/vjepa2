@@ -1,0 +1,485 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Canonical-interval targets (experiment G1b): the frames the loader adds
+(app/vjepa_3/intervals.py, data.py) and what is computed from them
+(app/vjepa_3/canonical.py).  The training loop is in
+tests/train/test_vjepa3_train_loop.py.
+"""
+
+import os
+import tempfile
+import unittest
+import warnings
+
+import numpy as np
+import torch
+
+from app.vjepa_3 import canonical, data, intervals
+from app.vjepa_3.models import predictor as vit_pred
+from app.vjepa_3.models import vision_transformer as vit
+from app.vjepa_3.transforms import make_transforms
+from app.vjepa_3.utils import init_opt
+from app.vjepa_3.wrappers import MultiSeqWrapper, PredictorMultiSeqWrapper
+
+PLAIN = {
+    "mode": "varied",
+    "p_reference": 0.25,
+    "p_static_pair": 0.25,
+    "max_pair_s": 0.25,
+    "max_spacing_s": 0.5,
+    "reference_fps": 4,
+}
+CANONICAL = dict(PLAIN, canonical_s=0.25)
+
+
+def _draws(settings, n=600, n_video=400, fps=24.0, seed=0):
+    rng = np.random.default_rng(seed)
+    return [intervals.sample_clip(n_video, fps, 16, 2, settings, rng) for _ in range(n)]
+
+
+class _Reader:
+    """Frames are 2 x 2 images holding their own number."""
+
+    def __init__(self, length, fps=24.0, size=2):
+        self.length, self.fps, self.size, self.asked = length, fps, size, []
+
+    def __len__(self):
+        return self.length
+
+    def get_avg_fps(self):
+        return self.fps
+
+    def get_batch(self, indices):
+        self.asked.append(list(indices))
+        shape = (self.size, self.size, 3)
+        frames = np.stack([np.full(shape, i % 251, dtype=np.uint8) for i in indices])
+
+        class _Batch:
+            def asnumpy(_self):
+                return frames
+
+        return _Batch()
+
+
+class TestSettings(unittest.TestCase):
+    CFG = {"interval_sampling": "varied", "fps": 4}
+
+    def test_only_a_canonical_run_asks_for_the_frames(self):
+        self.assertIsNone(intervals.resolve_interval_settings(self.CFG)["canonical_s"])
+        on = intervals.resolve_interval_settings(self.CFG, canonical=True)
+        self.assertEqual(on["canonical_s"], 0.25)
+        cfg = dict(self.CFG, canonical_interval_s=0.125)
+        self.assertEqual(intervals.resolve_interval_settings(cfg, canonical=True)["canonical_s"], 0.125)
+        # the key by itself asks for nothing
+        self.assertIsNone(intervals.resolve_interval_settings(cfg)["canonical_s"])
+        with self.assertRaisesRegex(ValueError, "canonical_interval_s"):
+            intervals.resolve_interval_settings(dict(self.CFG, canonical_interval_s=0.0), canonical=True)
+
+    def test_the_step_in_frames(self):
+        self.assertEqual(intervals.canonical_step(24.0, PLAIN), 0)
+        self.assertEqual(intervals.canonical_step(24.0, dict(PLAIN, canonical_s=None)), 0)
+        self.assertEqual(intervals.canonical_step(24.0, CANONICAL), 6)
+        self.assertEqual(intervals.canonical_step(60.0, CANONICAL), 15)
+        self.assertEqual(intervals.canonical_step(2.0, CANONICAL), 1)  # never the same frame
+
+
+class TestSampler(unittest.TestCase):
+    def test_every_canonical_frame_is_inside_the_video(self):
+        for mode in ("varied", "reference"):
+            for fps in (24.0, 30.0, 60.0):
+                for seconds in (0.25, 0.5):
+                    settings = dict(CANONICAL, mode=mode, canonical_s=seconds)
+                    step = intervals.canonical_step(fps, settings)
+                    for n_video in (int(5 * fps), int(5 * fps) + 1, int(17 * fps)):
+                        for indices, times, kind in _draws(settings, 200, n_video, fps):
+                            extra = intervals.canonical_indices(indices, fps, 2, settings)
+                            self.assertTrue(np.array_equal(extra, indices[0::2] + step))
+                            self.assertLessEqual(int(extra.max()), n_video - 1, (mode, fps, n_video, kind))
+                            self.assertGreaterEqual(int(indices.min()), 0)
+
+    def test_all_three_kinds_are_still_drawn(self):
+        kinds = [kind for _, _, kind in _draws(CANONICAL, 2000)]
+        for kind, share in (("reference", 0.25), ("static", 0.25), ("free", 0.5)):
+            self.assertAlmostEqual(kinds.count(kind) / len(kinds), share, delta=0.04)
+
+    def test_at_2_1_s_own_interval_the_reference_clips_are_the_same_clips(self):
+        """24 fps, 0.25 s: 2.1's last token starts 7 frames before the end of
+        its window, so the canonical frame (6 later) needs no extra room and
+        the draw is unchanged."""
+        plain = _draws(dict(PLAIN, mode="reference"), 100)
+        with_frames = _draws(dict(CANONICAL, mode="reference"), 100)
+        self.assertTrue(all(np.array_equal(a[0], b[0]) for a, b in zip(plain, with_frames)))
+
+    def test_a_longer_interval_takes_room_from_the_end(self):
+        settings = dict(CANONICAL, mode="reference", canonical_s=0.5)  # 12 frames; 5 beyond the window
+        latest = max(int(indices[14]) for indices, _, _ in _draws(settings, 3000, n_video=140))
+        self.assertEqual(latest, 139 - 12)
+        for n_video in (97, 101):
+            with self.assertRaises(intervals.ClipTooShort):
+                _draws(settings, 1, n_video=n_video)
+        self.assertEqual(len(_draws(settings, 20, n_video=102)), 20)
+
+    def test_a_short_video_gives_a_valid_clip_or_none(self):
+        """Without canonical frames a short video gets 2.1's padded clip (the
+        last frame held).  A padded clip has no canonical pair, so here it is
+        refused; what does fit is still drawn."""
+        for n_video, fits in ((8, False), (20, True), (96, True)):
+            rng = np.random.default_rng(0)
+            kinds, refused = set(), 0
+            for _ in range(400):
+                try:
+                    indices, _, kind = intervals.sample_clip(n_video, 24.0, 16, 2, CANONICAL, rng)
+                except intervals.ClipTooShort:
+                    refused += 1
+                    continue
+                kinds.add(kind)
+                self.assertLessEqual(int(indices[14]) + 6, n_video - 1)
+            self.assertGreater(refused, 0)
+            self.assertNotIn("reference", kinds)
+            self.assertEqual(bool(kinds), fits, n_video)
+        # and with canonical frames off, nothing is refused
+        self.assertEqual(len(_draws(PLAIN, 400, n_video=8)), 400)
+
+    def test_off_is_the_g1_sampler(self):
+        a, b = _draws(PLAIN, 300), _draws(dict(PLAIN, canonical_s=None), 300)
+        self.assertTrue(all(np.array_equal(x[0], y[0]) and x[2] == y[2] for x, y in zip(a, b)))
+
+
+class TestReadClip(unittest.TestCase):
+    def test_the_canonical_frames_follow_the_clip(self):
+        for seed in range(20):
+            reader = _Reader(300)
+            frames, times, kind = intervals.read_clip(reader, 16, 2, CANONICAL, np.random.default_rng(seed))
+            self.assertEqual(frames.shape, (24, 2, 2, 3))
+            self.assertEqual(times.shape, (16,))
+            numbers = frames[:, 0, 0, 0].astype(int)
+            drawn, _, _ = intervals.sample_clip(300, 24.0, 16, 2, CANONICAL, np.random.default_rng(seed))
+            self.assertTrue(np.array_equal(numbers[:16], drawn % 251))
+            self.assertTrue(np.array_equal(numbers[16:], (drawn[0::2] + 6) % 251))
+            self.assertEqual(len(reader.asked), 1)  # one decode call, each frame once
+            self.assertEqual(reader.asked[0], sorted(set(reader.asked[0])))
+
+    def test_off_reads_the_clip_only(self):
+        frames, _, _ = intervals.read_clip(_Reader(300), 16, 2, PLAIN, np.random.default_rng(0))
+        self.assertEqual(frames.shape, (16, 2, 2, 3))
+
+
+class TestItem(unittest.TestCase):
+    """What the dataset hands the collator."""
+
+    def test_one_crop_and_one_flip_for_the_clip_and_its_canonical_frames(self):
+        """24 copies of one picture go in; if the clip and the canonical
+        frames were cropped or flipped separately they would come out as
+        different pictures."""
+        transform = make_transforms(crop_size=32)
+        flipped = set()
+        for seed in range(12):
+            torch.manual_seed(seed)
+            np.random.seed(seed)
+            picture = np.random.randint(0, 255, (48, 64, 3), dtype=np.uint8)
+            buffer = np.repeat(picture[None], 24, axis=0)
+            clip, extra = data.split_canonical(buffer, 16, transform)
+            self.assertEqual(tuple(clip.shape), (3, 16, 32, 32))
+            self.assertEqual(tuple(extra.shape), (3, 8, 32, 32))
+            for t in range(16):
+                self.assertTrue(torch.equal(clip[:, t], clip[:, 0]))
+            for k in range(8):
+                self.assertTrue(torch.equal(extra[:, k], clip[:, 0]), (seed, k))
+            flipped.add(bool(clip[0, 0, 0, 0] > clip[0, 0, 0, -1]))
+        self.assertEqual(len(flipped), 2)  # the pictures did differ from seed to seed
+
+    def test_without_a_transform_the_split_is_along_time(self):
+        buffer = np.arange(24)[:, None, None, None] * np.ones((1, 2, 2, 3))
+        clip, extra = data.split_canonical(buffer, 16, None)
+        self.assertEqual(clip[:, 0, 0, 0].tolist(), list(range(16)))
+        self.assertEqual(extra[:, 0, 0, 0].tolist(), list(range(16, 24)))
+
+    def _dataset(self, settings, length=300):
+        """A TimedVideoDataset over one pretend file, built without the
+        decoder (its constructor needs decord)."""
+        tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+        tmp.close()
+        self.addCleanup(os.unlink, tmp.name)
+        dataset = data.TimedVideoDataset.__new__(data.TimedVideoDataset)
+        dataset.samples, dataset.labels = [tmp.name], [7]
+        dataset.per_dataset_indices, dataset.dataset_fpcs = [(0, 0)], [16]
+        dataset.shared_transform, dataset.transform = None, lambda buffer: torch.as_tensor(buffer).permute(3, 0, 1, 2)
+        dataset.filter_long_videos = int(10**9)
+        dataset.interval_settings, dataset.tubelet_size, dataset._rng = settings, 2, None
+        readers = []
+
+        def open_video(path, num_threads=-1, ctx=None):
+            readers.append(_Reader(length, size=4))
+            return readers[-1]
+
+        real = data.VideoReader, data.cpu
+        data.VideoReader, data.cpu = open_video, lambda index: None
+        self.addCleanup(setattr, data, "VideoReader", real[0])
+        self.addCleanup(setattr, data, "cpu", real[1])
+        return dataset
+
+    def test_an_item_carries_the_clip_and_one_canonical_frame_per_token(self):
+        dataset = self._dataset(CANONICAL)
+        (clip, extra), label, timing = dataset.get_item_video(0)
+        self.assertEqual(tuple(clip.shape), (3, 16, 4, 4))
+        self.assertEqual(tuple(extra.shape), (3, 8, 4, 4))
+        self.assertEqual(label, 7)
+        # token k's canonical frame is the frame 6 after token k's first frame
+        first, later = clip[0, 0::2, 0, 0].long(), extra[0, :, 0, 0].long()
+        self.assertTrue(torch.equal(later, (first + 6) % 251))
+        # the collator reads the clip length off the last entry of the third item
+        self.assertEqual(len(timing[-1]), 16)
+        self.assertEqual(tuple(timing[0].shape), (16,))
+
+    def test_a_video_too_short_is_skipped_like_an_unreadable_one(self):
+        dataset = self._dataset(CANONICAL, length=8)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            self.assertIsNone(dataset.get_item_video(0))
+        self.assertTrue(any("skipping" in str(w.message) for w in caught))
+
+
+def _tiny_encoder(**flags):
+    torch.manual_seed(0)
+    return MultiSeqWrapper(
+        vit.vit_tiny(img_size=32, num_frames=8, tubelet_size=2, use_rope=True, **flags)
+    ).eval()
+
+
+def _clip_and_extra(batch=2, frames=8, size=32, seed=0):
+    generator = torch.Generator().manual_seed(seed)
+    clip = torch.randn(batch, 3, frames, size, size, generator=generator)
+    extra = torch.randn(batch, 3, frames // 2, size, size, generator=generator)
+    return clip, extra
+
+
+class _PatchMeans:
+    """Stands in for an encoder: a token's feature is the mean of its patch
+    in the first frame and in the second."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, clips, gram_mode=False, training_mode=False, frame_times=None):
+        self.calls.append((clips, training_mode, frame_times))
+        pool = torch.nn.functional.avg_pool2d
+        return [
+            torch.stack([pool(c[:, :, t], 16).mean(dim=1).flatten(1) for t in range(2)], dim=-1)
+            for c in clips
+        ]
+
+
+class TestPairs(unittest.TestCase):
+    def test_a_pair_is_a_token_s_first_frame_and_its_canonical_frame(self):
+        clip, extra = _clip_and_extra()
+        pairs = canonical.canonical_pairs(clip, extra, 2)
+        self.assertEqual(tuple(pairs.shape), (8, 3, 2, 32, 32))
+        for b in range(2):
+            for k in range(4):
+                self.assertTrue(torch.equal(pairs[4 * b + k][:, 0], clip[b, :, 2 * k]))
+                self.assertTrue(torch.equal(pairs[4 * b + k][:, 1], extra[b, :, k]))
+
+    def test_the_wrong_number_of_canonical_frames_is_refused(self):
+        clip, extra = _clip_and_extra()
+        with self.assertRaisesRegex(ValueError, "one canonical frame per token"):
+            canonical.canonical_pairs(clip, extra[:, :, :3], 2)
+        with self.assertRaisesRegex(ValueError, "one canonical frame per token"):
+            canonical.canonical_pairs(clip, extra, 4)
+
+    def test_features_come_back_in_the_student_s_token_order(self):
+        clip, extra = _clip_and_extra()
+        encoder = _PatchMeans()
+        (features,) = canonical.canonical_features(encoder, [clip], [extra], 2)
+        self.assertEqual(tuple(features.shape), (2, 4 * 4, 2))  # 4 tokens in time, 2 x 2 patches
+        pool = torch.nn.functional.avg_pool2d
+        for b in range(2):
+            for k in range(4):
+                first = pool(clip[b : b + 1, :, 2 * k], 16).mean(dim=1).flatten()
+                later = pool(extra[b : b + 1, :, k], 16).mean(dim=1).flatten()
+                self.assertTrue(torch.allclose(features[b, 4 * k : 4 * k + 4, 0], first))
+                self.assertTrue(torch.allclose(features[b, 4 * k : 4 * k + 4, 1], later))
+        (clips, training_mode, frame_times) = encoder.calls[0]
+        self.assertTrue(training_mode)  # all output levels, as the targets need
+        self.assertIsNone(frame_times)
+
+    def test_the_teacher_sees_each_pair_alone(self):
+        """A token's target depends on its own pair and on nothing else in
+        the clip or the batch."""
+        encoder = _tiny_encoder()
+        clip, extra = _clip_and_extra()
+        (features,) = canonical.canonical_features(encoder, [clip], [extra], 2)
+        self.assertEqual(tuple(features.shape), (2, 16, features.shape[-1]))
+        self.assertFalse(features.requires_grad)
+        pair = torch.stack([clip[1, :, 4], extra[1, :, 2]], dim=1)[None]  # clip 1, token 2
+        (alone,) = encoder([pair], training_mode=True)
+        self.assertTrue(torch.allclose(features[1, 8:12], alone[0], atol=1e-5))
+        other_clip, other_extra = clip.clone(), extra.clone()
+        other_clip[1, :, :4], other_extra[1, :, :2] = 0.0, 0.0  # tokens 0 and 1 of clip 1
+        other_clip[0], other_extra[0] = 0.0, 0.0
+        (changed,) = canonical.canonical_features(encoder, [other_clip], [other_extra], 2)
+        self.assertTrue(torch.allclose(changed[1, 8:], features[1, 8:], atol=1e-5))
+        self.assertFalse(torch.allclose(changed[1, :8], features[1, :8], atol=1e-3))
+
+    def test_the_canonical_frame_decides_the_target(self):
+        encoder = _tiny_encoder()
+        clip, extra = _clip_and_extra()
+        (a,) = canonical.canonical_features(encoder, [clip], [extra], 2)
+        moved = extra.clone()
+        moved[0, :, 3] += 1.0
+        (b,) = canonical.canonical_features(encoder, [clip], [moved], 2)
+        self.assertFalse(torch.allclose(a[0, 12:], b[0, 12:], atol=1e-3))
+        self.assertTrue(torch.equal(a[0, :12], b[0, :12]))
+        self.assertTrue(torch.equal(a[1], b[1]))
+
+    def test_a_timed_frozen_copy_computes_what_the_plain_model_computes(self):
+        plain = _tiny_encoder()
+        timed = _tiny_encoder(time_positions=True, interval_embedding=True)
+        missing = timed.load_state_dict(plain.state_dict(), strict=False)
+        self.assertTrue(all("interval_embed." in key for key in missing.missing_keys))
+        clip, extra = _clip_and_extra()
+        (reference,) = canonical.canonical_features(plain, [clip], [extra], 2)
+        (features,) = canonical.canonical_features(timed, [clip], [extra], 2, interval_s=0.25)
+        self.assertTrue(torch.allclose(features, reference, atol=1e-5))
+        with self.assertRaisesRegex(ValueError, "frame_times"):
+            canonical.canonical_features(timed, [clip], [extra], 2)
+
+
+class TestEncoderTerm(unittest.TestCase):
+    def test_the_head_starts_as_the_identity(self):
+        head = canonical.CanonicalHead(12)
+        x = torch.randn(3, 5, 12)
+        self.assertTrue(torch.equal(head(x), x))
+
+    def test_kinds(self):
+        times = torch.tensor(
+            [
+                [0.0, 0.25, 0.5, 0.75],  # flagged native below
+                [0.0, 0.0, 0.5, 0.5],
+                [0.0, 0.04, 0.3, 0.34],
+                [0.0, 0.0, 0.5, 0.75],  # decided by the first token
+            ]
+        )
+        native = torch.tensor([True, False, False, False])
+        self.assertEqual(canonical.clip_kinds(times, native, 2).tolist(), [0, 1, 2, 1])
+
+    def test_the_loss_by_hand(self):
+        torch.manual_seed(0)
+        target = torch.randn(3, 6, 8)  # two levels of width 4
+        mask = torch.tensor([[0, 2], [1, 5], [3, 4]])
+        mapped = torch.randn(3, 2, 4)
+        kinds = torch.tensor([0, 2, 2])
+        loss, per_kind = canonical.canonical_encoder_loss([[mapped]], [target], [[mask]], 4, [kinds])
+        per_clip = []
+        for b in range(3):
+            wanted = target[b, mask[b], 4:]
+            per_clip.append(float(((mapped[b] - wanted) ** 2).mean()))
+        self.assertAlmostEqual(float(loss), sum(per_clip) / 3, places=6)
+        self.assertAlmostEqual(per_kind[0], per_clip[0], places=6)
+        self.assertIsNone(per_kind[1])
+        self.assertAlmostEqual(per_kind[2], (per_clip[1] + per_clip[2]) / 2, places=6)
+        # only the final level is compared
+        other = target.clone()
+        other[:, :, :4] += 5.0
+        same, _ = canonical.canonical_encoder_loss([[mapped]], [other], [[mask]], 4)
+        self.assertEqual(float(same), float(loss))
+
+    def test_zero_when_met_and_averaged_over_masks(self):
+        target = torch.randn(2, 6, 4)
+        masks = [torch.tensor([[0, 1], [2, 3]]), torch.tensor([[4, 5], [0, 5]])]
+        met = [torch.stack([target[b, m[b]] for b in range(2)]) for m in masks]
+        loss, per_kind = canonical.canonical_encoder_loss([met], [target], [masks], 4)
+        self.assertEqual(float(loss), 0.0)
+        self.assertIsNone(per_kind)
+        off = [met[0], met[1] + 1.0]
+        loss, _ = canonical.canonical_encoder_loss([off], [target], [masks], 4)
+        self.assertAlmostEqual(float(loss), 0.5, places=6)
+
+    def test_the_gradient_reaches_what_was_mapped_and_not_the_target(self):
+        target = torch.randn(2, 6, 4, requires_grad=True)
+        mapped = torch.randn(2, 2, 4, requires_grad=True)
+        mask = torch.tensor([[0, 1], [2, 3]])
+        loss, _ = canonical.canonical_encoder_loss([[mapped]], [target.detach()], [[mask]], 4)
+        loss.backward()
+        self.assertGreater(float(mapped.grad.abs().sum()), 0.0)
+        self.assertIsNone(target.grad)
+
+
+def _models(canonical_head):
+    torch.manual_seed(0)
+    encoder = MultiSeqWrapper(vit.vit_tiny(img_size=32, num_frames=8, tubelet_size=2, use_rope=True))
+    predictor = vit_pred.vit_predictor(
+        img_size=32,
+        num_frames=8,
+        tubelet_size=2,
+        embed_dim=192,
+        predictor_embed_dim=96,
+        depth=4,
+        num_heads=4,
+        use_rope=True,
+        use_mask_tokens=True,
+        num_mask_tokens=1,
+    )
+    return encoder, PredictorMultiSeqWrapper(predictor, canonical_dim=192 if canonical_head else None)
+
+
+class TestHeadInTheModel(unittest.TestCase):
+    def _forward(self, canonical_head):
+        encoder, predictor = _models(canonical_head)
+        clip, _ = _clip_and_extra()
+        visible = [torch.arange(0, 8)[None].repeat(2, 1)]
+        hidden = [torch.arange(8, 16)[None].repeat(2, 1)]
+        z = encoder([clip], [visible], training_mode=True)
+        return z, predictor(z, [visible], [hidden]), predictor
+
+    def test_without_a_head_the_predictor_returns_what_2_1_s_returns(self):
+        _, out, predictor = self._forward(False)
+        self.assertEqual(len(out), 2)
+        self.assertFalse(any("canonical" in name for name, _ in predictor.named_parameters()))
+
+    def test_with_a_head_it_also_maps_the_encoder_s_final_level(self):
+        z, out, predictor = self._forward(True)
+        self.assertEqual(len(out), 3)
+        mapped = out[2]
+        self.assertEqual(tuple(mapped[0][0].shape), (2, 8, 192))
+        self.assertTrue(torch.equal(mapped[0][0], z[0][0][:, :, -192:]))  # the identity, at the start
+        with torch.no_grad():
+            predictor.canonical_head.weight.mul_(2.0)
+            predictor.canonical_head.bias.add_(1.0)
+        again = predictor(z, [[torch.arange(0, 8)[None].repeat(2, 1)]], [[torch.arange(8, 16)[None].repeat(2, 1)]])
+        self.assertTrue(torch.allclose(again[2][0][0], 2.0 * z[0][0][:, :, -192:] + 1.0, atol=1e-6))
+
+    def test_the_head_is_not_decayed_and_every_parameter_is_in_one_group(self):
+        encoder, predictor = _models(True)
+        optimizer, *_ = init_opt(
+            is_anneal=False,
+            encoder=encoder,
+            predictor=predictor,
+            iterations_per_epoch=3,
+            start_lr=1e-4,
+            ref_lr=1e-3,
+            warmup=1,
+            num_epochs=2,
+            wd=0.04,
+            final_wd=0.04,
+            final_lr=1e-4,
+            mixed_precision=False,
+        )
+        head = {id(p) for p in predictor.canonical_head.parameters()}
+        self.assertEqual(len(head), 2)
+        holding = [g for g in optimizer.param_groups if any(id(p) in head for p in g["params"])]
+        self.assertEqual(len(holding), 1)
+        self.assertEqual({id(p) for p in holding[0]["params"]}, head)
+        self.assertEqual(holding[0]["weight_decay"], 0)
+        self.assertTrue(holding[0]["WD_exclude"])
+        grouped = [id(p) for g in optimizer.param_groups for p in g["params"]]
+        total = len(list(encoder.parameters())) + len(list(predictor.parameters()))
+        self.assertEqual(len(grouped), total)
+        self.assertEqual(len(set(grouped)), total)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -81,8 +81,14 @@ class SyntheticClips(torch.utils.data.Dataset):
     is closer to video than white noise is.  Used by scripts/preflight_arm.py.
     """
 
-    def __init__(self, n, frames, crop, kind="noise", interval_settings=None, tubelet_size=2):
+    def __init__(
+        self, n, frames, crop, kind="noise", interval_settings=None, tubelet_size=2, canonical_seed=0
+    ):
         self.n, self.frames, self.crop, self.kind = n, frames, crop, kind
+        # V-JEPA 3 G1b: with canonical targets a sample's first item is
+        # [clip, one canonical frame per token].  canonical_seed changes those
+        # frames and nothing else.
+        self.canonical_seed = canonical_seed
         # V-JEPA 3 G1: with interval settings the third item is the frames'
         # times in seconds, drawn by the real sampler for a pretend 24-fps
         # video of 400 frames (app/vjepa_3/data.py does this for real files).
@@ -103,6 +109,18 @@ class SyntheticClips(torch.utils.data.Dataset):
             dx, dy = (int(v) for v in torch.randint(-3, 4, (2,), generator=gen))
             frames = [torch.roll(image, (t * dy, t * dx), dims=(1, 2)) for t in range(self.frames)]
             clip = torch.stack(frames, dim=1)
+        clips = [clip]
+        if self.interval_settings is not None and self.interval_settings.get("canonical_s") is not None:
+            n_tokens = self.frames // self.tubelet_size
+            if self.kind == "noise":
+                extra_gen = torch.Generator().manual_seed(5000 + index + 7919 * self.canonical_seed)
+                extra = torch.randn(3, n_tokens, self.crop, self.crop, generator=extra_gen)
+            else:  # the same moving image, three frames after each token's first
+                steps = [self.tubelet_size * k + 3 + self.canonical_seed for k in range(n_tokens)]
+                extra = torch.stack(
+                    [torch.roll(image, (t * dy, t * dx), dims=(1, 2)) for t in steps], dim=1
+                )
+            clips = [clip, extra]
         if self.interval_settings is not None:
             from app.vjepa_3.intervals import sample_clip, timing_item
 
@@ -114,8 +132,8 @@ class SyntheticClips(torch.utils.data.Dataset):
                 self.interval_settings,
                 np.random.default_rng(index),
             )
-            return [clip], 0, timing_item(times, kind)
-        return [clip], 0, [np.arange(self.frames, dtype=np.int64)]
+            return clips, 0, timing_item(times, kind)
+        return clips, 0, [np.arange(self.frames, dtype=np.int64)]
 
 
 class EpochSampler(torch.utils.data.Sampler):
@@ -135,7 +153,13 @@ class EpochSampler(torch.utils.data.Sampler):
 
 
 def run_train(
-    cfg, app="vjepa_3", n_clips=12, before_step=None, on_optimizer_step=None, clip_kind="noise"
+    cfg,
+    app="vjepa_3",
+    n_clips=12,
+    before_step=None,
+    on_optimizer_step=None,
+    clip_kind="noise",
+    canonical_seed=0,
 ):
     """Run train.main(cfg) to completion and return what it left on disk.
 
@@ -163,6 +187,7 @@ def run_train(
             kind=clip_kind,
             interval_settings=interval_settings,
             tubelet_size=tubelet_size,
+            canonical_seed=canonical_seed,
         )
         sampler = EpochSampler(n_clips)
         loader = torch.utils.data.DataLoader(

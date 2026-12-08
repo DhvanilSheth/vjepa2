@@ -11,7 +11,7 @@ THE PROBLEM
 V-JEPA 2.1 receives an ordered list of frames and integer positions.  The
 interval between frames is discarded before the first layer, so all the model
 can observe of a motion is the displacement d = v * D (velocity times
-interval), never v.  Measured on the released ViT-B (PROGRESS.md 8.7): d is
+interval), never v.  Measured on the released ViT-B (PROGRESS.md 3.2): d is
 linearly decodable from one token over 0.25 to 32 px per frame, and the
 sampling interval is not recoverable from content.
 
@@ -48,7 +48,7 @@ Predicting hidden tokens inside one clip is unchanged if every time is
 multiplied by a constant: with evenly spaced tokens, interpolation and linear
 extrapolation need index ratios, never seconds.  Supplying time gives the
 model ACCESS to it; nothing here forces a code in absolute units (velocity).
-See PROGRESS.md 8.9 for the objective that would.
+See PROGRESS.md 4.1 and 5 for the objective that would.
 
 WHY BOTH, AND WHY ONLY WITH VARIED SAMPLING
 -------------------------------------------

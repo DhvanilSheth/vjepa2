@@ -73,6 +73,9 @@ data:
   interval_p_static_pair: 0.25
   interval_max_pair_s: 0.25
   interval_max_spacing_s: 0.5
+  #    canonical_interval_s: the interval of the canonical pair; read only
+  #    when loss.canonical_targets is on.
+  canonical_interval_s: 0.25
   pin_mem: true
 data_aug:
   auto_augment: false
@@ -100,6 +103,15 @@ loss:
   #    weights on natively sampled clips (app/vjepa_3/anchor.py).  0 = off.
   #    Meant for runs that start from a released encoder.
   anchor_weight: 0.0
+  # -- V-JEPA 3 (G1b): targets at a fixed interval in seconds
+  #    (app/vjepa_3/canonical.py).  canonical_targets: the target of a token
+  #    is the feature a frozen copy of the initial encoder gives the pair
+  #    (the token's first frame, the frame data.canonical_interval_s later).
+  #    canonical_encoder_weight: weight of the term that holds a linear map of
+  #    the encoder's own output to that target; 0 = no such term.
+  #    Needs data.interval_sampling and meta.pretrained_encoder.
+  canonical_targets: false
+  canonical_encoder_weight: 0.0
   loss_exp: 1.0
   predict_all: true
   reg_coeff: 0.0

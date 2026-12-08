@@ -193,6 +193,45 @@ class TestPreflight(unittest.TestCase):
         _, problems = preflight.check(dead, self.control)
         self.assertEqual(sum("cannot wake" in p for p in problems), 2)
 
+    def test_the_canonical_arms_take_a_step_and_their_head_gets_a_gradient(self):
+        """G1b.  The three arms need a released encoder (it is their teacher);
+        the control's starting encoder stands in for the file."""
+        import yaml
+
+        ladder = REPO_ROOT / "configs" / "train_3" / "ladder"
+        with tempfile.TemporaryDirectory() as tmp:
+            released = Path(tmp) / "released.pt"
+            torch.save({"ema_encoder": self.control["init"]["encoder"]}, released)
+            for name in ("w11-warm-canonical-timed", "w12-warm-canonical", "w13-warm-canonical-fixed"):
+                with self.subTest(arm=name):
+                    cfg = yaml.safe_load((ladder / f"{name}.yaml").read_text())
+                    self.assertTrue(cfg["loss"]["canonical_targets"])
+                    self.assertEqual(cfg["loss"]["canonical_encoder_weight"], 1.0)
+                    self.assertEqual(cfg["loss"]["anchor_weight"], 1.0)
+                    self.assertEqual(cfg["data"]["canonical_interval_s"], 0.25)
+                    cfg["meta"]["pretrained_encoder"] = str(released)
+                    path = Path(tmp) / f"{name}.yaml"
+                    path.write_text(yaml.safe_dump(cfg))
+                    arm = preflight.one_step(path, Path(tmp) / name, tiny=True)
+                    head = preflight.new_parameters(arm)["predictor"]["canonical_head.weight"]
+                    self.assertGreater(head, 1e-8)
+                    _, problems = preflight.check(arm, self.control)
+                    self.assertFalse(any("canonical head" in p for p in problems), problems)
+                    dead = {"loss": arm["loss"], "init": arm["init"], "grads": {
+                        label: {k: (torch.zeros_like(g) if "canonical_head" in k else g) for k, g in grads.items()}
+                        for label, grads in arm["grads"].items()}}  # fmt: skip
+                    _, problems = preflight.check(dead, self.control)
+                    self.assertEqual(sum("canonical head" in p for p in problems), 1)
+        sampling = {
+            name: yaml.safe_load((ladder / f"{name}.yaml").read_text())
+            for name in ("w11-warm-canonical-timed", "w12-warm-canonical", "w13-warm-canonical-fixed")
+        }
+        self.assertEqual(
+            [cfg["data"]["interval_sampling"] for cfg in sampling.values()], ["varied", "varied", "reference"]
+        )
+        self.assertEqual([cfg["model"]["time_positions"] for cfg in sampling.values()], [True, False, False])
+        self.assertEqual([cfg["model"]["interval_embedding"] for cfg in sampling.values()], [True, False, False])
+
     def test_the_control_against_itself_is_a_clean_pass(self):
         rows, problems = preflight.check(self.control, self.control)
         self.assertEqual(problems, [])

@@ -13,6 +13,11 @@ the frames' times in seconds and a flag saying whether the clip is 2.1's own
 choice of frames (`intervals.timing_item`).  The frame choice itself is in
 app/vjepa_3/intervals.py.
 
+With canonical targets (`interval_settings["canonical_s"]`, G1b) a sample's
+first item is two tensors in place of one: the clip, and one canonical frame
+per token.  Both went through the transform as ONE buffer, so they share its
+random crop and flip and a token of one lies on the same token of the other.
+
 train.py uses this loader only when `data.interval_sampling` is not "none";
 otherwise it calls V-JEPA 2.1's `init_data` exactly as before.
 """
@@ -75,6 +80,32 @@ class TimedVideoDataset(VideoDataset if VideoDataset is not None else torch.util
             warnings.warn(f"skipping {sample!r}: {error}")
             return [], None
         return frames, timing_item(times, kind)
+
+    def get_item_video(self, index):
+        """V-JEPA 2.1's, unless canonical frames travel with the clip: 2.1
+        keeps the first `fpc` frames of what was decoded and drops the rest."""
+        if self.interval_settings.get("canonical_s") is None:
+            return super().get_item_video(index)
+        dataset_idx, _ = self.per_dataset_indices[index]
+        fpc = self.dataset_fpcs[dataset_idx]
+        buffer, timing = self.loadvideo_decord(self.samples[index], fpc)  # [fpc + extra, H, W, 3]
+        if len(buffer) == 0:
+            return
+        if self.shared_transform is not None:
+            buffer = self.shared_transform(buffer)
+        return split_canonical(buffer, fpc, self.transform), self.labels[index], timing
+
+
+def split_canonical(buffer, fpc, transform):
+    """[clip, canonical frames] from one decoded buffer [fpc + extra, H, W, 3].
+
+    The transform is applied ONCE to the whole buffer, so one crop and one
+    flip serve both; it returns [C, T, H, W].  Without a transform the split
+    is along the first axis, as 2.1 splits clips."""
+    if transform is None:
+        return [buffer[:fpc], buffer[fpc:]]
+    buffer = transform(buffer)
+    return [buffer[:, :fpc], buffer[:, fpc:]]
 
 
 def build_loader(dataset, batch_size, collator, rank, world_size, num_workers, pin_mem, persistent_workers):

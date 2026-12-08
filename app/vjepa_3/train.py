@@ -30,6 +30,7 @@ from app.vjepa_3.data import init_timed_data
 from app.vjepa_3.intervals import resolve_interval_settings, timing_summary
 from app.vjepa_3.pretrained import load_pretrained_encoder
 from app.vjepa_3.anchor import anchor_distance
+from app.vjepa_3.canonical import canonical_encoder_loss, canonical_features, clip_kinds
 from app.vjepa_3.regularizers import gather_reg_tokens, resolve_regularizer
 from app.vjepa_3.transforms import make_transforms
 from app.vjepa_3.utils import (
@@ -275,6 +276,38 @@ def main(args, resume_preempt=False):
     anchor_weight = float(cfgs_loss.get("anchor_weight", 0.0) or 0.0)
     if anchor_weight < 0:
         raise ValueError(f"loss.anchor_weight must be >= 0, got {anchor_weight}")
+    # -- V-JEPA 3 (G1b): targets at a fixed interval in seconds
+    #    (app/vjepa_3/canonical.py).  The target of a token is the feature a
+    #    frozen copy of the initial encoder gives the token's canonical pair:
+    #    its first frame and the frame `data.canonical_interval_s` later.
+    #    canonical_encoder_weight adds the term that holds a linear map of the
+    #    encoder's own output to that target.  False / 0 = G1 as it is.
+    canonical_targets = bool(cfgs_loss.get("canonical_targets", False))
+    canonical_encoder_weight = float(cfgs_loss.get("canonical_encoder_weight", 0.0) or 0.0)
+    canonical_interval_s = None
+    if canonical_encoder_weight < 0:
+        raise ValueError(
+            f"loss.canonical_encoder_weight must be >= 0, got {canonical_encoder_weight}"
+        )
+    if canonical_encoder_weight > 0 and not canonical_targets:
+        raise ValueError("loss.canonical_encoder_weight needs loss.canonical_targets: true")
+    if canonical_targets:
+        problems = [
+            message
+            for wrong, message in (
+                (interval_settings is None, "data.interval_sampling 'reference' or 'varied'"),
+                (pretrained_encoder is None, "meta.pretrained_encoder (it is the teacher)"),
+                (tubelet_size != 2, "data.tubelet_size 2 (a canonical pair is one token)"),
+                (has_cls_first, "model.has_cls_first false"),
+                (cfgs_img_data is not None, "no img_data"),
+                (motion_shift, "data_aug.motion_shift false (one crop for a clip and its canonical frames)"),
+            )
+            if wrong
+        ]
+        if problems:
+            raise ValueError("loss.canonical_targets needs: " + "; ".join(problems))
+        interval_settings = resolve_interval_settings(cfgs_data, canonical=True)
+        canonical_interval_s = interval_settings["canonical_s"]
 
     # -- OPTIMIZATION
     cfgs_opt = args.get("optimization")
@@ -524,6 +557,19 @@ def main(args, resume_preempt=False):
             ("%.3f", "share_anchored"),
         )
 
+    canonical_logger = None
+    if canonical_targets and rank == 0:
+        canonical_logger = CSVLogger(
+            os.path.join(folder, f"canonical_r{rank}.csv"),
+            ("%d", "epoch"),
+            ("%d", "itr"),
+            ("%.5f", "loss_pred"),
+            ("%.4e", "loss_encoder"),
+            ("%.4e", "encoder_reference"),
+            ("%.4e", "encoder_static"),
+            ("%.4e", "encoder_free"),
+        )
+
     reg_logger = None
     if regularizer is not None and rank == 0:
         reg_logger = CSVLogger(
@@ -579,6 +625,7 @@ def main(args, resume_preempt=False):
         time_positions=time_positions,
         interval_embedding=interval_embedding,
         time_unit_s=time_unit_s,
+        canonical_head=canonical_encoder_weight > 0,
     )
     if pretrained_encoder is not None:
         load_pretrained_encoder(encoder, pretrained_encoder, pretrained_encoder_key)
@@ -587,13 +634,15 @@ def main(args, resume_preempt=False):
             "the predictor starts untrained"
         )
     target_encoder = copy.deepcopy(encoder)
-    # -- V-JEPA 3 (G1): the anchor is the encoder as it is NOW, after any
+    # -- V-JEPA 3 (G1): a frozen copy of the encoder as it is NOW, after any
     #    released weights were loaded and before any step.  It is never
     #    updated, never saved, and a resumed run rebuilds it the same way.
-    anchor_encoder = None
-    if anchor_weight > 0:
-        anchor_encoder = copy.deepcopy(encoder).eval()
-        for p in anchor_encoder.parameters():
+    #    The anchor loss compares the encoder with it; with canonical targets
+    #    (G1b) it is also the teacher.
+    frozen_encoder = None
+    if anchor_weight > 0 or canonical_targets:
+        frozen_encoder = copy.deepcopy(encoder).eval()
+        for p in frozen_encoder.parameters():
             p.requires_grad_(False)
 
     if compile_model:
@@ -870,10 +919,14 @@ def main(args, resume_preempt=False):
 
             def load_clips():
                 all_clips, all_masks_enc, all_masks_pred, all_weights = [], [], [], []
-                all_times, all_native = [], []
+                all_times, all_native, all_extra = [], [], []
                 for fpc_sample in sample:
                     udata, masks_enc, masks_pred = fpc_sample[:3]
                     all_clips += [udata[0][0].to(device, non_blocking=True)]
+                    # -- V-JEPA 3 (G1b): one canonical frame per token, cut
+                    #    from the same crop as the clip (app/vjepa_3/data.py).
+                    if canonical_targets:
+                        all_extra += [udata[0][1].to(device, non_blocking=True)]
                     # -- V-JEPA 3 (G1): with interval sampling the third item
                     #    of a sample is the time of every frame, [B, T] seconds
                     #    (app/vjepa_3/data.py); 2.1 has frame numbers there.
@@ -896,9 +949,25 @@ def main(args, resume_preempt=False):
                             for w in weights
                         ]
                     ]
-                return all_clips, all_masks_enc, all_masks_pred, all_weights, all_times, all_native
+                return (
+                    all_clips,
+                    all_masks_enc,
+                    all_masks_pred,
+                    all_weights,
+                    all_times,
+                    all_native,
+                    all_extra,
+                )
 
-            clips, masks_enc, masks_pred, target_weights, clip_times, clip_native = load_clips()
+            (
+                clips,
+                masks_enc,
+                masks_pred,
+                target_weights,
+                clip_times,
+                clip_native,
+                clip_extra,
+            ) = load_clips()
             # None unless the models take frame times: an arm that only varies
             # the sampling loads the times and does not show them to the model.
             frame_times = clip_times if models_take_times else None
@@ -919,6 +988,7 @@ def main(args, resume_preempt=False):
             diag_stats = {}
             reg_stats = {}
             anchor_stats = {}
+            canonical_stats = {}
             global_itr = epoch * ipe + itr
 
             def train_step():
@@ -930,9 +1000,23 @@ def main(args, resume_preempt=False):
 
                 def forward_target(c, embed_dim=embed_dim_encoder):
                     with torch.no_grad():
-                        h = target_encoder(
-                            c, gram_mode=False, training_mode=True, frame_times=frame_times
-                        )
+                        if canonical_targets:
+                            # -- V-JEPA 3 (G1b): the frozen initial encoder on
+                            #    every token's canonical pair.  The EMA encoder
+                            #    is still updated below, for evaluation; it
+                            #    supplies no targets.
+                            h = canonical_features(
+                                frozen_encoder,
+                                c,
+                                clip_extra,
+                                tubelet_size,
+                                interval_s=canonical_interval_s if models_take_times else None,
+                            )
+                        else:
+                            h = target_encoder(
+                                c, gram_mode=False, training_mode=True, frame_times=frame_times
+                            )
+                        h_raw = h
                         if diag_due:
                             # Last deep-supervision level of the first clip
                             # group, BEFORE the loss-side F.layer_norm below:
@@ -960,7 +1044,7 @@ def main(args, resume_preempt=False):
                                 new_h.append(hi_norm)
                             else:
                                 new_h.append(F.layer_norm(hi, (hi.size(-1),)))
-                        return new_h
+                        return new_h, h_raw
 
                 def forward_context(clips, embed_dim=embed_dim_encoder):
                     modality = "video"
@@ -974,15 +1058,20 @@ def main(args, resume_preempt=False):
                         training_mode=True,
                         frame_times=frame_times,
                     )
-                    z_pred, z_context = predictor(
+                    predicted = predictor(
                         z, masks_enc, masks_pred, mod=modality, frame_times=frame_times
                     )
+                    z_pred, z_context = predicted[0], predicted[1]
+                    # -- V-JEPA 3 (G1b): with the canonical encoder term the
+                    #    predictor's wrapper also returns its linear map of
+                    #    the encoder's output (app/vjepa_3/wrappers.py).
+                    z_mapped = predicted[2] if len(predicted) > 2 else None
                     if normalize_predictor:
                         z_pred = normalize_nested(z_pred, embed_dim)
 
                         if predict_all:
                             z_context = normalize_nested(z_context, embed_dim)
-                    return z_pred, z_context, z
+                    return z_pred, z_context, z, z_mapped
 
                 def loss_fn(z, h, masks_to_apply, cls_loss, d_weights, t_weights=None):
                     if cls_loss:
@@ -1039,8 +1128,8 @@ def main(args, resume_preempt=False):
 
                 # Step 1. Forward
                 with torch.amp.autocast("cuda", dtype=dtype, enabled=mixed_precision):
-                    h = forward_target(clips)
-                    z_pred, z_context, z_enc = forward_context(clips)
+                    h, h_raw = forward_target(clips)
+                    z_pred, z_context, z_enc, z_mapped = forward_context(clips)
                     loss = 0
                     loss_pred = loss_fn(
                         z_pred,
@@ -1077,7 +1166,7 @@ def main(args, resume_preempt=False):
                     #    times it is given the evenly spaced reference grid,
                     #    on which it computes exactly what the released model
                     #    computes with integer positions.
-                    if anchor_encoder is not None:
+                    if anchor_weight > 0:
                         native = (
                             clip_native
                             if interval_settings is not None
@@ -1091,13 +1180,36 @@ def main(args, resume_preempt=False):
                                 for c in clips
                             ]
                         with torch.no_grad():
-                            anchored = anchor_encoder(
+                            anchored = frozen_encoder(
                                 clips, masks_enc, gram_mode=False, training_mode=True, frame_times=grid
                             )
                         loss_anchor, share = anchor_distance(z_enc, anchored, native)
                         anchor_stats["loss"] = float(loss_anchor.detach())
                         anchor_stats["share"] = share
                         loss = loss + anchor_weight * loss_anchor
+
+                    # -- V-JEPA 3 (G1b): the canonical encoder term.  A linear
+                    #    map of the encoder's output at every visible token,
+                    #    held to the frozen encoder's feature of that token's
+                    #    canonical pair (final output level, before the
+                    #    loss-side layer norm).  On every clip, not only the
+                    #    natively sampled ones.
+                    if canonical_targets:
+                        canonical_stats["pred"] = float(loss_pred.detach())
+                    if canonical_encoder_weight > 0:
+                        loss_canonical, per_kind = canonical_encoder_loss(
+                            z_mapped,
+                            h_raw,
+                            masks_enc,
+                            embed_dim_encoder,
+                            kinds=[
+                                clip_kinds(t, n, tubelet_size)
+                                for t, n in zip(clip_times, clip_native)
+                            ],
+                        )
+                        canonical_stats["encoder"] = float(loss_canonical.detach())
+                        canonical_stats["per_kind"] = per_kind
+                        loss = loss + canonical_encoder_weight * loss_canonical
 
                     # -- V-JEPA 3: optional regulariser on the encoder tokens.
                     #    Skipped entirely when off, so the default path is
@@ -1225,6 +1337,16 @@ def main(args, resume_preempt=False):
                     reg_logger.log(epoch + 1, itr, reg_stats["main"], reg_stats["reg"])
                 if anchor_stats and anchor_logger is not None:
                     anchor_logger.log(epoch + 1, itr, anchor_stats["loss"], anchor_stats["share"])
+                if canonical_stats and canonical_logger is not None:
+                    nan = float("nan")
+                    per_kind = canonical_stats.get("per_kind") or [None] * 3
+                    canonical_logger.log(
+                        epoch + 1,
+                        itr,
+                        canonical_stats["pred"],
+                        canonical_stats.get("encoder", nan),
+                        *[nan if value is None else value for value in per_kind],
+                    )
                 if weight_logger is not None:
                     sent = torch.cat(
                         [w.flatten() for group in target_weights for w in group if w is not None]

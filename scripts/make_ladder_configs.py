@@ -156,6 +156,14 @@ TIMED = {"time_positions": True, "interval_embedding": True}
 # slides from 68.9 to 66.0 on DAVIS.  w10-warm-anchored tests this on its own
 # and is the control of the two G1 arms.  The weight 1.0 is not tuned.
 ANCHORED = {"loss.anchor_weight": 1.0}
+# CANONICAL (G1b, V3_STRING/CANONICAL_TARGETS_DESIGN.md): the target of a token
+# is a frozen copy of the released encoder's feature of the token's canonical
+# pair, two frames a fixed 0.25 s apart, whatever intervals the clip was drawn
+# with; and a linear map of the encoder's own output is held to that target.
+# With G1 alone the loss needs only ratios of intervals; this makes it need
+# seconds.
+CANONICAL = {"loss.canonical_targets": True, "loss.canonical_encoder_weight": 1.0}
+FIXED = {"data.interval_sampling": "reference"}
 
 # name -> (what it tests, can the encoder be loaded from a 2.1 checkpoint, overrides)
 ARMS = {
@@ -296,6 +304,27 @@ ARMS = {
         "Compare with w0-warm-control (does the slide from 68.9 stop?).",
         True,
         dict(WARM_START, **ANCHORED),
+    ),
+    "w11-warm-canonical-timed": (
+        "G1b, the test: w9-warm-varied-timed with canonical targets (frozen released encoder "
+        "on frame pairs 0.25 s apart) and the canonical encoder term. Compare with "
+        "w9-warm-varied-timed and w12-warm-canonical.",
+        True,
+        dict(WARM_START, **VARIED, **TIMED, **ANCHORED, **CANONICAL),
+    ),
+    "w12-warm-canonical": (
+        "G1b control: canonical targets, intervals varied, time NOT supplied. Without the "
+        "interval the conversion to 0.25 s cannot be made, so this should fail the velocity "
+        "probe; if it passes, the model reads time off the content.",
+        True,
+        dict(WARM_START, **VARIED, **ANCHORED, **CANONICAL),
+    ),
+    "w13-warm-canonical-fixed": (
+        "G1b control: canonical targets on V-JEPA 2.1's own frames (no varied intervals, time "
+        "not supplied). What the change of teacher and target does by itself. Compare with "
+        "w10-warm-anchored.",
+        True,
+        dict(WARM_START, **FIXED, **ANCHORED, **CANONICAL),
     ),
 }
 

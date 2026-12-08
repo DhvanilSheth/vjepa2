@@ -460,6 +460,211 @@ class TestAnchor(TrainLoopCase):
         self.assertLess(float(rows[0]["loss_anchor"]), 0.05)
 
 
+class TestCanonicalTargets(TrainLoopCase):
+    """Experiment G1b through the real loop: targets from a frozen copy of the
+    starting encoder on canonical frame pairs, and the encoder term
+    (app/vjepa_3/canonical.py)."""
+
+    VARIED = {"interval_sampling": "varied"}
+    TIMED = {"time_positions": True, "interval_embedding": True}
+    BOTH = {"canonical_targets": True, "canonical_encoder_weight": 1.0}
+    HEAD = "module.canonical_head.weight"
+
+    def _released(self):
+        path = self.root / "released.pt"
+        if not path.exists():
+            donor = run_train(self.cfg("donor", meta={"seed": 77}, epochs=1, ipe=2))
+            torch.save({"ema_encoder": donor["latest"]["target_encoder"]}, path)
+        return str(path)
+
+    def _run(self, name, data=None, model=None, loss=None, ipe=3, canonical_seed=0, **more):
+        cfg = self.cfg(
+            name,
+            epochs=1,
+            ipe=ipe,
+            data=data or self.VARIED,
+            model=model or {},
+            loss=self.BOTH if loss is None else loss,
+            meta={"pretrained_encoder": self._released()},
+            **more,
+        )
+        return run_train(cfg, canonical_seed=canonical_seed)
+
+    def _log(self, name):
+        with open(self.root / name / "canonical_r0.csv") as f:
+            return list(csv.DictReader(f))
+
+    def test_off_by_default(self):
+        run = run_train(self.cfg("default", epochs=1, ipe=2))
+        self.assertFalse((self.root / "default" / "canonical_r0.csv").exists())
+        self.assertFalse(any("canonical" in key for key in run["latest"]["predictor"]))
+
+    def test_the_three_arms_train(self):
+        arms = {
+            "w11": dict(model=self.TIMED),
+            "w12": dict(),
+            "w13": dict(data={"interval_sampling": "reference"}),
+        }
+        for name, kwargs in arms.items():
+            with self.subTest(arm=name):
+                run = self._run(name, loss=dict(self.BOTH, anchor_weight=1.0), ipe=4, **kwargs)
+                self.assertEqual(run["steps"], 4)
+                self.assertTrue(run["init_timed_data_kwargs"]["interval_settings"]["canonical_s"] == 0.25)
+                rows = self._log(name)
+                self.assertEqual(len(rows), 4)
+                for row in rows:
+                    self.assertTrue(0.0 < float(row["loss_pred"]) < 10.0)
+                    self.assertTrue(0.0 < float(row["loss_encoder"]) < 10.0)
+                for model in MODELS:
+                    state = run["latest"][model]
+                    self.assertTrue(all(v.isfinite().all() for v in state.values() if v.is_floating_point()))
+                # the head started as the identity and has been trained
+                # (the starting weights are captured before the model is wrapped for DDP)
+                start = run["init_predictor"][self.HEAD.replace("module.", "")]
+                end = run["latest"]["predictor"][self.HEAD]
+                self.assertTrue(torch.equal(start, torch.eye(len(start))))
+                self.assertFalse(torch.equal(end, start))
+                # the encoder trained; the frozen copy is not in the checkpoint
+                self.assertFalse(states_equal(bare(run["latest"]["encoder"]), bare(run["init_encoder"])))
+                self.assertFalse(any("frozen" in key or "anchor" in key for key in run["latest"]))
+        # on 2.1's own frames every clip is a reference clip
+        for row in self._log("w13"):
+            self.assertEqual(row["encoder_static"], "nan")
+            self.assertEqual(row["encoder_free"], "nan")
+            self.assertAlmostEqual(float(row["encoder_reference"]), float(row["loss_encoder"]), places=4)
+        kinds = [k for k in ("encoder_reference", "encoder_static", "encoder_free")]
+        seen = {k for row in self._log("w12") for k in kinds if row[k] != "nan"}
+        self.assertEqual(seen, set(kinds))
+
+    def test_the_targets_are_made_from_the_canonical_frames(self):
+        """Predictor term only.  The stand-in canonical frames are drawn
+        apart from the clips, so two runs that differ only in those frames
+        have the same inputs to encoder and predictor: any difference in the
+        loss is a difference in the targets."""
+        only = {"canonical_targets": True}
+        a = self._run("a", loss=only, ipe=2)
+        b = self._run("b", loss=only, ipe=2)
+        c = self._run("c", loss=only, ipe=2, canonical_seed=1)
+        first = lambda name: float(self._log(name)[0]["loss_pred"])  # noqa: E731
+        self.assertEqual(first("a"), first("b"))
+        self.assertTrue(states_equal(a["latest"]["encoder"], b["latest"]["encoder"]))
+        self.assertNotEqual(first("a"), first("c"))
+        self.assertFalse(states_equal(a["latest"]["encoder"], c["latest"]["encoder"]))
+        # no encoder term: no head, and nothing logged for it
+        self.assertFalse(any("canonical" in key for key in a["latest"]["predictor"]))
+        self.assertEqual(self._log("a")[0]["loss_encoder"], "nan")
+
+    def test_the_teacher_is_the_starting_encoder_and_never_the_ema(self):
+        """With the encoder frozen for the whole run, an EMA teacher would
+        give targets from the 8-frame clip.  The frozen teacher gives the
+        same numbers whether the student moves or not: the first loss of a
+        run that trains equals the first loss of a run that does not."""
+        only = {"canonical_targets": True}
+        still = self._run("still", loss=only, ipe=2, optimization={"freeze_encoder_iters": 2})
+        moving = self._run("moving", loss=only, ipe=2)
+        self.assertEqual(self._log("still")[0]["loss_pred"], self._log("moving")[0]["loss_pred"])
+        self.assertTrue(states_equal(bare(still["latest"]["encoder"]), bare(still["init_encoder"])))
+        # the EMA copy is still kept up, for evaluation
+        moved = bare(moving["latest"]["target_encoder"])
+        self.assertFalse(states_equal(moved, bare(moving["init_encoder"])))
+        self.assertFalse(states_equal(moved, bare(moving["latest"]["encoder"])))
+
+    def test_the_encoder_term_reaches_the_encoder(self):
+        """A run with the encoder term and a run without start from the same
+        weights and see the same clips; after one step their encoders differ,
+        and by more when the term weighs more."""
+        runs = {
+            weight: self._run(f"w{weight}", loss={"canonical_targets": True, "canonical_encoder_weight": weight}, ipe=1)
+            for weight in (0.0, 1.0)
+        }
+        self.assertTrue(states_equal(bare(runs[0.0]["init_encoder"]), bare(runs[1.0]["init_encoder"])))
+        self.assertFalse(states_equal(bare(runs[0.0]["latest"]["encoder"]), bare(runs[1.0]["latest"]["encoder"])))
+        self.assertGreater(float(self._log("w1.0")[0]["loss_encoder"]), 0.0)
+
+    def test_the_encoder_term_alone_changes_only_what_it_should(self):
+        """Its gradient must reach the head and the encoder; a head that is
+        present but left out of the loss would stay the identity."""
+        grads = {}
+
+        def grab(encoder, predictor):
+            grads.setdefault("head", predictor.canonical_head.weight.grad.clone())
+
+        cfg = self.cfg(
+            "grab",
+            epochs=1,
+            ipe=1,
+            data=self.VARIED,
+            loss=self.BOTH,
+            meta={"pretrained_encoder": self._released()},
+        )
+        run_train(cfg, on_optimizer_step=grab)
+        self.assertGreater(float(grads["head"].abs().max()), 0.0)
+
+    def test_what_it_needs_is_checked_before_anything_is_built(self):
+        released = self._released()
+        base = dict(epochs=1, ipe=1, loss=self.BOTH)
+        cases = {
+            "interval_sampling": dict(meta={"pretrained_encoder": released}),
+            "pretrained_encoder": dict(data=self.VARIED),
+            "tubelet_size 2": dict(data=dict(self.VARIED, tubelet_size=1), meta={"pretrained_encoder": released}),
+            "has_cls_first": dict(data=self.VARIED, model={"has_cls_first": True}, meta={"pretrained_encoder": released}),
+            "motion_shift": dict(data=self.VARIED, data_aug={"motion_shift": True}, meta={"pretrained_encoder": released}),
+        }
+        for message, overrides in cases.items():
+            with self.subTest(needs=message):
+                with self.assertRaisesRegex(ValueError, f"canonical_targets needs.*{message}"):
+                    run_train(self.cfg("refused", **base, **overrides))
+        with self.assertRaisesRegex(ValueError, "needs loss.canonical_targets"):
+            run_train(self.cfg("refused", epochs=1, ipe=1, loss={"canonical_encoder_weight": 1.0}))
+        with self.assertRaisesRegex(ValueError, "canonical_encoder_weight must be >= 0"):
+            run_train(self.cfg("refused", epochs=1, ipe=1, loss={"canonical_encoder_weight": -1.0}))
+
+    def test_a_stopped_run_resumes_with_the_released_teacher(self):
+        """After a restart the student and the head come from the checkpoint;
+        the teacher must again be the released encoder, not the student as
+        it was saved."""
+        import app.vjepa_3.train as train
+
+        released = torch.load(self._released(), weights_only=True)["ema_encoder"]
+        cfg = self.cfg(
+            "stopped",
+            epochs=2,
+            ipe=2,
+            data=self.VARIED,
+            loss=self.BOTH,
+            meta={"pretrained_encoder": self._released()},
+        )
+
+        def crash(step):
+            if step == 2:
+                raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            run_train(cfg, before_step=crash)
+        saved = torch.load(self.root / "stopped" / "latest.pth.tar", map_location="cpu", weights_only=False)
+        self.assertFalse(states_equal(bare(saved["encoder"]), bare(released)))
+
+        teachers = []
+        real = train.canonical_features
+
+        def watch(encoder, *args, **kwargs):
+            teachers.append({k: v.clone() for k, v in bare(encoder.state_dict()).items()})
+            return real(encoder, *args, **kwargs)
+
+        train.canonical_features = watch
+        self.addCleanup(setattr, train, "canonical_features", real)
+        cfg["meta"]["load_checkpoint"] = True
+        resumed = run_train(cfg)
+        self.assertEqual(resumed["steps"], 2, "the resumed run must do only the second epoch")
+        self.assertEqual(len(teachers), 2)
+        for teacher in teachers:
+            self.assertTrue(states_equal(teacher, bare(released)))
+        self.assertTrue(states_equal(bare(resumed["init_encoder"]), bare(saved["encoder"])))
+        head = self.HEAD.replace("module.", "")
+        self.assertTrue(torch.equal(resumed["init_predictor"][head], saved["predictor"][self.HEAD]))
+        self.assertFalse(torch.equal(resumed["init_predictor"][head], torch.eye(len(saved["predictor"][self.HEAD]))))
+
+
 class TestClipGrad(TrainLoopCase):
     def _norms(self, name, **optimization):
         norms = []

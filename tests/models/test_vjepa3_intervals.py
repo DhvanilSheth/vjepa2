@@ -77,7 +77,8 @@ class TestSettings(unittest.TestCase):
 
     def test_values_and_checks(self):
         settings = intervals.resolve_interval_settings({"interval_sampling": "varied", "fps": 4})
-        self.assertEqual(settings, SETTINGS)
+        # canonical_s: no canonical frames unless the run asks (test_vjepa3_canonical.py)
+        self.assertEqual(settings, dict(SETTINGS, canonical_s=None))
         for bad in (
             {"interval_sampling": "random", "fps": 4},
             {"interval_sampling": "varied"},

@@ -129,6 +129,8 @@ Outside `app/vjepa_3/`:
 | `configs/train_3/ladder/*.yaml` | **GENERATED** ablation arms — do not edit |
 | `scripts/make_ladder_configs.py` | the generator, and the `ARMS` table that defines the ladder; `--local` writes copies with one machine's paths (§9.5) |
 | `scripts/preflight_arm.py` | **NEW** — one real training step of an arm against the control; run before any arm goes to the GPU (§9.9) |
+| `scripts/check_timed_loader.py` | **NEW** — reads real batches through the interval-sampling loader and checks canonical frames against the clip (§9.14) |
+| `app/vjepa_3/canonical.py` | **NEW** — canonical-interval targets: frame pairs, frozen-teacher features, the encoder term (§9.14) |
 | `scripts/compare_tracking.py` | **NEW** — tracking scores against a control with error bars and a training-noise yardstick (§9.9) |
 | `tests/train/` | **NEW** — the real `train.main()` end to end on CPU (`harness.py`), and the launcher's exit status |
 | `V3_STRING/PROGRESS.md` | **NEW** — the running record: what was run, what it showed, what is next |
@@ -861,12 +863,12 @@ things were left open:
 
 All of it was judged on classification, never on a per-patch task.
 
-**What we measured** (`scripts/measure_change.py`, `PROGRESS.md` §8.1). In the
+**What we measured** (`scripts/measure_change.py`, `PROGRESS.md` §8.2). In the
 training videos, at a 0.25 s gap, 57% of patches are explained by the one
 motion most of the frame shares; at a one-frame gap, 80%. `t3-frames`, which
 hides whole time-steps and counts every patch equally, is the one time-focused
 arm that came out lower than the control (−3.8 in 16-frame mode). That gap is
-from one run per arm and is not established: see `PROGRESS.md` §8.6.
+from one run per arm and is not established: see `PROGRESS.md` §8.1.
 
 **What `target_weight: unexplained` does.** On a mask with
 `hide_time_steps > 0`, each hidden token gets a weight in [0, 1]:
@@ -908,7 +910,7 @@ either idea applied to a JEPA. That is one search, not a literature review.
 whether weights repair whole-time-step masking. That masking is what creates
 same-place-other-time targets in the first place; V-JEPA's blocks have none.
 The claim that weighting beats V-JEPA's masking needs `t5` above
-`a0-control`. See `PROGRESS.md` §8.6.
+`a0-control`. See `PROGRESS.md` §8.2.
 
 ### 9.12 The input-format study (`evals/input_format_study`, G0)
 
@@ -945,7 +947,7 @@ Tested on CPU with stand-in and untrained encoders only.
 
 ### 9.13 Time as an input (experiment G1)
 
-**The finding it answers** (`PROGRESS.md` §8.7). The released encoder encodes
+**The finding it answers** (`PROGRESS.md` §3.2). The released encoder encodes
 motion per token as a displacement (direction to about 10–20°, magnitude to
 about 0.4 octaves, from 0.25 to 32 px per frame), and it cannot tell the
 sampling interval (44% on a five-way stride test, raw pixels 37%). A
@@ -1000,8 +1002,7 @@ these arms give the model access to time and require only ratios of intervals
 (the interval inside a token against the spacing between tokens). Absolute
 time is rewarded only where the scene has a time scale of its own. `w9` can
 use the supplied time and still keep a displacement code. The objective that
-would force a velocity code is in `PROGRESS.md` §8.9 (canonical-interval
-targets); it is designed, not built.
+would force a velocity code is canonical-interval targets, §9.14.
 
 **The anchor** (`loss.anchor_weight`, `anchor.py`). The released ViT-B was
 distilled from ViT-G; continued with its own EMA as teacher it slides from
@@ -1071,3 +1072,86 @@ constant-rate files such as SA-V, wrong for variable-rate ones. Playback time
 is not capture time (slow motion, time-lapse). One interval per clip, except
 in reference clips. Tested on CPU with untrained and stand-in models only;
 `TimedVideoDataset` needs decord and has not decoded a real file yet.
+
+### 9.14 Canonical-interval targets (experiment G1b)
+
+Design and the reasoning behind each choice: `CANONICAL_TARGETS_DESIGN.md`.
+Code: `app/vjepa_3/canonical.py`, plus the loader and the training loop.
+
+**Why G1 is not enough.** §9.13, "What it does not do": its loss is unchanged
+when every time is multiplied by a constant. The measured result agrees: `w9`
+moved the velocity slope from 0.75 to 0.32, not to 0 (`PROGRESS.md` §3.1).
+
+**The change.** The target of a token is no longer the EMA teacher's feature
+of the student's own frames. It is a frozen encoder's feature of the token's
+**canonical pair**: the token's first frame and the frame
+`data.canonical_interval_s` (0.25 s) later, whatever intervals the student's
+clip was drawn with. A student pair showing displacement d over interval D
+has the canonical displacement d · 0.25 / D, so meeting the target needs D in
+seconds.
+
+| Piece | Where | What it does |
+|---|---|---|
+| Canonical frames | `intervals.read_clip`, `data.TimedVideoDataset.get_item_video` | 8 more frames per 16-frame clip, one per token, `round(0.25 · fps)` frames after the token's first. They pass through the transform in one buffer with the clip, so they share its crop and flip. A sample's first item becomes `[clip, canonical frames]` |
+| Room for them | `intervals.sample_clip` | every token's canonical frame is inside the video; a video too short is skipped (`ClipTooShort`), never padded. At 24 fps and 0.25 s the reference clips are exactly the clips drawn without this |
+| Teacher | `canonical.canonical_features` | the frozen copy of the encoder the run started from (the one the anchor uses), fed each pair alone as a 2-frame clip: `[B·8, 3, 2, H, W]` in, `[B, 8·h·w, 4D]` out in the student's token order. No gradient |
+| Predictor term | `train.py`, `forward_target` | V-JEPA 2.1's loss, with these features as targets for hidden and visible tokens. The EMA encoder is still updated (evaluation loads it) and supplies no targets |
+| Encoder term | `canonical.canonical_encoder_loss`, `wrappers.PredictorMultiSeqWrapper.canonical_head` | a linear map (identity at the start, no weight decay) of the encoder's final-level output at every visible token, held by mean squared error to the teacher's final-level feature of that token. On every clip |
+
+**Why two terms.** The predictor is given the intervals. With the predictor
+term alone the encoder could pass on displacement and interval separately and
+leave the division to the predictor; the velocity probe reads the encoder.
+The encoder term's linear map sees one token and no times.
+
+**Why a lone pair.** A target that depends only on the token's moment. That a
+lone pair's feature carries the pair's displacement was measured first
+(design doc §7: direction error 20–34° from 1 to 16 px, against 9–21° with
+16 frames of context; weak below 0.5 px).
+
+**Settings.**
+
+| Key | Default | Meaning |
+|---|---|---|
+| `loss.canonical_targets` | false | on: targets as above |
+| `loss.canonical_encoder_weight` | 0.0 | weight of the encoder term; 0 builds no head |
+| `data.canonical_interval_s` | 0.25 | read only when `canonical_targets` is on |
+
+`canonical_targets` refuses to start without `data.interval_sampling`, a
+`meta.pretrained_encoder`, tubelet size 2, no class token, no image data and
+no `motion_shift` (which would crop the canonical frames elsewhere).
+
+**The arms**, all from the released ViT-B with the anchor:
+
+| Arm | Sampling | Time supplied | Purpose |
+|---|---|---|---|
+| `w11-warm-canonical-timed` | varied | yes | the test |
+| `w12-warm-canonical` | varied | no | must fail: without the interval the conversion cannot be made. If it passes, time is being read off the content |
+| `w13-warm-canonical-fixed` | 2.1's frames | no | what the new teacher and target do by themselves; compare with `w10` |
+
+**What a run records.** `canonical_r0.csv`: per iteration the predictor loss,
+the encoder term, and the encoder term over reference, static-pair and free
+clips separately (`nan` where a batch has none of a kind).
+
+**Before a run, 1.** `scripts/check_timed_loader.py <config>` reads a few
+batches of the real videos through the loader the run will use. Wherever a
+token's own two frames are exactly 0.25 s apart, its second frame and its
+canonical frame are the same frame of the video under one crop, so they must
+be equal pixel for pixel; the script counts them and fails on any mismatch.
+This is the first time the canonical path decodes real files.
+
+**Before a run, 2.** `scripts/preflight_arm.py` takes one real step, reports the
+gradient the head receives and fails if it receives none. Read the encoder's
+gradient ratio against the control there: the two weights (1.0 each) are not
+tuned, and the encoder term is on raw features while the predictor term is
+on normalised ones.
+
+**Reading the result.** The velocity probe as in §9.13: `w11` should show a
+slope near 0 with a low error on the diagonal, `w12` should not. Tracking
+(F0, F3, F5) against 68.9 says what it cost; `w13` against `w10` separates
+the cost of the new target from the cost of varied intervals.
+
+**Limits.** The canonical step is a whole number of frames, so the interval
+is exactly 0.25 s only where 0.25 · fps is whole (24 fps: yes; 30 fps: 8
+frames, 0.267 s). The teacher's features of a lone pair are weaker motion
+targets than features with context. Tested on CPU with untrained and stand-in
+models; the canonical loader path has not decoded a real file yet.

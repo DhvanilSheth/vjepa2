@@ -119,21 +119,24 @@ def summarize(grads):
     }
 
 
-NEW_PARAMETER_TAG = "interval_embed."
+NEW_PARAMETER_TAGS = ("interval_embed.", "canonical_head.")
 
 
 def new_parameters(arm):
     """Gradient size of parameters an arm ADDS to the model (G1's interval
-    embedding), per model: {label: {parameter name: gradient rms}}.
+    embedding, G1b's canonical head), per model: {label: {parameter name:
+    gradient rms}}.
 
-    Such a module starts as a no-op: its last layer is zero.  At the first
-    step that layer must receive a gradient (or the module can never wake),
-    and the layer before it receives none yet (it sits behind the zero)."""
+    The interval embedding starts as a no-op: its last layer is zero.  At the
+    first step that layer must receive a gradient (or the module can never
+    wake), and the layer before it receives none yet (it sits behind the
+    zero).  The canonical head starts as the identity and must receive a
+    gradient too."""
     return {
         label: {
             name: float(grad.double().square().mean().sqrt())
             for name, grad in arm["grads"][label].items()
-            if NEW_PARAMETER_TAG in name
+            if any(tag in name for tag in NEW_PARAMETER_TAGS)
         }
         for label in ("encoder", "predictor")
     }
@@ -177,6 +180,9 @@ def check(arm, control):
         last = [rms for name, rms in grads.items() if name.endswith("fc2.weight")]
         if last and not (last[0] > ADAM_EPS):
             problems.append(f"the {label}'s new interval embedding receives no gradient: it cannot wake")
+        head = [rms for name, rms in grads.items() if name.endswith("canonical_head.weight")]
+        if head and not (head[0] > ADAM_EPS):
+            problems.append("the canonical head receives no gradient: the encoder term is not in the loss")
     return rows, problems
 
 

@@ -17,7 +17,7 @@ patches are counted together.
 
 WHY THIS EXISTS
 ---------------
-The masking rule under design (V3_STRING/PROGRESS.md, section 8.1) never asks
+The masking rule under design (V3_STRING/PROGRESS.md, section 8.2) never asks
 the model for a patch that looks the same as a patch it was shown at the same
 place: such a target can be copied without understanding anything.  That rule
 needs a number d(patch at time a, same patch at time b) and a threshold below

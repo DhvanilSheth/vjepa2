@@ -497,7 +497,7 @@ def analyse_velocity(rows, n_directions=stimuli.N_DIRECTIONS, n_boot=1000, seed=
     means nothing: a readout that always answers the mean has slope 0, and
     that is what an encoder without any velocity information gives.  The gap
     between slope 0 and slope 1 at the extremes is 2.6 octaves, against the
-    0.4 or so a magnitude probe is off by in the best case (PROGRESS.md 8.7).
+    0.4 or so a magnitude probe is off by in the best case (PROGRESS.md 3.2).
 
     The joint fit (log2_v_error) is NOT evidence of that: log2(v) = log2(d) -
     log2(interval) is linear, so where both are decodable (and the interval

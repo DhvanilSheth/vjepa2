@@ -8,6 +8,8 @@
 import torch.nn as nn
 import torch.nn.functional as F
 
+from app.vjepa_3.canonical import CanonicalHead
+
 
 def _times(frame_times):
     """Keyword for the backbone: nothing when there are no frame times, so a
@@ -107,9 +109,17 @@ class MultiSeqWrapper(nn.Module):
 
 class PredictorMultiSeqWrapper(nn.Module):
 
-    def __init__(self, backbone):
+    def __init__(self, backbone, canonical_dim=None):
+        """
+        :param canonical_dim: V-JEPA 3 (G1b): if set, the encoder's width; a
+            linear map of that width is built for the canonical encoder term
+            (app/vjepa_3/canonical.py).  It lives here, beside the predictor,
+            because like the predictor it is trained, checkpointed and thrown
+            away: it is not part of the encoder that evaluation loads.
+        """
         super().__init__()
         self.backbone = backbone
+        self.canonical_head = CanonicalHead(canonical_dim) if canonical_dim else None
 
     def forward(self, x, masks_x, masks_y, mod="video", frame_times=None):
         """
@@ -117,6 +127,10 @@ class PredictorMultiSeqWrapper(nn.Module):
         :param masks_x: [list] List of encoder masks
         :param masks_y: [list] List of predictor masks
         :param frame_times: [list] per entry of x, [B, T] seconds, or None
+
+        Returns (predictions, context predictions) and, when the wrapper has a
+        canonical head, a third item: that head applied to the final output
+        level of every encoder output in `x`, in the shape of `x`.
         """
         if frame_times is None:
             frame_times = [None] * len(x)
@@ -131,4 +145,8 @@ class PredictorMultiSeqWrapper(nn.Module):
                 outs_pred[i] += [x_pred]
                 outs_context[i] += [x_context]
                 n += 1
-        return outs_pred, outs_context
+        if self.canonical_head is None:
+            return outs_pred, outs_context
+        width = self.canonical_head.in_features
+        mapped = [[self.canonical_head(xij[:, :, -width:]) for xij in x_fpc] for x_fpc in x]
+        return outs_pred, outs_context, mapped

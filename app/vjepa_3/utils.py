@@ -12,6 +12,7 @@ import app.vjepa_3.models.vision_transformer as video_vit
 import torch
 import torch.nn.functional as F
 import yaml
+from app.vjepa_3.canonical import CANONICAL_HEAD_TAG
 from app.vjepa_3.wrappers import MultiSeqWrapper, PredictorMultiSeqWrapper
 from src.utils.checkpoint_loader import robust_checkpoint_loader
 from src.utils.schedulers import (
@@ -238,6 +239,9 @@ def init_video_model(
     time_positions=False,
     interval_embedding=False,
     time_unit_s=0.5333,
+    # -- V-JEPA 3 (G1b): build the linear map of the canonical encoder term
+    #    beside the predictor (app/vjepa_3/canonical.py).
+    canonical_head=False,
 ):
     encoder = video_vit.__dict__[model_name](
         img_size=crop_size,
@@ -310,7 +314,9 @@ def init_video_model(
         interval_embedding=interval_embedding,
         time_unit_s=time_unit_s,
     )
-    predictor = PredictorMultiSeqWrapper(predictor)
+    predictor = PredictorMultiSeqWrapper(
+        predictor, canonical_dim=encoder.backbone.embed_dim if canonical_head else None
+    )
 
     encoder.to(device)
     predictor.to(device)
@@ -375,8 +381,11 @@ def init_opt(
     #    the full learning rate while the released weights around it run at
     #    `encoder_lr_scale`.  No weight decay: its last layer starts at zero
     #    and decay would only hold it there.
+    #    The canonical head (G1b, in the predictor's wrapper) starts as the
+    #    identity; it joins these groups for the same reason: decay would pull
+    #    it toward zero, away from where it starts.
     def _is_interval_param(name):
-        return NEW_ENCODER_PARAM_TAG in name
+        return NEW_ENCODER_PARAM_TAG in name or CANONICAL_HEAD_TAG in name
 
     def _is_decay_param(name, param):
         if _is_string_param(name) or _is_interval_param(name):
