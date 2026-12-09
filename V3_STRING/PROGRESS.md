@@ -34,12 +34,13 @@ velocity and 1 is displacement). A new loss, the anchor, keeps tracking at
 Meta's level while training on top of Meta's weights (68.9, against 66.0
 without it).
 
-**Running now** (2026-12-08).
+**Running now** (2026-12-09).
 
 | What | State |
 |---|---|
-| Scoring of `w8-warm-varied` (varied spacing, time not supplied) | in progress |
-| Training of `x1`, `x2`, `x3` (which input did the work; a harder task) | started or queued, about 15 h |
+| Scoring of `w8-warm-varied` (varied spacing, time not supplied) | done: tracking F0 68.4; velocity slope 0.73 to 0.79 (pan), 0.69 to 0.80 (object), same as Meta |
+| Training of `x1`, `x2`, `x3` (which input did the work; a harder task) | done |
+| Scoring of `x1`, `x2`, `x3` | `x1`: tracking F0 67.4, pan slope 0.34 to 0.36, object in progress; `x2`, `x3` queued |
 
 **Built, not yet run** (2026-12-08). Canonical-interval targets (section 5),
 the change designed to take 0.32 toward 0: three arms, `w11` to `w13`.
@@ -83,7 +84,8 @@ displacement code. Always answering the mean is off by 1.50 octaves.
 | Meta ViT-B | 0.72 to 0.79 | 0.71 to 0.80 | 0.30 to 0.49 | 1.89 | 2.11 |
 | `w10-warm-anchored` | 0.72 to 0.79 | 0.70 to 0.80 | 0.30 to 0.49 | 1.89 | 2.11 |
 | `w9-warm-varied-timed` | 0.30 to 0.34 | 0.30 to 0.37 | 0.28 to 0.41 | 0.95 | 0.92 |
-| `w8-warm-varied` | pending | | | | |
+| `w8-warm-varied` | 0.73 to 0.79 | 0.69 to 0.80 | 0.30 to 0.48 | 1.90 | 2.09 |
+| `x1-timed-positions-only` | 0.34 to 0.36 | pending | 0.30 to 0.41 | 1.02 | 1.03 |
 
 Errors are in octaves (1 octave is a factor of 2), pan family. A pure reader
 of displacement would be off by 2.58 at the extremes. Each slope's interval
@@ -98,7 +100,8 @@ the model several frames in the corrected format (section 3.2).
 | `w0-warm-control` (no anchor) | 66.0 | – | – |
 | `w10-warm-anchored` | 68.9 | 69.2 | 69.0 |
 | `w9-warm-varied-timed` | 67.8 | 67.5 | 67.6 |
-| `w8-warm-varied` | pending | | |
+| `w8-warm-varied` | 68.4 | 68.9 | 69.1 |
+| `x1-timed-positions-only` | 67.4 | 67.8 | 67.9 |
 
 **Reading.**
 
@@ -122,8 +125,9 @@ the model several frames in the corrected format (section 3.2).
 - Cost in tracking for `w9`: 1.1 to 1.7 points.
 
 **Limits.** One training run per arm. The test uses rendered translations
-without motion blur. Whether the gain comes from supplying time or from
-varied spacing alone waits for `w8`.
+without motion blur. `w8` settles where the gain comes from: with varied
+spacing but no supplied time its slope is 0.69 to 0.80, the same as Meta's
+model, so the whole drop to 0.30 to 0.37 in `w9` comes from supplying time.
 
 ### 3.2 G0: what Meta's model does with time
 
@@ -387,11 +391,11 @@ and that is one pair.
 | `w5-warm-frames` | whole moments hidden | 66.0 | old clip 59.8 | done |
 | `w10-warm-anchored` | anchor | 68.9 | F3 69.2, F5 69.0 | done |
 | `w9-warm-varied-timed` | varied spacing, time supplied, anchor | 67.8 | F3 67.5, F5 67.6 | done |
-| `w8-warm-varied` | varied spacing, anchor | – | – | trained; scoring |
-| `x1-timed-positions-only` | `w9` with token times only | – | – | training |
-| `x2-timed-embedding-only` | `w9` with intervals only | – | – | queued |
-| `x3-timed-whole-steps` | `w9` with whole moments hidden | – | – | queued |
-| `w11-warm-canonical-timed` | `w9` with canonical targets and the encoder term | – | – | not run |
+| `w8-warm-varied` | varied spacing, anchor | 68.4 | F3 68.9, F5 69.1 | done; velocity slope 0.73 to 0.79 (pan), 0.69 to 0.80 (object) |
+| `x1-timed-positions-only` | `w9` with token times only | 67.4 | F3 67.8, F5 67.9 | trained; pan slope 0.34 to 0.36; object velocity scoring |
+| `x2-timed-embedding-only` | `w9` with intervals only | – | – | trained; scoring queued |
+| `x3-timed-whole-steps` | `w9` with whole moments hidden | – | – | trained; scoring queued |
+| `w11-warm-canonical-timed` | `w9` with canonical targets and the encoder term | – | – | training (epoch 22 of 30 on 2026-12-09); encoder term per epoch 0.257 → 0.149 (reference 0.190 → 0.128, static 0.304 → 0.173, free 0.265 → 0.148); predictor term 0.388 → 0.327 |
 | `w12-warm-canonical` | `w11` without supplied time | – | – | not run |
 | `w13-warm-canonical-fixed` | canonical targets on Meta's own frames | – | – | not run |
 | `w2`, `w3`, `w4`, `w6`, `w7` | earlier time-focused arms on Meta's weights | – | – | not run |

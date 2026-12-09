@@ -1,0 +1,185 @@
+% Section draft: speed versus displacement.
+% Every number below is measured (PROGRESS.md, 2026-12-09) unless it is \pending.
+% One training run per arm; no repeat seeds yet.
+
+\section{Speed or displacement?}
+\label{sec:time}
+
+\subsection{What frames and the objective can identify}
+\label{sec:identify}
+
+\paragraph{Setup.}
+A video is a function $V(\mathbf{p}, t)$ of image position and time in
+seconds. A clip is $T$ frames $x_k = V(\cdot, t_k)$ taken at times
+$\mathbf{t} = (t_1, \dots, t_T)$. V-JEPA~2.1~\cite{murlabadia2026vjepa2_1}
+groups frames in pairs (tubelets), so a token $i$ has a start time $\tau_i$
+and an interval $\delta_i$ between its two frames. An \emph{untimed} encoder
+$f_\theta(\mathbf{x})$ receives the frames and their index; a \emph{timed}
+encoder $f_\theta(\mathbf{x}, \mathbf{t})$ also receives $\mathbf{t}$. A
+point that moves at velocity $\mathbf{v}$ (pixels per second) is displaced
+by $\mathbf{d} = \mathbf{v}\,\delta$ between two frames $\delta$ apart.
+
+\begin{proposition}[Frames identify displacement, not speed]
+\label{prop:frames}
+Let $V_{\mathbf{v}}(\mathbf{p}, t) = I(\mathbf{p} - \mathbf{v}t)$ be an image
+$I$ translating at constant velocity, sampled without motion blur. For every
+$c > 0$, the clip of $V_{\mathbf{v}}$ at times $\mathbf{t}$ and the clip of
+$V_{\mathbf{v}/c}$ at times $c\,\mathbf{t}$ are the same frames. Any untimed
+encoder therefore gives both the same output, and no readout of its features
+can separate $\mathbf{v}$ from $\mathbf{v}/c$.
+\end{proposition}
+
+\noindent\textit{Proof.} $V_{\mathbf{v}/c}(\mathbf{p}, c\,t_k) =
+I(\mathbf{p} - \mathbf{v}t_k) = V_{\mathbf{v}}(\mathbf{p}, t_k)$ for every
+$k$. \hfill$\square$
+
+\smallskip
+Proposition~\ref{prop:frames} gives a test. Fit a readout of
+$\log_2\lVert\mathbf{v}\rVert$ on clips with one frame interval $\delta_0$
+and apply it at another interval $\delta$. A displacement code answers
+$\log_2(\lVert\mathbf{d}\rVert/\delta_0)$, so its signed error is
+$\log_2(\delta/\delta_0)$: a line of slope $1$ in the log ratio of intervals.
+A speed code has slope $0$. Slope $0$ is evidence only when the error at
+$\delta = \delta_0$ is low, because a readout with no motion information
+answers the mean and also has slope $0$.
+
+\begin{proposition}[Prediction inside a clip is invariant to time scale]
+\label{prop:scale}
+Let the motion in a clip be translation at constant velocity, and let the
+target network $\bar f$ be invariant to $\mathbf{t} \mapsto c\,\mathbf{t} +
+b$. Then the best prediction of the targets of hidden tokens from the
+visible tokens depends on $\mathbf{t}$ only through ratios of time
+differences, and is itself invariant to $\mathbf{t} \mapsto c\,\mathbf{t} +
+b$.
+\end{proposition}
+
+\noindent\textit{Proof sketch.} The visible frames at $t_i, t_j$ show the
+displacement $\mathbf{d}_{ij} = \mathbf{v}(t_j - t_i)$. The content at a
+hidden time $t_m$ is the content at $t_i$ moved by
+$\mathbf{d}_{ij}\,(t_m - t_i)/(t_j - t_i)$, which is unchanged when every
+time is scaled and shifted. The targets are functions of that content.
+\hfill$\square$
+
+\smallskip
+An encoder that ignores the scale of time produces, as its moving average,
+a target network that also ignores it, so the family of displacement codes
+is closed under training. Supplying time therefore gives the model access to
+speed but does not ask for it: the masked-prediction loss of
+V-JEPA~\cite{assran2025vjepa2,murlabadia2026vjepa2_1} is satisfied by a
+timed model that still encodes displacement.
+
+\subsection{Canonical-interval targets}
+\label{sec:canonical}
+
+We make the target depend on a fixed duration. Let $g$ be a frozen copy of
+the released encoder and $\delta^\star = 0.25$\,s. For a token that starts
+at $\tau_i$, whatever intervals the student was shown,
+\begin{equation}
+  y_i \;=\; g\big(V(\cdot, \tau_i),\; V(\cdot, \tau_i + \delta^\star)\big),
+  \label{eq:canonical}
+\end{equation}
+where $g$ is given the two frames alone as a two-frame clip. By
+Proposition~\ref{prop:frames}, $g$ encodes the displacement
+$\mathbf{v}\,\delta^\star$ over that pair, which is the speed in fixed
+units. The student sees $\mathbf{d}_i = \mathbf{v}\,\delta_i$ and must
+output a code of $\mathbf{d}_i\,\delta^\star/\delta_i$. This target is not
+invariant to the scale of time: with the student's frames held fixed,
+scaling its times by $c$ changes the target from a code of
+$\mathbf{v}\delta^\star$ to a code of $\mathbf{v}\delta^\star/c$. A
+minimiser has to use $\delta_i$ in seconds. An untimed student cannot (its
+best output is the average of $y_i$ over the intervals it was trained on),
+which gives a control that must fail.
+
+We train with
+\begin{equation}
+  \mathcal{L} \;=\; \mathcal{L}_{\text{pred}}(y) \;+\;
+  \lambda\,\frac{1}{|\mathcal{V}|}\sum_{i \in \mathcal{V}}
+  \big\lVert W f_\theta(\mathbf{x}, \mathbf{t})_i - y_i \big\rVert_2^2 ,
+  \label{eq:loss}
+\end{equation}
+where $\mathcal{L}_{\text{pred}}(y)$ is the dense prediction loss of
+V-JEPA~2.1 with $y$ in place of the moving-average targets, $\mathcal{V}$ is
+the set of visible tokens, $W$ is a linear map initialised to the identity,
+and $\lambda = 1$. The second term asks the encoder itself, not only the
+predictor, to convert between intervals.
+
+\paragraph{Supplying time.}
+The mean time of a token, in seconds, replaces the integer index in the
+rotary temporal encoding~\cite{su2021roformer}; an embedding of $\delta_i$
+and of the spacing to the next token is added to each token and is zero at
+initialisation. On an evenly spaced clip the timed model computes exactly
+what the released model computes. During training a clip is sampled as in
+V-JEPA~2.1 (25\%), with each frame fed twice (25\%), or with $\delta_i$ and
+the token spacing drawn separately and log-uniformly (50\%).
+
+\subsection{Measurements}
+\label{sec:measure}
+
+\paragraph{Protocol.}
+All models start from the released ViT-B and are trained for 9{,}000 updates
+on one GPU. For the speed test we render clips from DAVIS-2017
+images~\cite{ponttuset2017davis} that translate as a whole (\emph{pan}) or
+carry one translating object (\emph{object}), at 6 to 192 pixels per second,
+8 directions and frame intervals of $1/24$, $1/12$, $1/6$ and $1/4$\,s. A
+ridge readout of $\log_2$ speed is fitted on the tokens of 80 scenes at one
+interval and tested on 40 held-out scenes at every interval. We report the
+slope of its signed error against the $\log_2$ ratio of tested to fitted
+interval, and the error at the fitted interval, in octaves. Answering the
+mean is off by 1.50 octaves; a displacement code is off by 2.58 octaves
+between the extreme intervals. Tracking is frozen-feature label propagation
+on DAVIS-2017 val ($\mathcal{J}\&\mathcal{F}$).
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    & \multicolumn{2}{c}{Slope $\downarrow$} & Error at & \\
+    \cmidrule(lr){2-3}
+    Model & pan & object & fitted int. & $\mathcal{J}\&\mathcal{F}$ \\
+    \midrule
+    Released ViT-B                 & .72--.79 & .71--.80 & .30--.49 & 68.9 \\
+    + anchor                       & .72--.79 & .70--.80 & .30--.49 & 68.9 \\
+    + varied intervals             & .73--.79 & .69--.80 & .30--.48 & 68.4 \\
+    + varied intervals, time       & .30--.34 & .30--.37 & .28--.41 & 67.8 \\
+    \quad rotary time only         & .34--.36 & \pending & .30--.41 & 67.4 \\
+    \midrule
+    Canonical targets, time        & \pending & \pending & \pending & \pending \\
+    Canonical targets, no time     & \pending & \pending & \pending & \pending \\
+    Canonical targets, fixed int.  & \pending & \pending & \pending & \pending \\
+    \bottomrule
+  \end{tabular}
+  \caption{Speed readout fitted at one frame interval and used at the
+  others. Slope 1 is a displacement code and slope 0 a speed code; ranges
+  are over the four fitted intervals. Error is in octaves (mean predictor:
+  1.50). One training run per row.}
+  \label{tab:slope}
+\end{table}
+
+\paragraph{The released model encodes displacement.}
+Its slope is 0.71 to 0.80 for every fitted interval, in both directions
+(Table~\ref{tab:slope}). It is below 1 because a ridge readout compresses
+its answers toward the mean when it is used outside the range it was fitted
+on. Varying the frame interval in training without supplying time leaves
+the slope where it was (0.69 to 0.80), as
+Proposition~\ref{prop:frames} requires.
+
+\paragraph{Supplying time moves the code part of the way.}
+With time supplied the slope falls to 0.30 to 0.37 and the error across
+intervals halves, while the error at the fitted interval is unchanged. Time
+in the rotary encoding alone gives nearly the same slope (0.34 to 0.36 on
+pan). The slope does not reach 0, which is what
+Proposition~\ref{prop:scale} allows: the loss does not ask for more.
+
+% PENDING: one paragraph on the canonical-target rows once w11-w13 are scored.
+% Do not write it before the numbers exist.
+
+\paragraph{Tracking.}
+Varied intervals with the anchor keep tracking within the spread between
+videos (68.4 against 68.9). Supplying time costs about one point (67.8 and
+67.4). Label propagation matches tokens by the similarity of their features
+across frames, so it rewards features that stay the same while content
+moves; a code of speed is not something it uses. We therefore report
+tracking as a constraint that a better code of time should not break, not
+as a measure of that code.
