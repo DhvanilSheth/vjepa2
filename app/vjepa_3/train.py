@@ -30,7 +30,12 @@ from app.vjepa_3.data import init_timed_data
 from app.vjepa_3.intervals import resolve_interval_settings, timing_summary
 from app.vjepa_3.pretrained import load_pretrained_encoder
 from app.vjepa_3.anchor import anchor_distance
-from app.vjepa_3.canonical import canonical_encoder_loss, canonical_features, clip_kinds
+from app.vjepa_3.canonical import (
+    canonical_encoder_loss,
+    canonical_features,
+    clip_kinds,
+    instant_tokens,
+)
 from app.vjepa_3.regularizers import gather_reg_tokens, resolve_regularizer
 from app.vjepa_3.transforms import make_transforms
 from app.vjepa_3.utils import (
@@ -282,8 +287,18 @@ def main(args, resume_preempt=False):
     #    its first frame and the frame `data.canonical_interval_s` later.
     #    canonical_encoder_weight adds the term that holds a linear map of the
     #    encoder's own output to that target.  False / 0 = G1 as it is.
+    #    canonical_instant: a token whose two frames are the same frame (the
+    #    input per-frame evaluation feeds) gets the frozen encoder's feature
+    #    of that one frame, not of the canonical pair.  False = w11 as run.
     canonical_targets = bool(cfgs_loss.get("canonical_targets", False))
     canonical_encoder_weight = float(cfgs_loss.get("canonical_encoder_weight", 0.0) or 0.0)
+    canonical_instant = cfgs_loss.get("canonical_instant", False)
+    if canonical_instant is None:
+        canonical_instant = False
+    if not isinstance(canonical_instant, bool):
+        raise ValueError(f"loss.canonical_instant must be true or false, got {canonical_instant!r}")
+    if canonical_instant and not canonical_targets:
+        raise ValueError("loss.canonical_instant needs loss.canonical_targets: true")
     canonical_interval_s = None
     if canonical_encoder_weight < 0:
         raise ValueError(
@@ -1011,6 +1026,11 @@ def main(args, resume_preempt=False):
                                 clip_extra,
                                 tubelet_size,
                                 interval_s=canonical_interval_s if models_take_times else None,
+                                instant=(
+                                    [instant_tokens(t, tubelet_size) for t in clip_times]
+                                    if canonical_instant
+                                    else None
+                                ),
                             )
                         else:
                             h = target_encoder(

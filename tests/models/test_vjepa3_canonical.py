@@ -348,6 +348,115 @@ class TestPairs(unittest.TestCase):
             canonical.canonical_features(timed, [clip], [extra], 2)
 
 
+class TestInstantTokens(unittest.TestCase):
+    """`loss.canonical_instant`: a token whose two frames are the same frame
+    gets the feature of that frame, not of the canonical pair."""
+
+    # clip 0: tokens 0 and 2 are a frame fed twice; clip 1: none is
+    TIMES = torch.tensor(
+        [
+            [0.0, 0.0, 0.5, 0.75, 1.0, 1.0, 1.5, 1.6],
+            [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75],
+        ]
+    )
+    FLAGS = torch.tensor([[True, False, True, False], [False, False, False, False]])
+
+    def test_a_token_is_instant_when_its_two_frames_have_one_time(self):
+        self.assertTrue(torch.equal(canonical.instant_tokens(self.TIMES, 2), self.FLAGS))
+        # a small real interval is not an instant
+        tiny = torch.tensor([[0.0, 1e-4, 1.0, 1.0]])
+        self.assertEqual(canonical.instant_tokens(tiny, 2).tolist(), [[False, True]])
+
+    def test_an_instant_token_s_pair_is_its_first_frame_twice(self):
+        clip, extra = _clip_and_extra()
+        pairs = canonical.canonical_pairs(clip, extra, 2, self.FLAGS)
+        for b in range(2):
+            for k in range(4):
+                pair = pairs[4 * b + k]
+                self.assertTrue(torch.equal(pair[:, 0], clip[b, :, 2 * k]))
+                later = clip[b, :, 2 * k] if self.FLAGS[b, k] else extra[b, :, k]
+                self.assertTrue(torch.equal(pair[:, 1], later))
+
+    def test_no_flag_set_is_the_canonical_pair_everywhere(self):
+        clip, extra = _clip_and_extra()
+        plain = canonical.canonical_pairs(clip, extra, 2)
+        self.assertTrue(torch.equal(canonical.canonical_pairs(clip, extra, 2, None), plain))
+        none = torch.zeros(2, 4, dtype=torch.bool)
+        self.assertTrue(torch.equal(canonical.canonical_pairs(clip, extra, 2, none), plain))
+
+    def test_flags_of_the_wrong_shape_are_refused(self):
+        clip, extra = _clip_and_extra()
+        for flags in (self.FLAGS[:, :3], self.FLAGS[:1], self.FLAGS.T):
+            with self.assertRaisesRegex(ValueError, "one instant flag per token"):
+                canonical.canonical_pairs(clip, extra, 2, flags)
+
+    def test_an_instant_target_is_the_feature_of_the_frame_fed_twice(self):
+        """And it does not depend on the canonical frame; the other tokens'
+        targets are what they were."""
+        encoder = _tiny_encoder()
+        clip, extra = _clip_and_extra()
+        (plain,) = canonical.canonical_features(encoder, [clip], [extra], 2)
+        (features,) = canonical.canonical_features(encoder, [clip], [extra], 2, instant=[self.FLAGS])
+        twice = torch.stack([clip[0, :, 4], clip[0, :, 4]], dim=1)[None]  # clip 0, token 2
+        (alone,) = encoder([twice], training_mode=True)
+        self.assertTrue(torch.allclose(features[0, 8:12], alone[0], atol=1e-5))
+        self.assertFalse(torch.allclose(features[0, 8:12], plain[0, 8:12], atol=1e-3))
+        for b, k in ((0, 1), (0, 3), (1, 0), (1, 1), (1, 2), (1, 3)):
+            self.assertTrue(torch.equal(features[b, 4 * k : 4 * k + 4], plain[b, 4 * k : 4 * k + 4]))
+        (moved,) = canonical.canonical_features(
+            encoder, [clip], [torch.randn_like(extra)], 2, instant=[self.FLAGS]
+        )
+        for k in (0, 2):
+            self.assertTrue(torch.equal(moved[0, 4 * k : 4 * k + 4], features[0, 4 * k : 4 * k + 4]))
+        self.assertFalse(torch.allclose(moved[0, 4:8], features[0, 4:8], atol=1e-3))
+
+    def test_each_clip_group_is_marked_by_its_own_flags(self):
+        """Two clip groups of different lengths: the flags of a group go to
+        that group's tokens."""
+        encoder = _tiny_encoder()
+        long_clip, long_extra = _clip_and_extra(frames=8, seed=1)
+        short_clip, short_extra = _clip_and_extra(frames=4, seed=2)
+        long_flags = self.FLAGS
+        short_flags = torch.tensor([[False, True], [True, False]])
+        groups = dict(clips=[long_clip, short_clip], extras=[long_extra, short_extra])
+        long_out, short_out = canonical.canonical_features(
+            encoder, groups["clips"], groups["extras"], 2, instant=[long_flags, short_flags]
+        )
+        (long_alone,) = canonical.canonical_features(encoder, [long_clip], [long_extra], 2, instant=[long_flags])
+        (short_alone,) = canonical.canonical_features(encoder, [short_clip], [short_extra], 2, instant=[short_flags])
+        self.assertTrue(torch.allclose(long_out, long_alone, atol=1e-5))
+        self.assertTrue(torch.allclose(short_out, short_alone, atol=1e-5))
+        (short_plain,) = canonical.canonical_features(encoder, [short_clip], [short_extra], 2)
+        self.assertFalse(torch.allclose(short_out, short_plain, atol=1e-3))
+        with self.assertRaisesRegex(ValueError, "one instant flag per token"):
+            canonical.canonical_features(
+                encoder, groups["clips"], groups["extras"], 2, instant=[short_flags, long_flags]
+            )
+
+    def test_the_teacher_is_told_interval_0_for_an_instant_token(self):
+        clip, extra = _clip_and_extra()
+        encoder = _PatchMeans()
+        canonical.canonical_features(encoder, [clip], [extra], 2, interval_s=0.25, instant=[self.FLAGS])
+        (_, _, frame_times) = encoder.calls[0]
+        expected = torch.tensor([[0.0, 0.0 if flag else 0.25] for flag in self.FLAGS.reshape(-1)])
+        self.assertTrue(torch.equal(frame_times[0], expected))
+        # without flags: every pair at the canonical interval, as before
+        canonical.canonical_features(encoder, [clip], [extra], 2, interval_s=0.25)
+        (_, _, frame_times) = encoder.calls[1]
+        self.assertTrue(torch.equal(frame_times[0], torch.tensor([[0.0, 0.25]]).expand(8, -1)))
+
+    def test_a_timed_frozen_copy_gives_an_instant_token_the_plain_model_s_feature(self):
+        plain = _tiny_encoder()
+        timed = _tiny_encoder(time_positions=True, interval_embedding=True)
+        timed.load_state_dict(plain.state_dict(), strict=False)
+        clip, extra = _clip_and_extra()
+        (reference,) = canonical.canonical_features(plain, [clip], [extra], 2, instant=[self.FLAGS])
+        (features,) = canonical.canonical_features(
+            timed, [clip], [extra], 2, interval_s=0.25, instant=[self.FLAGS]
+        )
+        self.assertTrue(torch.allclose(features, reference, atol=1e-5))
+
+
 class TestEncoderTerm(unittest.TestCase):
     def test_the_head_starts_as_the_identity(self):
         head = canonical.CanonicalHead(12)

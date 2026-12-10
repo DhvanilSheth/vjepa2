@@ -1114,6 +1114,7 @@ lone pair's feature carries the pair's displacement was measured first
 |---|---|---|
 | `loss.canonical_targets` | false | on: targets as above |
 | `loss.canonical_encoder_weight` | 0.0 | weight of the encoder term; 0 builds no head |
+| `loss.canonical_instant` | false | on: a token whose two frames are the same frame gets the teacher's feature of that one frame fed twice, not of the canonical pair (below) |
 | `data.canonical_interval_s` | 0.25 | read only when `canonical_targets` is on |
 
 `canonical_targets` refuses to start without `data.interval_sampling`, a
@@ -1127,6 +1128,19 @@ no `motion_shift` (which would crop the canonical frames elsewhere).
 | `w11-warm-canonical-timed` | varied | yes | the test |
 | `w12-warm-canonical` | varied | no | must fail: without the interval the conversion cannot be made. If it passes, time is being read off the content |
 | `w13-warm-canonical-fixed` | 2.1's frames | no | what the new teacher and target do by themselves; compare with `w10` |
+| `w14-warm-canonical-instant` | varied | yes | `w11` with `canonical_instant`; tests the cause of `w11`'s loss of tracking |
+
+**Instant tokens** (`loss.canonical_instant`, added after `w11`). Per-frame
+evaluation feeds each frame twice: a token whose own interval is 0. `w11`
+gave such tokens the canonical pair as their target, the feature of a
+quarter of a second, and lost tracking (62.5 / 50.0 / 54.4 against 68.9 /
+69.1 / 69.3; `PROGRESS.md` §5.1). With the switch, `canonical.instant_tokens`
+marks every token whose last frame has the time of its first, and
+`canonical_pairs` gives a marked token its first frame twice. Its target is
+then the teacher's feature of that frame alone, the feature format F0 reads
+(68.9). Tokens with a real interval are untouched. The mark is per token and
+comes from the frame times, so it does not depend on how the sampler names
+its clips. Off, the run is `w11` bit for bit (tested).
 
 **What a run records.** `canonical_r0.csv`: per iteration the predictor loss,
 the encoder term, and the encoder term over reference, static-pair and free

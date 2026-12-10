@@ -1,6 +1,7 @@
 # G1b: canonical-interval targets from a frozen teacher
 
-Status: built 2026-12-08 (`README.md` §9.14 says where each piece is); not yet run.
+Status: built 2026-12-08 (`README.md` §9.14 says where each piece is); run 2026-12-09
+(`PROGRESS.md` §5.1); revised 2026-12-10 (section 14).
 Gate 0 passed (section 7).
 Prerequisites in the repository: G1 (`README.md` §9.13), the anchor loss, the
 velocity probe. Background: `PROGRESS.md` §3.2 (G0) and §4 (reasoning and reviews).
@@ -268,3 +269,41 @@ Where the code differs from, or pins down, the text above.
 | Reference clips at 24 fps | unchanged by the room rule: 2.1's last token already starts 7 frames before the end of its window |
 | A timed teacher | given the pair's times (0, 0.25 s); one time-step, zero-initialised interval embedding, so it computes what the released model computes (tested) |
 | Weights | anchor 1.0, encoder term 1.0, untuned; the preflight step reports the encoder's gradient against the control |
+
+## 14. Revision after the first run: instant tokens (2026-12-10)
+
+**What the first run showed.** `w11` reached a velocity code (slope −0.03 to
+0.18) and lost tracking (62.5 / 50.0 / 54.4 against 68.9 / 69.1 / 69.3).
+`w13`, the same targets on 2.1's own frames, kept it (68.7).
+
+**The error in this design.** Section 3 gave every token the canonical pair
+as its target, including the tokens of static-pair clips, whose two frames
+are the same frame. Those tokens exist so that one feature per frame can be
+read out, and the tracking formats feed exactly them. Their target should
+have been the feature of one instant. A related number was already on
+record (`PROGRESS.md` §3.2): a clip of real pairs 0.25 s apart, read as
+per-frame features, scores 38.0. The design was never checked against what
+each evaluation feeds. The damage also needs the supplied spacing: `w12`,
+with the same targets but no time, kept its tracking (`PROGRESS.md` §5.1).
+
+**The revision** (`loss.canonical_instant`). A token whose own interval is 0
+gets the teacher's feature of its one frame fed twice. A token with a real
+interval keeps the canonical pair.
+
+| Token | Means | Target |
+|---|---|---|
+| interval 0 | this instant | teacher on (frame, frame) |
+| interval > 0 | this motion, in fixed units | teacher on (frame at τ, frame at τ + 0.25 s) |
+
+**What is given up.** In `w11` a static-pair token could carry the speed
+read from its neighbours. Now it carries none; speed lives in tokens that
+show motion.
+
+**Arm.** `w14-warm-canonical-instant`: `w11` plus the switch. Expected:
+tracking near `w9`'s (67 to 68), slope as `w11`'s. If tracking does not
+return, the cause named above is wrong.
+
+**Rule added for every later design** (`PROGRESS.md` §4.4): for each input
+an evaluation feeds, name the target training gives that input, and check
+the score of that target itself on that evaluation, before anything trains.
+

@@ -163,6 +163,12 @@ ANCHORED = {"loss.anchor_weight": 1.0}
 # With G1 alone the loss needs only ratios of intervals; this makes it need
 # seconds.
 CANONICAL = {"loss.canonical_targets": True, "loss.canonical_encoder_weight": 1.0}
+# INSTANT (after w11, V3_STRING/PROGRESS.md 5.1): a token whose two frames are
+# the same frame is the input per-frame evaluation feeds.  w11 trained such
+# tokens toward the feature of a pair 0.25 s apart, which describes a quarter
+# of a second, and lost 6 to 19 points of tracking.  Here such a token's target
+# is the frozen encoder's feature of its one frame.
+INSTANT = {"loss.canonical_instant": True}
 FIXED = {"data.interval_sampling": "reference"}
 
 # name -> (what it tests, can the encoder be loaded from a 2.1 checkpoint, overrides)
@@ -325,6 +331,15 @@ ARMS = {
         "w10-warm-anchored.",
         True,
         dict(WARM_START, **FIXED, **ANCHORED, **CANONICAL),
+    ),
+    "w14-warm-canonical-instant": (
+        "G1b, second run: w11-warm-canonical-timed with one change. A token whose two frames "
+        "are the same frame gets the frozen encoder's feature of that frame; tokens with a "
+        "real interval keep the canonical pair. Tests the cause proposed for w11's loss of "
+        "tracking (62.5 / 50.0 / 54.4 against 68.9): expected, tracking back near w9's and "
+        "the velocity slope unchanged. Compare with w11-warm-canonical-timed.",
+        True,
+        dict(WARM_START, **VARIED, **TIMED, **ANCHORED, **CANONICAL, **INSTANT),
     ),
 }
 

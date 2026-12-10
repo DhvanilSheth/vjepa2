@@ -36,23 +36,45 @@ Two losses use these features (train.py):
                   this term has no access to them, so the conversion has to
                   be in the encoder's feature.  `loss.canonical_encoder_weight`.
 
+Instant tokens (`loss.canonical_instant`).  A token whose own two frames are
+the same frame (interval 0: a frame fed twice) shows one instant.  It is the
+input per-frame evaluation feeds (the tracking formats F0, F3, F5).  Given the
+canonical pair as its target, as in the first run (w11), it is trained toward
+a feature that describes a quarter of a second, and tracking falls (68.9 to
+62.5 with one frame, to 50.0 with neighbouring frames; V3_STRING/PROGRESS.md
+5.1).  With
+`canonical_instant` such a token's target is the frozen encoder's feature of
+its one frame fed twice, the feature that scores 68.9.  Tokens with a real
+interval keep the canonical pair.  Interval 0 then means "this instant" and a
+real interval "this motion, in fixed units".
+
 Off by default (`loss.canonical_targets: false`): nothing here is built.
 """
 
 import torch
 import torch.nn as nn
 
+from app.vjepa_3.models.utils.timing import token_timing
 from src.masks.utils import apply_masks
 
 CANONICAL_HEAD_TAG = "canonical_head."
 
 
-def canonical_pairs(clip, extra, tubelet_size):
+def instant_tokens(frame_times, tubelet_size):
+    """Which tokens show one instant: bool [B, T / tubelet], true where the
+    token's last frame has the time of its first (a frame fed twice).
+    frame_times: [B, T] seconds, as the loader sends them."""
+    return token_timing(frame_times, tubelet_size)[1] == 0
+
+
+def canonical_pairs(clip, extra, tubelet_size, instant=None):
     """Every token's canonical pair as a clip of two frames.
 
     clip: [B, C, T, H, W], the student's frames.  extra: [B, C, T / tubelet,
-    H, W], the canonical frame of every token.  Returns [B * T / tubelet, C,
-    2, H, W]: clip b's tokens in order, then clip b + 1's.
+    H, W], the canonical frame of every token.  instant: bool [B, T /
+    tubelet] from `instant_tokens`; a token marked there gets its first frame
+    twice in place of the canonical pair.  Returns [B * T / tubelet, C, 2, H,
+    W]: clip b's tokens in order, then clip b + 1's.
     """
     first = clip[:, :, ::tubelet_size]  # the first frame of every token
     if first.shape != extra.shape:
@@ -60,12 +82,19 @@ def canonical_pairs(clip, extra, tubelet_size):
             f"expected one canonical frame per token: clip {tuple(clip.shape)}, "
             f"canonical frames {tuple(extra.shape)}, tubelet {tubelet_size}"
         )
+    if instant is not None:
+        if instant.shape != (first.shape[0], first.shape[2]):
+            raise ValueError(
+                f"expected one instant flag per token: clip {tuple(clip.shape)}, "
+                f"flags {tuple(instant.shape)}, tubelet {tubelet_size}"
+            )
+        extra = torch.where(instant[:, None, :, None, None], first, extra)
     pairs = torch.stack([first, extra], dim=3)  # [B, C, n, 2, H, W]
     b, c, n, _, h, w = pairs.shape
     return pairs.permute(0, 2, 1, 3, 4, 5).reshape(b * n, c, 2, h, w)
 
 
-def canonical_features(encoder, clips, extras, tubelet_size, interval_s=None):
+def canonical_features(encoder, clips, extras, tubelet_size, interval_s=None, instant=None):
     """The frozen encoder's features of every token's canonical pair, in the
     student's token order.
 
@@ -76,16 +105,23 @@ def canonical_features(encoder, clips, extras, tubelet_size, interval_s=None):
         same for all its tokens and has no effect, and the interval embedding
         of a frozen copy still has its zero output layer: such an encoder
         computes what the released model computes.
+    instant: [clip group] bool tensors as in `canonical_pairs`, or None.  An
+        instant token's pair is one frame twice, with interval 0.
 
     Returns [clip group] tensors [B, T / tubelet * h * w, D'], D' whatever the
     encoder returns in training mode (all four output levels).  No gradient.
     """
-    pairs = [canonical_pairs(c, e, tubelet_size) for c, e in zip(clips, extras)]
+    if instant is None:
+        instant = [None] * len(clips)
+    pairs = [canonical_pairs(c, e, tubelet_size, i) for c, e, i in zip(clips, extras, instant)]
     times = None
     if interval_s is not None:
-        times = [
-            torch.tensor([0.0, float(interval_s)], device=p.device).expand(len(p), -1) for p in pairs
-        ]
+        times = []
+        for p, i in zip(pairs, instant):
+            second = torch.full((len(p),), float(interval_s), device=p.device)
+            if i is not None:
+                second = second.masked_fill(i.reshape(-1), 0.0)
+            times.append(torch.stack([torch.zeros_like(second), second], dim=1))
     with torch.no_grad():
         outputs = encoder(pairs, gram_mode=False, training_mode=True, frame_times=times)
     return [

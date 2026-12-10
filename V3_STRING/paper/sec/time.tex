@@ -1,5 +1,5 @@
 % Section draft: speed versus displacement.
-% Every number below is measured (PROGRESS.md, 2026-12-09) unless it is \pending.
+% Every number below is measured (PROGRESS.md, 2026-12-10).
 % One training run per arm; no repeat seeds yet.
 
 \section{Speed or displacement?}
@@ -143,17 +143,20 @@ on DAVIS-2017 val ($\mathcal{J}\&\mathcal{F}$).
     + anchor                       & .72--.79 & .70--.80 & .30--.49 & 68.9 \\
     + varied intervals             & .73--.79 & .69--.80 & .30--.48 & 68.4 \\
     + varied intervals, time       & .30--.34 & .30--.37 & .28--.41 & 67.8 \\
-    \quad rotary time only         & .34--.36 & \pending & .30--.41 & 67.4 \\
+    \quad rotary time only         & .34--.36 & .38--.45 & .30--.41 & 67.4 \\
+    \quad interval embedding only  & .73--.75 & .66--.72 & .30--.46 & 68.2 \\
+    \quad whole time steps hidden  & .31--.35 & .32--.34 & .27--.38 & 66.2 \\
     \midrule
-    Canonical targets, time        & \pending & \pending & \pending & \pending \\
-    Canonical targets, no time     & \pending & \pending & \pending & \pending \\
-    Canonical targets, fixed int.  & \pending & \pending & \pending & \pending \\
+    Canonical targets, time        & $-$.03--.06 & .02--.18 & .31--.36 & 62.5 \\
+    Canonical targets, no time     & .70--.83 & .74--.81 & .34--.60 & 67.2 \\
+    Canonical targets, fixed int.  & .73--.83 & .74--.81 & .31--.47 & 68.7 \\
     \bottomrule
   \end{tabular}
   \caption{Speed readout fitted at one frame interval and used at the
   others. Slope 1 is a displacement code and slope 0 a speed code; ranges
-  are over the four fitted intervals. Error is in octaves (mean predictor:
-  1.50). One training run per row.}
+  are over the four fitted intervals. Error is in octaves on pan (mean
+  predictor: 1.50). $\mathcal{J}\&\mathcal{F}$ is with one frame per
+  token. One training run per row.}
   \label{tab:slope}
 \end{table}
 
@@ -169,17 +172,32 @@ Proposition~\ref{prop:frames} requires.
 With time supplied the slope falls to 0.30 to 0.37 and the error across
 intervals halves, while the error at the fitted interval is unchanged. Time
 in the rotary encoding alone gives nearly the same slope (0.34 to 0.36 on
-pan). The slope does not reach 0, which is what
+pan), and the interval embedding alone gives none of it (0.73 to 0.75). The
+slope does not reach 0, which is what
 Proposition~\ref{prop:scale} allows: the loss does not ask for more.
 
-% PENDING: one paragraph on the canonical-target rows once w11-w13 are scored.
-% Do not write it before the numbers exist.
+\paragraph{Canonical targets give a speed code, and only with time.}
+With the targets of Eq.~\eqref{eq:canonical} and time supplied, the slope is
+$-0.03$ to $0.06$ on pan and $0.02$ to $0.18$ on object, for every fitted
+interval. The error at the fitted interval (0.31 to 0.36 octaves) is that
+of the released model, so the readout has not lost the speed; it has
+stopped depending on the interval. Fitted at $1/4$\,s and used at
+$1/24$\,s it is off by 0.51 octaves, against 1.89 for the released model.
+The same targets without supplied time leave the slope at 0.70 to 0.83:
+the control fails as Proposition~\ref{prop:frames} says it must. With the
+released model's own frame intervals the targets change nothing (slope 0.73
+to 0.83, $\mathcal{J}\&\mathcal{F}$ 68.7).
 
 \paragraph{Tracking.}
-Varied intervals with the anchor keep tracking within the spread between
-videos (68.4 against 68.9). Supplying time costs about one point (67.8 and
-67.4). Label propagation matches tokens by the similarity of their features
-across frames, so it rewards features that stay the same while content
-moves; a code of speed is not something it uses. We therefore report
-tracking as a constraint that a better code of time should not break, not
-as a measure of that code.
+Label propagation matches tokens by the similarity of their features across
+frames and feeds each frame alone, so it measures features of one instant
+and uses no code of speed. Varied intervals with the anchor keep it within
+the spread between videos (68.4 against 68.9), and supplying time costs
+about one point (67.8). Canonical targets with time cost much more: 62.5
+with one frame per token, and 50.0 when neighbouring frames are also fed.
+% HYPOTHESIS, not yet tested (PROGRESS.md 5.1). Keep or rewrite after w14.
+The targets on the released model's own intervals keep tracking (68.7), so
+the target alone is not the cause. We attribute the loss to tokens whose two
+frames are the same frame: they were also trained toward the feature of a
+pair $\delta^\star$ apart, which describes a quarter of a second, not an
+instant.

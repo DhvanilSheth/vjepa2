@@ -202,9 +202,15 @@ class TestPreflight(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             released = Path(tmp) / "released.pt"
             torch.save({"ema_encoder": self.control["init"]["encoder"]}, released)
-            for name in ("w11-warm-canonical-timed", "w12-warm-canonical", "w13-warm-canonical-fixed"):
+            for name in (
+                "w11-warm-canonical-timed",
+                "w12-warm-canonical",
+                "w13-warm-canonical-fixed",
+                "w14-warm-canonical-instant",
+            ):
                 with self.subTest(arm=name):
                     cfg = yaml.safe_load((ladder / f"{name}.yaml").read_text())
+                    self.assertEqual(cfg["loss"]["canonical_instant"], name.startswith("w14"))
                     self.assertTrue(cfg["loss"]["canonical_targets"])
                     self.assertEqual(cfg["loss"]["canonical_encoder_weight"], 1.0)
                     self.assertEqual(cfg["loss"]["anchor_weight"], 1.0)

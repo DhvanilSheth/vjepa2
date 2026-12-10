@@ -68,6 +68,7 @@ V3_OTHER_DEFAULTS = {
     ("loss", "anchor_weight"): 0.0,
     ("loss", "canonical_targets"): False,
     ("loss", "canonical_encoder_weight"): 0.0,
+    ("loss", "canonical_instant"): False,
     ("data", "canonical_interval_s"): 0.25,
     ("meta", "pretrained_encoder"): None,
     ("meta", "pretrained_encoder_key"): "ema_encoder",

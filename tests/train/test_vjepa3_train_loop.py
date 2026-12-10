@@ -460,10 +460,9 @@ class TestAnchor(TrainLoopCase):
         self.assertLess(float(rows[0]["loss_anchor"]), 0.05)
 
 
-class TestCanonicalTargets(TrainLoopCase):
-    """Experiment G1b through the real loop: targets from a frozen copy of the
-    starting encoder on canonical frame pairs, and the encoder term
-    (app/vjepa_3/canonical.py)."""
+class _CanonicalRuns:
+    """What the G1b test classes share: a released encoder to start from and
+    a run with canonical targets."""
 
     VARIED = {"interval_sampling": "varied"}
     TIMED = {"time_positions": True, "interval_embedding": True}
@@ -493,6 +492,12 @@ class TestCanonicalTargets(TrainLoopCase):
     def _log(self, name):
         with open(self.root / name / "canonical_r0.csv") as f:
             return list(csv.DictReader(f))
+
+
+class TestCanonicalTargets(_CanonicalRuns, TrainLoopCase):
+    """Experiment G1b through the real loop: targets from a frozen copy of the
+    starting encoder on canonical frame pairs, and the encoder term
+    (app/vjepa_3/canonical.py)."""
 
     def test_off_by_default(self):
         run = run_train(self.cfg("default", epochs=1, ipe=2))
@@ -663,6 +668,89 @@ class TestCanonicalTargets(TrainLoopCase):
         head = self.HEAD.replace("module.", "")
         self.assertTrue(torch.equal(resumed["init_predictor"][head], saved["predictor"][self.HEAD]))
         self.assertFalse(torch.equal(resumed["init_predictor"][head], torch.eye(len(saved["predictor"][self.HEAD]))))
+
+
+class TestCanonicalInstant(_CanonicalRuns, TrainLoopCase):
+    """`loss.canonical_instant` through the real loop: a token whose two
+    frames are the same frame is given the feature of that frame."""
+
+    INSTANT = dict(_CanonicalRuns.BOTH, canonical_instant=True)
+    ALL_STATIC = {"interval_sampling": "varied", "interval_p_reference": 0.0, "interval_p_static_pair": 1.0}
+    NONE_STATIC = {"interval_sampling": "varied", "interval_p_reference": 0.5, "interval_p_static_pair": 0.0}
+
+    def _watch(self):
+        """What train.py passes to canonical_features as `instant`."""
+        import app.vjepa_3.train as train
+
+        seen = []
+        real = train.canonical_features
+
+        def watch(encoder, clips, extras, tubelet_size, **kwargs):
+            seen.append(kwargs.get("instant"))
+            return real(encoder, clips, extras, tubelet_size, **kwargs)
+
+        train.canonical_features = watch
+        self.addCleanup(setattr, train, "canonical_features", real)
+        return seen
+
+    def test_off_no_token_is_marked_and_the_run_is_the_first_design(self):
+        seen = self._watch()
+        a = self._run("off", loss=dict(self.BOTH, canonical_instant=False), ipe=2)
+        b = self._run("absent", ipe=2)
+        self.assertEqual(seen, [None] * 4)
+        self.assertTrue(states_equal(a["latest"]["encoder"], b["latest"]["encoder"]))
+        self.assertTrue(states_equal(a["latest"]["predictor"], b["latest"]["predictor"]))
+
+    def test_on_the_marked_tokens_are_the_frames_fed_twice(self):
+        seen = self._watch()
+        self._run("on", loss=self.INSTANT, ipe=6)
+        self.assertEqual(len(seen), 6)
+        flags = torch.cat([group for step in seen for group in step])
+        self.assertEqual(flags.dtype, torch.bool)
+        self.assertEqual(flags.shape[1], 4)  # 8 frames, one flag per token
+        # a clip is a static-pair clip (every token marked) or it has none
+        per_clip = flags.float().mean(dim=1)
+        self.assertTrue(((per_clip == 0) | (per_clip == 1)).all())
+        self.assertTrue(0 < per_clip.mean() < 1, "the sampler draws both kinds in 6 steps")
+
+    def test_static_pair_clips_no_longer_depend_on_the_canonical_frames(self):
+        """Every clip a static-pair clip: with the switch on, the canonical
+        frames (the only difference between the two runs) change nothing;
+        with it off they change the targets, as in the first design."""
+        on = [self._run(f"on{seed}", data=self.ALL_STATIC, loss=self.INSTANT, ipe=2, canonical_seed=seed) for seed in (0, 1)]
+        self.assertEqual(self._log("on0"), self._log("on1"))
+        self.assertTrue(states_equal(on[0]["latest"]["encoder"], on[1]["latest"]["encoder"]))
+        self.assertTrue(states_equal(on[0]["latest"]["predictor"], on[1]["latest"]["predictor"]))
+        off = [self._run(f"off{seed}", data=self.ALL_STATIC, ipe=2, canonical_seed=seed) for seed in (0, 1)]
+        self.assertNotEqual(self._log("off0"), self._log("off1"))
+        self.assertFalse(states_equal(off[0]["latest"]["encoder"], off[1]["latest"]["encoder"]))
+        # and the switch itself changes the targets of such clips
+        self.assertNotEqual(self._log("on0"), self._log("off0"))
+
+    def test_clips_with_real_intervals_are_untouched_by_the_switch(self):
+        on = self._run("real-on", data=self.NONE_STATIC, loss=self.INSTANT, ipe=3)
+        off = self._run("real-off", data=self.NONE_STATIC, ipe=3)
+        self.assertEqual(self._log("real-on"), self._log("real-off"))
+        self.assertTrue(states_equal(on["latest"]["encoder"], off["latest"]["encoder"]))
+        self.assertTrue(states_equal(on["latest"]["predictor"], off["latest"]["predictor"]))
+        # and they still depend on the canonical frames
+        moved = self._run("real-moved", data=self.NONE_STATIC, loss=self.INSTANT, ipe=3, canonical_seed=1)
+        self.assertNotEqual(self._log("real-on"), self._log("real-moved"))
+
+    def test_the_timed_arm_trains_with_it(self):
+        run = self._run("w14", model=self.TIMED, loss=dict(self.INSTANT, anchor_weight=1.0), ipe=4)
+        self.assertEqual(run["steps"], 4)
+        for row in self._log("w14"):
+            self.assertTrue(0.0 < float(row["loss_pred"]) < 10.0)
+            self.assertTrue(0.0 < float(row["loss_encoder"]) < 10.0)
+
+    def test_it_is_refused_without_canonical_targets_or_with_a_value_that_is_not_a_switch(self):
+        with self.assertRaisesRegex(ValueError, "canonical_instant needs loss.canonical_targets"):
+            run_train(self.cfg("refused", epochs=1, ipe=1, loss={"canonical_instant": True}))
+        for value in ("frame", 0, 1, ""):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "canonical_instant must be true or false"):
+                    self._run("refused2", loss=dict(self.BOTH, canonical_instant=value), ipe=1)
 
 
 class TestClipGrad(TrainLoopCase):

@@ -1,6 +1,9 @@
 # V-JEPA 3: progress record
 
-Last updated: 2026-12-08.
+Last updated: 2026-12-09.
+
+**Name.** The method and the paper are called τ-JEPA ("tau-jepa"), decided
+2026-12-09. The code keeps its `vjepa_3` paths.
 
 This file says where the project stands, what has been measured, and what
 comes next. It was reorganised on 2026-12-08; the earlier, longer record is
@@ -30,22 +33,23 @@ between frames (displacement), not how fast they move (velocity).
 **The result so far.** Telling the model the time of each frame, and varying
 the frame spacing during training, moved it more than half-way from a
 displacement code to a velocity code (score 0.75 to 0.32, where 0 is
-velocity and 1 is displacement). A new loss, the anchor, keeps tracking at
-Meta's level while training on top of Meta's weights (68.9, against 66.0
-without it).
+velocity and 1 is displacement). Targets taken at a fixed 0.25 s interval
+from a frozen copy of Meta's model (`w11`) take it the rest of the way:
+0.00 to 0.06 on pan, 0.02 to 0.18 on object, with the error at the fitted
+spacing unchanged. The same targets without supplied time (`w12`) stay at
+0.75, as predicted. A new loss, the anchor, keeps tracking at Meta's level
+while training on top of Meta's weights (68.9, against 66.0 without it).
 
-**Running now** (2026-12-09).
+**The open problem.** `w11` loses tracking: 62.5 with one frame, 50.0 and
+54.4 when neighbouring frames are fed (Meta: 68.9, 69.1, 69.3). The same
+targets on Meta's own frames (`w13`) keep it (68.7). Section 5 gives the
+likely cause and the next arm.
 
-| What | State |
-|---|---|
-| Scoring of `w8-warm-varied` (varied spacing, time not supplied) | done: tracking F0 68.4; velocity slope 0.73 to 0.79 (pan), 0.69 to 0.80 (object), same as Meta |
-| Training of `x1`, `x2`, `x3` (which input did the work; a harder task) | done |
-| Scoring of `x1`, `x2`, `x3` | `x1`: tracking F0 67.4, pan slope 0.34 to 0.36, object in progress; `x2`, `x3` queued |
+**Running now** (2026-12-10). Nothing. All of `x1` to `x3` and `w11` to
+`w13` are trained and scored.
 
-**Built, not yet run** (2026-12-08). Canonical-interval targets (section 5),
-the change designed to take 0.32 toward 0: three arms, `w11` to `w13`.
-
-**Next.** Score the four runs above; preflight and train `w11`, `w12`, `w13`.
+**Next.** Preflight and train `w14` (section 5.2), with the early tracking
+check of section 4.4.
 
 ---
 
@@ -85,7 +89,12 @@ displacement code. Always answering the mean is off by 1.50 octaves.
 | `w10-warm-anchored` | 0.72 to 0.79 | 0.70 to 0.80 | 0.30 to 0.49 | 1.89 | 2.11 |
 | `w9-warm-varied-timed` | 0.30 to 0.34 | 0.30 to 0.37 | 0.28 to 0.41 | 0.95 | 0.92 |
 | `w8-warm-varied` | 0.73 to 0.79 | 0.69 to 0.80 | 0.30 to 0.48 | 1.90 | 2.09 |
-| `x1-timed-positions-only` | 0.34 to 0.36 | pending | 0.30 to 0.41 | 1.02 | 1.03 |
+| `x1-timed-positions-only` | 0.34 to 0.36 | 0.38 to 0.45 | 0.30 to 0.41 | 1.02 | 1.03 |
+| `x2-timed-embedding-only` | 0.73 to 0.75 | 0.66 to 0.72 | 0.30 to 0.46 | 1.89 | 2.02 |
+| `x3-timed-whole-steps` | 0.31 to 0.35 | 0.32 to 0.34 | 0.27 to 0.38 | 0.91 | 0.88 |
+| `w11-warm-canonical-timed` | −0.03 to 0.06 | 0.02 to 0.18 | 0.31 to 0.36 | 0.51 | 0.47 |
+| `w12-warm-canonical` | 0.70 to 0.83 | 0.74 to 0.81 | 0.34 to 0.60 | 1.82 | 2.20 |
+| `w13-warm-canonical-fixed` | 0.73 to 0.83 | 0.74 to 0.81 | 0.31 to 0.47 | 1.90 | 2.25 |
 
 Errors are in octaves (1 octave is a factor of 2), pan family. A pure reader
 of displacement would be off by 2.58 at the extremes. Each slope's interval
@@ -102,8 +111,33 @@ the model several frames in the corrected format (section 3.2).
 | `w9-warm-varied-timed` | 67.8 | 67.5 | 67.6 |
 | `w8-warm-varied` | 68.4 | 68.9 | 69.1 |
 | `x1-timed-positions-only` | 67.4 | 67.8 | 67.9 |
+| `x2-timed-embedding-only` | 68.2 | 68.1 | 68.3 |
+| `x3-timed-whole-steps` | 66.2 | 66.2 | 66.2 |
+| `w11-warm-canonical-timed` | 62.5 | 50.0 | 54.4 |
+| `w12-warm-canonical` | 67.2 | 67.2 | 67.2 |
+| `w13-warm-canonical-fixed` | 68.7 | 68.5 | 68.7 |
 
-**Reading.**
+**Reading (2026-12-10, all runs).**
+
+- `w11` is a velocity code by the standing test: slope near 0 for every
+  fitted spacing in both directions, and the error at the fitted spacing
+  (0.31 to 0.36) equals Meta's. Fitted at 1/4 s and used at 1/24 s it is off
+  by 0.51 octaves, against 1.89 for Meta and 0.95 for `w9`. The object family
+  is not fully there (up to 0.18).
+- `w12` shows the supplied time is necessary: same targets, no time, slope
+  0.70 to 0.83. Its error at the fitted spacing is a little worse (up to
+  0.60), as averaging the target over unknown spacings would give.
+- `w13` shows the target alone changes nothing on Meta's own frames: slope
+  and tracking both stay at Meta's.
+- Which input did the work (`x1`, `x2`): the token times in the rotary
+  encoding. Alone they give 0.34 to 0.36 (pan) and 0.38 to 0.45 (object);
+  the interval embedding alone gives 0.73 to 0.75, no change. Both together
+  (`w9`) are a little better than times alone on the object family.
+- Hiding whole moments (`x3`) does not lower the slope (0.31 to 0.35) and
+  costs 1.6 points of tracking against `w9`.
+- Tracking: see section 5.1.
+
+**Reading (earlier runs).**
 
 - Supplying time moved the encoder most of the way to a velocity code: slope
   0.75 to 0.32, in both test families, for every fitted spacing, in both
@@ -310,13 +344,22 @@ computes, so training starts from Meta's function. Details: `README.md` §9.13.
 - **Seeds:** repeat runs are deferred until the work is written up.
 - **Regularisers (SIGReg, VISReg):** not combined with runs that start from
   Meta's weights; they would pull against the anchor.
+- **Before an arm trains (added 2026-12-10, after `w11`):** for each input an
+  evaluation feeds, name the kind of training clip it matches and the target
+  that kind gets, and look up the score of that target itself on that
+  evaluation. `w11` failed this: the tracking formats feed frames fed twice,
+  and their target was a feature of a quarter of a second (closest number on
+  record: 38.0).
+- **During a run (added 2026-12-10):** tracking F0 and F3 are scored on
+  `latest.pth.tar` after epoch 6. A fall of more than 3 points against the
+  arm it was built from stops the run.
 
 ---
 
-## 5. Canonical-interval targets (G1b): built, not yet run
+## 5. Canonical-interval targets (G1b): run 2026-12-09
 
 Full design: `CANONICAL_TARGETS_DESIGN.md`. Where each piece is: `README.md`
-§9.14. Built and tested 2026-12-08 (CPU, stand-in models); no run yet.
+§9.14. Built and tested 2026-12-08; trained and scored 2026-12-09 to 10.
 
 | Element | Choice |
 |---|---|
@@ -336,6 +379,63 @@ Reading the three runs:
 | `w11` no better than `w9` (0.32) | the conversion is not happening in the encoder; look at the encoder term per kind of clip, then at the rotary resolution limit (section 6) |
 | `w13` tracking below `w10` (68.9) | the lone-pair target costs tracking by itself; lower the encoder term's weight |
 
+### 5.1 Outcome (2026-12-10)
+
+The first row of the table above: `w11` near 0 with a low error, `w12` near
+`w8`. The objective forces a velocity code and needs the supplied time.
+
+Tracking of `w11` fell: F0 62.5, F3 50.0, F5 54.4. `w13` (same targets, same
+encoder term, Meta's own frames, no time) holds 68.7, so the target and the
+encoder term are not the cause by themselves.
+
+**Likely cause (not yet tested; revised after an independent audit of the
+code, 2026-12-10).** Every token the tracking formats feed is a frame fed
+twice: interval 0, real spacing between tokens (1/24 s on DAVIS). In `w11`
+such tokens were trained, on a quarter of the clips, toward the teacher's
+feature of the frames at τ and τ + 0.25 s. Two things are needed for the
+damage, and `w11` is the only run with both:
+
+- the target of an instant token describes a quarter of a second ahead;
+- the model is told the spacing, so it can find the content 0.25 s ahead
+  among its neighbours (6 tokens away at 1/24 s) and build that feature.
+
+`w12` has the same targets and clips but is not told the spacing, so it
+cannot place "0.25 s ahead" and stays at 67.2. `w13` never trains on such
+tokens and stays at 68.7.
+
+| Number | Explained? |
+|---|---|
+| F3 50.0, F5 54.4 | yes: features of real future content, misaligned with the frame |
+| F3 below F5 | partly: in F3 the first tokens of a block contain the frame 6 ahead and the last do not, so features change across a block; in F5 every read-out token has the same context |
+| F0 62.5 | not well: one token has no neighbours. Candidates: instant tokens pushed toward pair-like features whatever the context; or the spacing of 0 a lone token gets, which training never showed |
+| `w12` 67.2, `w13` 68.7 | yes |
+
+The closest earlier measurement, 38.0 (section 3.2), is a clip of real
+pairs 0.25 s apart read as per-frame features; it stands in for the target
+and is not a measurement of it.
+
+**Check without training** (15 minutes, on the saved `w11`): score F3 with
+the evaluation told the frames are 1/4 s apart (`--fps 4`). The model then
+looks one token ahead, not six, and tracking should recover. If it stays
+near 50, the cause above is wrong and `w14` should not be trained.
+
+### 5.2 Next arm: `w14-warm-canonical-instant` (built 2026-12-10, not yet run)
+
+Switch `loss.canonical_instant`; `README.md` §9.14, design doc §14.
+
+`w14`: `w11` with one change. A token whose own interval is 0 gets the
+teacher's feature of that one frame fed twice, not of the 0.25 s pair. A
+token with a real interval keeps the canonical target. Interval 0 then
+means "describe this instant" and a real interval means "describe the
+motion in fixed units". Expected: tracking back near 67 to 68 (its formats
+use interval-0 tokens), slope unchanged (the velocity test uses real
+pairs). If tracking does not return, the cause above is wrong.
+
+Risks named by the audit: F0 may stay partly low if the lone token's
+spacing of 0 is its cause; static-pair clips no longer teach the conversion
+of time, so the slope may rise; the encoder term holds a linear map of the
+feature, and evaluation reads the feature itself.
+
 ---
 
 ## 6. Open risks
@@ -348,8 +448,17 @@ Reading the three runs:
 | Fine time resolution of the rotary encoding | spacing is embedded as a workaround |
 | The anchor weight (1.0) is untuned and nearly pins a fully anchored model | `w9` shows learning under a partial anchor |
 | Tracking cost of about 1 point in `w9` | to watch in every later arm |
+| Tracking cost of 6 to 19 points in `w11` | cause proposed in section 5.1; `w14` tests it |
 | The predictor may do the conversion instead of the encoder | the reason for the second loss term in G1b |
 | Share of static clips in a 24-clip sample was 11, expected 6 | to verify from `w9`'s `timing_r0.csv` |
+
+### 6.1 Ideas for later versions (not planned)
+
+| Idea | Note |
+|---|---|
+| Depth as an input (LiDAR or RGB-D), for robotics | Pixel speed is metric speed divided by depth, so time in seconds fixes only one of two ambiguities. Open points: the frozen teacher is RGB only, so canonical targets cannot supervise depth features as they are; the training videos carry no depth; missing depth returns need their own handling. Not before the RGB result is settled. |
+| An action-conditioned predictor on the timed encoder, trained at one frame rate and tested at another | The direct test of a robotics benefit; large (robot data, a new training loop). Until then the robotics argument is a hypothesis. |
+| A switch in the velocity test that withholds times from a timed model | Small; due before the write-up. |
 
 ---
 
@@ -392,12 +501,13 @@ and that is one pair.
 | `w10-warm-anchored` | anchor | 68.9 | F3 69.2, F5 69.0 | done |
 | `w9-warm-varied-timed` | varied spacing, time supplied, anchor | 67.8 | F3 67.5, F5 67.6 | done |
 | `w8-warm-varied` | varied spacing, anchor | 68.4 | F3 68.9, F5 69.1 | done; velocity slope 0.73 to 0.79 (pan), 0.69 to 0.80 (object) |
-| `x1-timed-positions-only` | `w9` with token times only | 67.4 | F3 67.8, F5 67.9 | trained; pan slope 0.34 to 0.36; object velocity scoring |
-| `x2-timed-embedding-only` | `w9` with intervals only | – | – | trained; scoring queued |
-| `x3-timed-whole-steps` | `w9` with whole moments hidden | – | – | trained; scoring queued |
-| `w11-warm-canonical-timed` | `w9` with canonical targets and the encoder term | – | – | training (epoch 22 of 30 on 2026-12-09); encoder term per epoch 0.257 → 0.149 (reference 0.190 → 0.128, static 0.304 → 0.173, free 0.265 → 0.148); predictor term 0.388 → 0.327 |
-| `w12-warm-canonical` | `w11` without supplied time | – | – | not run |
-| `w13-warm-canonical-fixed` | canonical targets on Meta's own frames | – | – | not run |
+| `x1-timed-positions-only` | `w9` with token times only | 67.4 | F3 67.8, F5 67.9 | done; slope 0.34 to 0.36 (pan), 0.38 to 0.45 (object) |
+| `x2-timed-embedding-only` | `w9` with intervals only | 68.2 | F3 68.1, F5 68.3 | done; slope 0.73 to 0.75 (pan), 0.66 to 0.72 (object) |
+| `x3-timed-whole-steps` | `w9` with whole moments hidden | 66.2 | F3 66.2, F5 66.2 | done; slope 0.31 to 0.35 (pan), 0.32 to 0.34 (object) |
+| `w11-warm-canonical-timed` | `w9` with canonical targets and the encoder term | 62.5 | F3 50.0, F5 54.4 | done; slope −0.03 to 0.06 (pan), 0.02 to 0.18 (object); at epoch 22 the encoder term was 0.149 (reference 0.128, static 0.173, free 0.148), from 0.257 |
+| `w12-warm-canonical` | `w11` without supplied time | 67.2 | F3 67.2, F5 67.2 | done; slope 0.70 to 0.83 (pan), 0.74 to 0.81 (object) |
+| `w13-warm-canonical-fixed` | canonical targets on Meta's own frames | 68.7 | F3 68.5, F5 68.7 | done; slope 0.73 to 0.83 (pan), 0.74 to 0.81 (object) |
+| `w14-warm-canonical-instant` | `w11`; a frame fed twice gets the feature of that frame as its target | – | – | built, not run |
 | `w2`, `w3`, `w4`, `w6`, `w7` | earlier time-focused arms on Meta's weights | – | – | not run |
 
 `x1` to `x3` exist as local config files on the server only.

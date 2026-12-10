@@ -122,6 +122,11 @@ loss:
   #    Needs data.interval_sampling and meta.pretrained_encoder.
   canonical_targets: false
   canonical_encoder_weight: 0.0
+  # -- V-JEPA 3 (G1b): with canonical_targets, a token whose two frames are
+  #    the same frame (a frame fed twice: the input per-frame evaluation
+  #    feeds) gets the frozen encoder's feature of that one frame, not of
+  #    the canonical pair.  false = every token gets the canonical pair.
+  canonical_instant: false
   loss_exp: 1.0
   predict_all: true
   reg_coeff: 0.0
