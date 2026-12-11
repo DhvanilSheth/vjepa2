@@ -1,0 +1,52 @@
+% Related work. Citations written from memory: verify every entry of
+% main.bib against the source before submission.
+
+\section{Related work}
+\label{sec:related}
+
+\paragraph{Self-supervised video encoders.}
+Masked video models reconstruct hidden pixels~\cite{tong2022videomae} or
+predict the features of hidden regions given by a moving-average copy of
+the encoder~\cite{assran2023ijepa,bardes2024vjepa,assran2025vjepa2}.
+V-JEPA~2.1~\cite{murlabadia2026vjepa2_1} adds a dense loss and gives
+features that track well when frozen. All of them index frames by their
+order. Our starting point is the released V-JEPA~2.1 encoder, and our
+changes are to its inputs and its target.
+
+\paragraph{Speed and time as a training signal.}
+Several methods use playback speed as a pretext task: a network is asked
+whether a clip is sped up~\cite{benaim2020speednet}, at what
+rate it plays~\cite{yao2020prp,wang2020pace}, or whether it runs
+forwards~\cite{wei2018arrow}. These tasks classify the rate of a clip
+relative to natural motion, which the content must reveal. We go the other
+way: the rate is given as an input, and the question is whether the
+representation uses it to express motion in physical units. Architectures
+with paths at two frame rates~\cite{feichtenhofer2019slowfast} address
+which rates are useful and also leave time unstated.
+
+\paragraph{Positions that carry time.}
+Rotary position encodings~\cite{su2021roformer} rotate queries and keys by
+an angle proportional to position, and are used along the temporal axis of
+V-JEPA~2 with the frame index as the position. We place seconds there. Our
+ablation shows that this carries the whole effect of supplying time and
+that an added embedding of the interval carries none. Atlas~\cite{atlas2026}
+also encodes the timestamp of each view with a rotary encoding, in a
+generative model of novel views; it does not ask what the timestamp does to
+the representation of motion, which is our question.
+
+\paragraph{Frozen teachers.}
+Training a student toward the outputs of a fixed
+network~\cite{hinton2015distilling} is the usual way to transfer a
+representation. The released ViT-B is itself distilled from a larger
+V-JEPA~2.1 model. We use the teacher differently: it is shown a different
+input from the student, the same moment at a fixed frame interval, so that
+matching it requires a conversion that the student can only make with
+time.
+
+\paragraph{Correspondence as an evaluation.}
+Propagating labels through a video by the similarity of frozen
+features~\cite{jabri2020walk,caron2021dino} on
+DAVIS-2017~\cite{ponttuset2017davis} measures how well features of single
+frames match across time. We use it as a check that per-frame features
+survive, and discuss in Section~\ref{sec:limits} why it cannot reward a
+code of speed.

@@ -2,10 +2,7 @@
 % Every number below is measured (PROGRESS.md, 2026-12-10).
 % One training run per arm; no repeat seeds yet.
 
-\section{Speed or displacement?}
-\label{sec:time}
-
-\subsection{What frames and the objective can identify}
+\section{What frames and the objective can identify}
 \label{sec:identify}
 
 \paragraph{Setup.}
@@ -68,7 +65,7 @@ speed but does not ask for it: the masked-prediction loss of
 V-JEPA~\cite{assran2025vjepa2,murlabadia2026vjepa2_1} is satisfied by a
 timed model that still encodes displacement.
 
-\subsection{Canonical-interval targets}
+\section{Canonical-interval targets}
 \label{sec:canonical}
 
 We make the target depend on a fixed duration. Let $g$ be a frozen copy of
@@ -89,6 +86,15 @@ $\mathbf{v}\delta^\star$ to a code of $\mathbf{v}\delta^\star/c$. A
 minimiser has to use $\delta_i$ in seconds. An untimed student cannot (its
 best output is the average of $y_i$ over the intervals it was trained on),
 which gives a control that must fail.
+
+A token may also be one frame fed twice, $\delta_i = 0$; this is how a
+video model is given single frames, and it shows no motion to convert. For
+such a token the target is the feature of its one frame,
+\begin{equation}
+  y_i \;=\; g\big(V(\cdot, \tau_i),\; V(\cdot, \tau_i)\big)
+  \qquad \text{if } \delta_i = 0 .
+  \label{eq:instant}
+\end{equation}
 
 We train with
 \begin{equation}
@@ -112,7 +118,7 @@ what the released model computes. During training a clip is sampled as in
 V-JEPA~2.1 (25\%), with each frame fed twice (25\%), or with $\delta_i$ and
 the token spacing drawn separately and log-uniformly (50\%).
 
-\subsection{Measurements}
+\section{Experiments}
 \label{sec:measure}
 
 \paragraph{Protocol.}
@@ -150,6 +156,9 @@ on DAVIS-2017 val ($\mathcal{J}\&\mathcal{F}$).
     Canonical targets, time        & $-$.03--.06 & .02--.18 & .31--.36 & 62.5 \\
     Canonical targets, no time     & .70--.83 & .74--.81 & .34--.60 & 67.2 \\
     Canonical targets, fixed int.  & .73--.83 & .74--.81 & .31--.47 & 68.7 \\
+    \midrule
+    Canonical targets, time, Eq.~\eqref{eq:instant}
+                                   & $-$.14--$-$.01 & $-$.07--.10 & .31--.35 & 68.4 \\
     \bottomrule
   \end{tabular}
   \caption{Speed readout fitted at one frame interval and used at the
@@ -186,18 +195,34 @@ $1/24$\,s it is off by 0.51 octaves, against 1.89 for the released model.
 The same targets without supplied time leave the slope at 0.70 to 0.83:
 the control fails as Proposition~\ref{prop:frames} says it must. With the
 released model's own frame intervals the targets change nothing (slope 0.73
-to 0.83, $\mathcal{J}\&\mathcal{F}$ 68.7).
+to 0.83, $\mathcal{J}\&\mathcal{F}$ 68.7). With Eq.~\eqref{eq:instant}
+added, the slope is $-0.14$ to $-0.01$ on pan and $-0.07$ to $0.10$ on
+object, the error at the fitted interval is 0.31 to 0.35 octaves, and the
+error from $1/4$\,s to $1/24$\,s is 0.43 octaves. The slope is slightly
+negative for two fitted intervals on pan, a small over-correction.
 
 \paragraph{Tracking.}
 Label propagation matches tokens by the similarity of their features across
 frames and feeds each frame alone, so it measures features of one instant
 and uses no code of speed. Varied intervals with the anchor keep it within
 the spread between videos (68.4 against 68.9), and supplying time costs
-about one point (67.8). Canonical targets with time cost much more: 62.5
-with one frame per token, and 50.0 when neighbouring frames are also fed.
-% HYPOTHESIS, not yet tested (PROGRESS.md 5.1). Keep or rewrite after w14.
-The targets on the released model's own intervals keep tracking (68.7), so
-the target alone is not the cause. We attribute the loss to tokens whose two
-frames are the same frame: they were also trained toward the feature of a
-pair $\delta^\star$ apart, which describes a quarter of a second, not an
-instant.
+about one point (67.8). The targets of Eq.~\eqref{eq:canonical} applied to
+every token, with time, cost much more: 62.5 with one frame per token, and
+50.0 when neighbouring frames are also fed. The targets on the released
+model's own intervals keep tracking (68.7), so the target alone is not the
+cause. The cause is the tokens whose two frames are the same frame: they
+were trained toward the feature of a pair $\delta^\star$ apart, and a model
+that is told the spacing of its tokens can assemble that feature from
+neighbouring frames. Telling the trained model that the tracking frames are
+$1/4$\,s apart, so that the neighbour is the frame it looks for, returns
+50.0 to 63.1. Training with Eq.~\eqref{eq:instant} removes the loss: 68.4
+with one frame per token and 68.3 with neighbours, against 68.9 and 69.1
+for the released model. Tracking is kept, not improved.
+
+\paragraph{Replication.}
+% Fill when the two repeat runs of the last row of Table~\ref{tab:slope}
+% (seeds 1239 and 2239) are scored. Until then every row is one run.
+Two further runs of the last row of Table~\ref{tab:slope} with different
+seeds give slopes of \pending{} and \pending{} on pan, \pending{} and
+\pending{} on object, and $\mathcal{J}\&\mathcal{F}$ of \pending{} and
+\pending{}.

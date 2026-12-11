@@ -124,7 +124,7 @@ Outside `app/vjepa_3/`:
 | `configs/eval_3/vitb16/cluster-probe.yaml` | config for that probe |
 | `evals/video_tracking_frozen/` | **NEW** — frozen-feature object-tracking probe on DAVIS 2017: `propagate.py` (label propagation), `metrics.py` (J and F), `davis.py` (dataset reader), `eval.py` (§9.6) |
 | `configs/eval_3/vitb16/davis-tracking.yaml` | config for that probe |
-| `evals/input_format_study/` | **NEW** — G0: how a frozen encoder depends on the time format of its input: `stimuli.py` (clips with known motion), `kinematics.py` (motion probes), `timescale.py` (tubelet embedding, stride decoding), `formats.py` (nine ways of feeding a video to the tracking probe), `probes.py`, `run.py` (§9.12) |
+| `evals/input_format_study/` | **NEW** — G0: how a frozen encoder depends on the time format of its input: `stimuli.py` (clips with known motion), `kinematics.py` (motion probes), `timescale.py` (tubelet embedding, stride decoding), `formats.py` (nine ways of feeding a video to the tracking probe), `realvideo.py` (R1 and R2 of `EVAL_PROTOCOL.md`: which pair of real frames a feature describes, under the true clock and a wrong one), `probes.py`, `run.py` (§9.12) |
 | `configs/train_3/proxy/base-1gpu.yaml` | single-GPU, video-only base recipe (§9.5) |
 | `configs/train_3/ladder/*.yaml` | **GENERATED** ablation arms — do not edit |
 | `scripts/make_ladder_configs.py` | the generator, and the `ARMS` table that defines the ladder; `--local` writes copies with one machine's paths (§9.5) |

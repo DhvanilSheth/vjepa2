@@ -36,9 +36,9 @@ import numpy as np
 import torch
 
 from app.vjepa_3.pretrained import RELEASED_2_1
-from evals.input_format_study import formats, kinematics, probes, stimuli, timescale
+from evals.input_format_study import formats, kinematics, probes, realvideo, stimuli, timescale
 from evals.video_tracking_frozen import eval as tracking
-from evals.video_tracking_frozen.davis import read_sequences
+from evals.video_tracking_frozen.davis import read_sequences, sequence_files
 from src.utils.logging import get_logger
 
 logger = get_logger("input_format_study")
@@ -274,6 +274,80 @@ def run_velocity(args):
         for line in kinematics.format_velocity_table(report["families"][family], family).split("\n"):
             logger.info(line)
     write_report(args, "velocity", stem, report)
+    return report
+
+
+# --------------------------------------------------------------------------- #
+# R1, R2
+# --------------------------------------------------------------------------- #
+
+
+def run_realvideo(args):
+    """Tests R1 and R2 of V3_STRING/EVAL_PROTOCOL.md (realvideo.py): on DAVIS
+    videos, which pair of real frames does the encoder's feature describe,
+    under the true clock and under a wrong one."""
+    encoder, geometry, stem, device = load_encoder(args, args.size)
+    if geometry["tubelet_size"] != realvideo.TUBELET:
+        raise SystemExit(f"this test needs tubelets of {realvideo.TUBELET} frames")
+    teacher_args = argparse.Namespace(
+        run=None, released=args.teacher, levjepa=None, checkpoint=None, random_init=False
+    )
+    teacher, teacher_geometry, _, _ = load_encoder(teacher_args, args.size)
+    if getattr(teacher, "takes_frame_times", False) or teacher_geometry != geometry:
+        raise SystemExit("--teacher must be the released encoder the run started from")
+    timed = bool(getattr(encoder, "takes_frame_times", False))
+    dtype = tracking.DTYPES[args.dtype]
+
+    @torch.no_grad()
+    def student(clip, times):
+        return tracking.encode(encoder, clip, times, dtype)
+
+    @torch.no_grad()
+    def teach(pairs):
+        chunks = [pairs[i : i + args.batch_size] for i in range(0, len(pairs), args.batch_size)]
+        return torch.cat([tracking.encode(teacher, chunk, None, dtype) for chunk in chunks])
+
+    def load(sequence):
+        return realvideo.load_square(sequence_files(args.davis, sequence)[0], args.size).to(device)
+
+    fit = read_sequences(args.davis, args.fit_split)[: args.max_videos]
+    test = read_sequences(args.davis, args.test_split)[: args.max_videos]
+    logger.info(f"encoder takes frame times: {timed}; {len(fit)} fit videos, {len(test)} test videos")
+    if args.max_videos:
+        stem += f"_first{args.max_videos}"  # a quick check never overwrites a full run
+    start = time.time()
+    data = realvideo.collect(student, teach, fit, test, load, timed, device=device, log=logger.info)
+    report = {
+        "settings": {
+            "checkpoint": args.checkpoint if args.run else None,
+            "dtype": args.dtype,
+            "max_videos": args.max_videos,
+            "clip_step_frames": realvideo.CLIP_STEP,
+            "ridge_grid": list(realvideo.RIDGE_GRID),
+            "valid_share": realvideo.VALID_SHARE,
+            "bootstrap_draws": 1000,
+            "size": args.size,
+            "fps": realvideo.FPS,
+            "pair_frames": list(realvideo.PAIR_FRAMES),
+            "candidate_frames": list(realvideo.CANDIDATE_FRAMES),
+            "token_stride_frames": realvideo.TOKEN_STRIDE,
+            "dials": list(realvideo.DIALS),
+            "fit_split": args.fit_split,
+            "test_split": args.test_split,
+            "teacher": os.path.basename(args.teacher),
+            "takes_frame_times": timed,
+            **geometry,
+        },
+        "map": data["map"],
+        "videos_used": data["used"],
+        "videos_skipped": data["skipped"],
+        "seconds": time.time() - start,
+        **realvideo.analyse(data, seed=args.seed),
+    }
+    for line in realvideo.format_table(report).split("\n"):
+        logger.info(line)
+    path = write_report(args, "realvideo", stem, without_nan(report))
+    np.savez_compressed(path.replace(".json", "_tokens.npz"), **realvideo.raw_arrays(data))
     return report
 
 
@@ -591,6 +665,17 @@ def build_parser():
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--object-size", type=int, help="object's long side, px (default 0.375 x size)")
     p.set_defaults(fn=run_velocity)
+
+    p = sub.add_parser("realvideo", help="R1 and R2 of EVAL_PROTOCOL.md")
+    common(p)
+    p.add_argument("--teacher", required=True, help="the released V-JEPA 2.1 file the run started from")
+    p.add_argument("--davis", required=True, help="DAVIS root")
+    p.add_argument("--fit-split", default="train")
+    p.add_argument("--test-split", default="val")
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--batch-size", type=int, default=32, help="teacher pairs per forward pass")
+    p.add_argument("--max-videos", type=int, help="first N videos of each split (a quick check)")
+    p.set_defaults(fn=run_realvideo)
 
     p = sub.add_parser("timescale", help="part C1")
     common(p)

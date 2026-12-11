@@ -1,0 +1,75 @@
+% Introduction. Numbers: PROGRESS.md sections 3.1 and 5.2 (one run per arm).
+
+\section{Introduction}
+\label{sec:intro}
+
+A video model that is meant to describe the physical world should know how
+fast things move. Speed is a statement about time: pixels per second, not
+pixels per frame. Self-supervised video encoders such as
+V-JEPA~\cite{bardes2024vjepa,assran2025vjepa2,murlabadia2026vjepa2_1} are
+trained on an ordered list of frames and are never told how far apart in
+time the frames are. We ask what such an encoder can know about speed, and
+how to give it the rest.
+
+The answer to the first question is a short argument
+(Section~\ref{sec:identify}). The same frames are produced by an object
+moving at $\mathbf{v}$ filmed at one frame rate and by an object moving at
+$\mathbf{v}/c$ filmed $c$ times slower, so an encoder that sees only frames
+can encode how far things moved between frames, their displacement, and
+cannot encode their speed. The argument gives a test: fit a readout of
+speed at one frame interval, apply it at another, and measure how its error
+grows. The released V-JEPA~2.1 ViT-B behaves as a displacement code under
+this test.
+
+Telling the encoder the time of each frame is necessary and, we find, not
+sufficient. A second argument shows why: predicting the hidden part of a
+clip from the visible part needs only ratios of time differences, so the
+masked-prediction loss is satisfied by a model that still encodes
+displacement. In practice a timed model moves less than half of the way to
+a speed code.
+
+\method{} changes the target so that absolute time is required
+(Section~\ref{sec:canonical}). Whatever interval separates the frames the
+student sees, its target is the feature a frozen copy of the released
+encoder gives to the two frames a fixed $0.25$\,s apart. The student must
+convert the displacement it sees into the displacement over that fixed
+interval, and it can only do so by using the interval in seconds. A token
+made of one frame fed twice shows no motion and keeps a single-frame
+target, which is what preserves per-frame features.
+
+Starting from the released ViT-B and training for 9{,}000 updates on one
+GPU, \method{} gives a speed code: the slope of the test falls from $0.71$
+to $0.80$ to between $-0.14$ and $0.10$, a readout fitted at $1/4$\,s and
+used at $1/24$\,s is off by 0.43 octaves and not 1.89, and the error at the
+fitted interval is unchanged. The same targets without supplied time leave
+the slope where it was, as the first argument requires. Label-propagation
+tracking on DAVIS-2017 is kept (68.4 against 68.9
+$\mathcal{J}\&\mathcal{F}$) and is not improved.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig/result.pdf}
+  \caption{(a) Slope of the speed test (0 is a code of speed, 1 a code of
+  displacement; the bar is the range over fitted intervals) against
+  tracking on DAVIS-2017, for every model of Table~\ref{tab:slope}. Time
+  alone moves the code part of the way; canonical targets on every token
+  reach a speed code and lose tracking; a single-frame target for tokens
+  that show no motion keeps both. (b) Error of a speed readout fitted at a
+  frame interval of $1/4$\,s and used at $1/24$\,s. One training run per
+  point.}
+  \label{fig:result}
+\end{figure*}
+
+Our contributions are:
+\begin{itemize}
+  \item an identifiability argument and a test that separate a code of
+    speed from a code of displacement, and the measurement that a released
+    video encoder holds the latter;
+  \item an argument and an experiment showing that supplying time does not
+    by itself change this under masked prediction;
+  \item canonical-interval targets, taken at one fixed interval from a
+    frozen teacher, with a single-frame
+    target for tokens that show no motion, which give a speed code at no
+    measured cost to tracking, together with the control that fails as
+    predicted.
+\end{itemize}

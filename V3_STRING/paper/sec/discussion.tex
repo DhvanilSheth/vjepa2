@@ -1,0 +1,45 @@
+% Limitations and conclusion.
+
+\section{Limitations}
+\label{sec:limits}
+
+\paragraph{A teacher is required.}
+The target comes from a frozen copy of a released encoder, and the student
+starts from the same weights. We have not trained \method{} from random
+weights or without a pretrained teacher. The speed code is therefore a
+re-expression of motion information the teacher already holds; the method
+does not show that the information can be learned this way from the start.
+
+\paragraph{The speed test is synthetic.}
+Clips are rendered translations of still images, without motion blur,
+rotation, scaling or occlusion. Motion blur depends on exposure and gives
+a real camera a cue to speed that our clips lack. A test on real video is
+needed before the result is claimed for real video.
+
+\paragraph{No task is shown to benefit.}
+Tracking by label propagation compares features of single frames and is
+unchanged. We have not measured a task in which the unit of time matters,
+such as recognition at a frame rate other than the training one or
+prediction for control at a different step.
+
+\paragraph{Time is playback time.}
+The model is given the timestamps of the file. Slow motion and time-lapse
+footage carry timestamps that differ from the time of capture, and the
+method takes them at their word.
+
+\paragraph{Scale.}
+All results are for a ViT-B, 9{,}000 updates and one training run per row
+unless stated. The slope is slightly below zero for two fitted intervals on
+one family, which we have not explained.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+An encoder that sees only frames can encode displacement and not speed, and
+supplying time does not change this while the training target is itself
+indifferent to the scale of time. Making the target the feature of a fixed
+interval, with time supplied, turns a released displacement code into a
+speed code in a short fine-tuning run, keeps per-frame features, and fails
+without time as predicted. The open questions are whether the same holds
+when training from random weights without a pretrained teacher, and which
+tasks gain from an encoder whose features are in physical units.

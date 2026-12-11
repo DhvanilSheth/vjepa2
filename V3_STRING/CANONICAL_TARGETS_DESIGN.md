@@ -1,7 +1,8 @@
 # G1b: canonical-interval targets from a frozen teacher
 
 Status: built 2026-12-08 (`README.md` §9.14 says where each piece is); run 2026-12-09
-(`PROGRESS.md` §5.1); revised 2026-12-10 (section 14).
+(`PROGRESS.md` §5.1); revised 2026-12-10 (section 14);
+the revised arm `w14` keeps the velocity code and tracking (2026-12-11, `PROGRESS.md` §5.2).
 Gate 0 passed (section 7).
 Prerequisites in the repository: G1 (`README.md` §9.13), the anchor loss, the
 velocity probe. Background: `PROGRESS.md` §3.2 (G0) and §4 (reasoning and reviews).

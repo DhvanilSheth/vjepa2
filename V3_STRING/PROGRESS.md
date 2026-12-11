@@ -30,26 +30,45 @@ secondary check, not the measure of success.
 how far apart in time they are. It therefore encodes how far things moved
 between frames (displacement), not how fast they move (velocity).
 
-**The result so far.** Telling the model the time of each frame, and varying
-the frame spacing during training, moved it more than half-way from a
-displacement code to a velocity code (score 0.75 to 0.32, where 0 is
-velocity and 1 is displacement). Targets taken at a fixed 0.25 s interval
-from a frozen copy of Meta's model (`w11`) take it the rest of the way:
-0.00 to 0.06 on pan, 0.02 to 0.18 on object, with the error at the fitted
-spacing unchanged. The same targets without supplied time (`w12`) stay at
-0.75, as predicted. A new loss, the anchor, keeps tracking at Meta's level
-while training on top of Meta's weights (68.9, against 66.0 without it).
+**The result (2026-12-11, one run per arm).** `w14` encodes velocity and
+keeps tracking. Its score is −0.14 to −0.01 on pan and −0.07 to 0.10 on
+object (0 is velocity, 1 is displacement; Meta: 0.75), with the error at
+the fitted spacing unchanged (0.31 to 0.35 octaves). Tracking is 68.4,
+68.3 and 68.7, against Meta's 68.9, 69.1 and 69.3.
 
-**The open problem.** `w11` loses tracking: 62.5 with one frame, 50.0 and
-54.4 when neighbouring frames are fed (Meta: 68.9, 69.1, 69.3). The same
-targets on Meta's own frames (`w13`) keep it (68.7). Section 5 gives the
-likely cause and the next arm.
+How it got there:
 
-**Running now** (2026-12-10). Nothing. All of `x1` to `x3` and `w11` to
-`w13` are trained and scored.
+| Step | Arm | Score (pan) | Tracking (one frame) |
+|---|---|---|---|
+| Meta's model | – | 0.72 to 0.79 | 68.9 |
+| Time supplied, spacing varied | `w9` | 0.30 to 0.34 | 67.8 |
+| Targets at a fixed 0.25 s interval | `w11` | −0.03 to 0.06 | 62.5 |
+| A frame fed twice keeps a one-frame target | `w14` | −0.14 to −0.01 | 68.4 |
 
-**Next.** Preflight and train `w14` (section 5.2), with the early tracking
-check of section 4.4.
+The same targets without supplied time (`w12`) stay at 0.75, as predicted.
+The anchor keeps tracking at Meta's level while training on top of Meta's
+weights (68.9, against 66.0 without it).
+
+**Not shown.** Tracking is kept, not improved: no run beats Meta on it.
+Every number is one run. The velocity test is synthetic.
+
+**Running now** (2026-12-11). Nothing.
+
+**Next (agreed 2026-12-11).**
+
+0. Evaluation on real video, to the protocol in `EVAL_PROTOCOL.md` (signed
+   off 2026-12-11; predictions and pass lines fixed before any run). Tests
+   R1 and R2 are built and independently reviewed (section 5.3); they run
+   next on Meta, `w12`, `w9` and `w14`. Then R3 (TAP-Vid-DAVIS), the
+   boundary conditions, seeds for `w12` and `w9`, ViT-L.
+1. Close these findings when the two repeat runs of `w14` (seeds 1239 and
+   2239) are scored: fill the replication paragraph of the paper.
+2. Paper: all sections are drafted in `paper/` (not compiled; the
+   bibliography entries added on 2026-12-11 are from memory and need
+   checking).
+3. New direction, to be designed before any code: training from random
+   weights with time as an input and without Meta's teacher, on a small
+   test bench where a model trains in under an hour (section 6.1).
 
 ---
 
@@ -62,7 +81,7 @@ check of section 4.4.
 | Validity review (Nov 29) | Can our tests see what we want? | No. One seed pair cannot rank arms, frame-mode tracking cannot see time, clip mode was a defective format. |
 | G0 (Dec 4 to 7) | What does Meta's model do with time? | It encodes displacement, cannot tell the frame spacing, and the clip-mode tracking loss was caused by the test. |
 | G1 (Dec 7 to 8) | Does supplying time change the code? | Yes, more than half-way to a velocity code, with tracking largely kept. |
-| G1b (built) | Can the loss be made to need absolute time? | Pre-check passed; code built and tested 2026-12-08; three arms not yet run. |
+| G1b (Dec 8 to 11) | Can the loss be made to need absolute time? | Yes. `w11` reached a velocity code and lost tracking; `w14` keeps both. |
 
 ---
 
@@ -95,6 +114,7 @@ displacement code. Always answering the mean is off by 1.50 octaves.
 | `w11-warm-canonical-timed` | −0.03 to 0.06 | 0.02 to 0.18 | 0.31 to 0.36 | 0.51 | 0.47 |
 | `w12-warm-canonical` | 0.70 to 0.83 | 0.74 to 0.81 | 0.34 to 0.60 | 1.82 | 2.20 |
 | `w13-warm-canonical-fixed` | 0.73 to 0.83 | 0.74 to 0.81 | 0.31 to 0.47 | 1.90 | 2.25 |
+| `w14-warm-canonical-instant` | −0.14 to −0.01 | −0.07 to 0.10 | 0.31 to 0.35 | 0.43 | 0.45 |
 
 Errors are in octaves (1 octave is a factor of 2), pan family. A pure reader
 of displacement would be off by 2.58 at the extremes. Each slope's interval
@@ -116,6 +136,7 @@ the model several frames in the corrected format (section 3.2).
 | `w11-warm-canonical-timed` | 62.5 | 50.0 | 54.4 |
 | `w12-warm-canonical` | 67.2 | 67.2 | 67.2 |
 | `w13-warm-canonical-fixed` | 68.7 | 68.5 | 68.7 |
+| `w14-warm-canonical-instant` | 68.4 | 68.3 | 68.7 |
 
 **Reading (2026-12-10, all runs).**
 
@@ -419,7 +440,10 @@ the evaluation told the frames are 1/4 s apart (`--fps 4`). The model then
 looks one token ahead, not six, and tracking should recover. If it stays
 near 50, the cause above is wrong and `w14` should not be trained.
 
-### 5.2 Next arm: `w14-warm-canonical-instant` (built 2026-12-10, not yet run)
+Result (2026-12-10): F3 rises from 50.0 to 63.1. The cause holds; the
+remaining 6 points to Meta's 69.1 are not explained by it.
+
+### 5.2 Arm `w14-warm-canonical-instant` (run 2026-12-10, scored 2026-12-11)
 
 Switch `loss.canonical_instant`; `README.md` §9.14, design doc §14.
 
@@ -436,6 +460,81 @@ spacing of 0 is its cause; static-pair clips no longer teach the conversion
 of time, so the slope may rise; the encoder term holds a linear map of the
 feature, and evaluation reads the feature itself.
 
+Readings during the run (2026-12-10):
+
+| Check | Result |
+|---|---|
+| Preflight | pass. Its numbers equal `w11`'s, so its batch held no frame fed twice and it did not exercise the new target |
+| New target active | yes: the encoder term on static clips starts at 0.187 (`w11`: 0.304) |
+| Tracking at epoch 10 (`e9.pth.tar`) | F0 68.8, F3 68.1; above the stop line (`w9`: 67.8, 67.5) |
+
+The epoch-10 reading has no `w11` counterpart: `w11` was not scored at
+epoch 10, so it is not known how early its loss appeared. The encoder
+trains only from epoch 4, at a tenth of the rate.
+
+**Outcome (2026-12-11).**
+
+| Measure | `w11` | `w14` | Meta |
+|---|---|---|---|
+| Slope, pan | −0.03 to 0.06 | −0.14 to −0.01 | 0.72 to 0.79 |
+| Slope, object | 0.02 to 0.18 | −0.07 to 0.10 | 0.71 to 0.80 |
+| Error at the fitted spacing, pan | 0.31 to 0.36 | 0.31 to 0.35 | 0.30 to 0.49 |
+| Error at the fitted spacing, object | – | 0.32 to 0.36 | – |
+| Fitted at 1/4 s, used at 1/24 s (pan) | 0.51 | 0.43 | 1.89 |
+| Tracking F0 / F3 / F5 | 62.5 / 50.0 / 54.4 | 68.4 / 68.3 / 68.7 | 68.9 / 69.1 / 69.3 |
+| Encoder term, last epoch: reference / static / free | 0.128 / 0.173 / 0.148 (epoch 22) | 0.126 / 0.089 / 0.149 | – |
+
+- Tracking returned in all three formats, F0 included. The cause in
+  section 5.1 is confirmed by the intervention, and the audit's worry about
+  the lone token's spacing of 0 did not materialise.
+- The slope did not rise. Static clips are not needed to teach the
+  conversion of time.
+- On pan the slope is slightly below 0 for two fitted spacings (−0.09 and
+  −0.14, intervals of ±0.01): a small over-correction, at most 0.36 octaves
+  over the full range of spacings against 2.58 for a displacement reader.
+- Tracking is 0.5 to 0.8 points under Meta's. With one run this cannot be
+  told apart from no cost; it is not an improvement.
+
+### 5.3 Tests on real video, R1 and R2 (built 2026-12-11, not yet run)
+
+Why: the velocity test is rendered, has one kind of motion, and reads speed
+through a fitted readout. `EVAL_PROTOCOL.md` lists the weaknesses and fixes
+the predictions and pass lines in advance.
+
+What the test does, on DAVIS (fit on train, test on val, 256 px):
+
+- The model gets a clip of 8 tokens 1/4 s apart; each token is a pair of
+  real frames δ apart (1/24 to 1/4 s).
+- The frozen released encoder gives, for the same place and time, its
+  feature of the pair Δ apart fed alone, for seven Δ from 1/24 to 1/2 s.
+- One linear map per model, fitted only where model and teacher see the same
+  0.25 s pair, takes the model's feature to the teacher's space. The reading
+  is the Δ whose teacher feature is nearest.
+- R1: slope of the reading against δ under the true clock (speed code 0,
+  displacement code 1). R2: every time given to the model is multiplied by
+  c; slope of the reading against 1/c (follows the clock 1, the content 0).
+
+Code: `evals/input_format_study/realvideo.py`, subcommand `realvideo` of
+`run.py`; 33 tests in `tests/probes/test_realvideo.py`, with stand-in
+encoders of known answer (displacement code, speed code, timed model that
+ignores its clock).
+
+Independent review (Opus, 2026-12-11): no bug that changes a number. Token
+order, feature level, times and the teacher's input were checked against the
+real model code on CPU, under float32, float16 and bfloat16. 47 deliberate
+breakages: 37 caught, 4 equivalent, 6 real gaps; the 6 are now caught.
+What the review changed, all recorded in the protocol's section 11 before
+any run:
+
+- Four of the 15 clock cells claim half-frame times, which training never
+  produced. R2 is judged on the other 11; both slopes are reported.
+- A validity gate: at the cell the map was fitted on, at least half of the
+  moving tokens must read 0.25 s, or the model's R1 and R2 are void. Noise
+  flattens both slopes, and a flat R1 is the pass direction.
+- The per-token readings are saved beside the JSON, so any reanalysis needs
+  no GPU.
+- Videos under 49 frames are skipped: 24 of the 30 val videos remain.
+
 ---
 
 ## 6. Open risks
@@ -448,7 +547,7 @@ feature, and evaluation reads the feature itself.
 | Fine time resolution of the rotary encoding | spacing is embedded as a workaround |
 | The anchor weight (1.0) is untuned and nearly pins a fully anchored model | `w9` shows learning under a partial anchor |
 | Tracking cost of about 1 point in `w9` | to watch in every later arm |
-| Tracking cost of 6 to 19 points in `w11` | cause proposed in section 5.1; `w14` tests it |
+| Tracking cost of 6 to 19 points in `w11` | closed: `w14` tracks at 68.4 / 68.3 / 68.7 with the same slope |
 | The predictor may do the conversion instead of the encoder | the reason for the second loss term in G1b |
 | Share of static clips in a 24-clip sample was 11, expected 6 | to verify from `w9`'s `timing_r0.csv` |
 
@@ -507,7 +606,7 @@ and that is one pair.
 | `w11-warm-canonical-timed` | `w9` with canonical targets and the encoder term | 62.5 | F3 50.0, F5 54.4 | done; slope −0.03 to 0.06 (pan), 0.02 to 0.18 (object); at epoch 22 the encoder term was 0.149 (reference 0.128, static 0.173, free 0.148), from 0.257 |
 | `w12-warm-canonical` | `w11` without supplied time | 67.2 | F3 67.2, F5 67.2 | done; slope 0.70 to 0.83 (pan), 0.74 to 0.81 (object) |
 | `w13-warm-canonical-fixed` | canonical targets on Meta's own frames | 68.7 | F3 68.5, F5 68.7 | done; slope 0.73 to 0.83 (pan), 0.74 to 0.81 (object) |
-| `w14-warm-canonical-instant` | `w11`; a frame fed twice gets the feature of that frame as its target | – | – | built, not run |
+| `w14-warm-canonical-instant` | `w11`; a frame fed twice gets the feature of that frame as its target | 68.4 | F3 68.3, F5 68.7 | done; slope −0.14 to −0.01 (pan), −0.07 to 0.10 (object) |
 | `w2`, `w3`, `w4`, `w6`, `w7` | earlier time-focused arms on Meta's weights | – | – | not run |
 
 `x1` to `x3` exist as local config files on the server only.
