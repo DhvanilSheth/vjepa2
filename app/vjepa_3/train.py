@@ -323,6 +323,15 @@ def main(args, resume_preempt=False):
             raise ValueError("loss.canonical_targets needs: " + "; ".join(problems))
         interval_settings = resolve_interval_settings(cfgs_data, canonical=True)
         canonical_interval_s = interval_settings["canonical_s"]
+    # -- V-JEPA 3: clock rescaling (app/vjepa_3/intervals.py) changes which
+    #    frame is a token's target according to the time the clip reports.
+    #    A model that is not given the times could not know which.
+    if interval_settings is not None and interval_settings["p_clock"] > 0:
+        if not (canonical_targets and models_take_times):
+            raise ValueError(
+                "data.interval_p_clock needs loss.canonical_targets and a model that takes "
+                "frame times (model.time_positions / model.interval_embedding)"
+            )
 
     # -- OPTIMIZATION
     cfgs_opt = args.get("optimization")

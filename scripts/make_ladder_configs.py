@@ -15,6 +15,13 @@
         --folder-root /runs/pretrain_3/ladder --data /data/train_paths.csv \
         [--pretrained /ckpt/vjepa2_1_vitb_dist_vitG_384.pt] [--seed 1239]
 
+    # To train a finished run further (here to 60 epochs): add --epochs 60,
+    # which writes <arm>-e60.yaml with the run folder <arm>-e60.  Make that
+    # folder and copy the finished run's latest.pth.tar into it (that file
+    # only, a real copy): training resumes from it.  Another arm's
+    # latest.pth.tar may be copied instead, to continue from it with this
+    # arm's change.
+
 WHY A GENERATOR
 ---------------
 An ablation is only readable if each arm differs from the control in exactly
@@ -169,6 +176,14 @@ CANONICAL = {"loss.canonical_targets": True, "loss.canonical_encoder_weight": 1.
 # of a second, and lost 6 to 19 points of tracking.  Here such a token's target
 # is the frozen encoder's feature of its one frame.
 INSTANT = {"loss.canonical_instant": True}
+# CLOCK (after w14, V3_STRING/PROGRESS.md 5.3): in every run so far the time a
+# clip reports is its real time, so how far things move tells the model much of
+# what the clock says.  On real video w14 follows a wrong clock only half way
+# (R2 = 0.52).  Here a free clip, with probability 0.5, reports its times
+# multiplied by c and takes its target from the frame 0.25 / c s of real time
+# on: the same frames, described as a scene c times slower.  c = 1 is among
+# the draws, so 43% of the free clips end up rescaled.  0.5 is not tuned.
+CLOCK = {"data.interval_p_clock": 0.5}
 FIXED = {"data.interval_sampling": "reference"}
 
 # name -> (what it tests, can the encoder be loaded from a 2.1 checkpoint, overrides)
@@ -341,6 +356,14 @@ ARMS = {
         True,
         dict(WARM_START, **VARIED, **TIMED, **ANCHORED, **CANONICAL, **INSTANT),
     ),
+    "w15-warm-canonical-clock": (
+        "After the real-video test: w14-warm-canonical-instant with one change. A free clip "
+        "may report a rescaled clock (43% do) and takes the target that clock implies. Tests "
+        "whether the model then follows the clock it is given (R2 of EVAL_PROTOCOL.md; w14: "
+        "0.52). Compare with w14-warm-canonical-instant at the same number of updates.",
+        True,
+        dict(WARM_START, **VARIED, **TIMED, **ANCHORED, **CANONICAL, **INSTANT, **CLOCK),
+    ),
 }
 
 # Arms to combine into configs/train_3/ladder/modded.yaml.  Fill in from
@@ -425,7 +448,8 @@ def render(name, description, warm_start, overrides, local=None):
     """Return the YAML text for one arm.
 
     `local` (optional) turns the tracked, placeholder-path file into a copy for
-    one machine: {"folder_root", "data", "pretrained", "seed", "suffix"}.
+    one machine: {"folder_root", "data", "pretrained", "seed", "epochs",
+    "suffix"}.
     """
     local = local or {}
     run_name = name + local.get("suffix", "")
@@ -433,6 +457,8 @@ def render(name, description, warm_start, overrides, local=None):
     overrides = dict(overrides)
     if local.get("seed") is not None:
         overrides["meta.seed"] = local["seed"]
+    if local.get("epochs") is not None:
+        overrides["optimization.epochs"] = local["epochs"]
     if local.get("pretrained") and "meta.pretrained_encoder" in overrides:
         overrides["meta.pretrained_encoder"] = local["pretrained"]
 
@@ -528,12 +554,19 @@ def main(argv=None):
         type=int,
         help="--local: set meta.seed and add -seed<N> to file and folder names",
     )
+    parser.add_argument(
+        "--epochs",
+        type=int,
+        help="--local: set optimization.epochs and add -e<N> to file and folder names. To "
+        "continue a finished run, copy its latest.pth.tar into the new run folder first: "
+        "training resumes from it",
+    )
     args = parser.parse_args(argv)
 
     if args.local:
         return _write_local(args)
-    if args.folder_root or args.data or args.pretrained or args.seed is not None:
-        parser.error("--folder-root, --data, --pretrained and --seed need --local DIR")
+    if args.folder_root or args.data or args.pretrained or args.seed is not None or args.epochs is not None:
+        parser.error("--folder-root, --data, --pretrained, --seed and --epochs need --local DIR")
 
     files = build_all()
     expected_names = {path.name for path in files}
@@ -578,8 +611,13 @@ def _write_local(args):
         "data": args.data,
         "pretrained": args.pretrained,
         "seed": args.seed,
-        "suffix": "" if args.seed is None else f"-seed{args.seed}",
+        "epochs": args.epochs,
+        "suffix": ("" if args.seed is None else f"-seed{args.seed}")
+        + ("" if args.epochs is None else f"-e{args.epochs}"),
     }
+    if args.epochs is not None and args.epochs < 1:
+        print("--epochs must be at least 1")
+        return 1
     files = build_all(out_dir=out_dir, local=local)
     out_dir.mkdir(parents=True, exist_ok=True)
     for path, text in files.items():

@@ -670,6 +670,109 @@ class TestCanonicalTargets(_CanonicalRuns, TrainLoopCase):
         self.assertFalse(torch.equal(resumed["init_predictor"][head], torch.eye(len(saved["predictor"][self.HEAD]))))
 
 
+class TestClockRescaling(_CanonicalRuns, TrainLoopCase):
+    """`data.interval_p_clock` through the real loop (arm w15), and the way
+    it is run: as the continuation of a finished run under more epochs."""
+
+    CLOCK = {"interval_sampling": "varied", "interval_p_clock": 0.5}
+    W14 = dict(_CanonicalRuns.BOTH, canonical_instant=True, anchor_weight=1.0)
+
+    def _times(self):
+        """The frame times train.py gives the encoder, per step."""
+        import app.vjepa_3.train as train
+
+        seen = []
+        real = train.timing_summary
+
+        def watch(frame_times, tubelet_size):
+            seen.append(frame_times.detach().cpu().clone())
+            return real(frame_times, tubelet_size)
+
+        train.timing_summary = watch
+        self.addCleanup(setattr, train, "timing_summary", real)
+        return seen
+
+    def test_the_arm_trains_on_rescaled_clocks(self):
+        seen = self._times()
+        run = self._run("w15", data=self.CLOCK, model=self.TIMED, loss=self.W14, ipe=6)
+        self.assertEqual(run["steps"], 6)
+        settings = run["init_timed_data_kwargs"]["interval_settings"]
+        self.assertEqual((settings["p_clock"], settings["clock_max"], settings["canonical_s"]), (0.5, 2.0, 0.25))
+        for row in self._log("w15"):
+            self.assertTrue(0.0 < float(row["loss_pred"]) < 10.0)
+            self.assertTrue(0.0 < float(row["loss_encoder"]) < 10.0)
+        for model in MODELS:
+            state = run["latest"][model]
+            self.assertTrue(all(v.isfinite().all() for v in state.values() if v.is_floating_point()))
+        # some clip reported times that are not whole frames of 24 fps video
+        self.assertTrue(seen)
+        frames = torch.cat(seen) * 24.0
+        self.assertTrue(bool(((frames - frames.round()).abs() > 1e-3).any()))
+
+    def test_off_reports_real_times_only(self):
+        seen = self._times()
+        self._run("w14", data=self.VARIED, model=self.TIMED, loss=self.W14, ipe=6)
+        frames = torch.cat(seen) * 24.0
+        self.assertFalse(bool(((frames - frames.round()).abs() > 1e-3).any()))
+
+    def test_it_needs_canonical_targets_and_a_model_that_takes_times(self):
+        released = self._released()
+        for name, kwargs in {
+            "no times": dict(data=self.CLOCK, loss=self.W14, meta={"pretrained_encoder": released}),
+            "no canonical targets": dict(data=self.CLOCK, model=self.TIMED),
+        }.items():
+            with self.subTest(case=name), self.assertRaisesRegex(ValueError, "interval_p_clock needs"):
+                run_train(self.cfg("refused", epochs=1, ipe=1, **kwargs))
+
+    def test_a_finished_run_is_continued_with_the_clock_rescaled(self):
+        """w14's folder, copied, then run under w15's settings and more
+        epochs: the student and head come from w14's last checkpoint, the
+        teacher is the released encoder, and only the new epochs are run."""
+        import shutil
+
+        import app.vjepa_3.train as train
+
+        released = torch.load(self._released(), weights_only=True)["ema_encoder"]
+        first = self._run("w14", data=self.VARIED, model=self.TIMED, loss=self.W14, ipe=3)
+        shutil.copytree(self.root / "w14", self.root / "w15-e3")
+        saved = torch.load(self.root / "w15-e3" / "latest.pth.tar", map_location="cpu", weights_only=False)
+        self.assertEqual(saved["epoch"], 1)
+
+        teachers = []
+        real = train.canonical_features
+
+        def watch(encoder, *args, **kwargs):
+            teachers.append({k: v.clone() for k, v in bare(encoder.state_dict()).items()})
+            return real(encoder, *args, **kwargs)
+
+        train.canonical_features = watch
+        self.addCleanup(setattr, train, "canonical_features", real)
+        cfg = self.cfg(
+            "w15-e3",
+            epochs=3,
+            ipe=3,
+            data=self.CLOCK,
+            model=self.TIMED,
+            loss=self.W14,
+            meta={"pretrained_encoder": self._released(), "load_checkpoint": True},
+        )
+        resumed = run_train(cfg)
+        self.assertEqual(resumed["steps"], 6, "epochs 2 and 3 only")
+        self.assertEqual(resumed["latest"]["epoch"], 3)
+        self.assertTrue(states_equal(bare(resumed["init_encoder"]), bare(saved["encoder"])))
+        self.assertTrue(states_equal(bare(saved["encoder"]), bare(first["latest"]["encoder"])))
+        head = self.HEAD.replace("module.", "")
+        self.assertTrue(torch.equal(resumed["init_predictor"][head], saved["predictor"][self.HEAD]))
+        self.assertEqual(len(teachers), 6)
+        for teacher in teachers:
+            # the frozen copy holds the released weights (and its own untrained interval embedding)
+            self.assertTrue(states_equal({k: teacher[k] for k in bare(released)}, bare(released)))
+        self.assertFalse(states_equal(bare(resumed["latest"]["encoder"]), bare(saved["encoder"])))
+        # the original run's folder is untouched
+        again = torch.load(self.root / "w14" / "latest.pth.tar", map_location="cpu", weights_only=False)
+        self.assertEqual(again["epoch"], 1)
+
+
 class TestCanonicalInstant(_CanonicalRuns, TrainLoopCase):
     """`loss.canonical_instant` through the real loop: a token whose two
     frames are the same frame is given the feature of that frame."""

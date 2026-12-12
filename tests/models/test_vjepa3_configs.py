@@ -80,6 +80,8 @@ V3_OTHER_DEFAULTS = {
     ("data", "interval_p_static_pair"): 0.25,
     ("data", "interval_max_pair_s"): 0.25,
     ("data", "interval_max_spacing_s"): 0.5,
+    ("data", "interval_p_clock"): 0.0,
+    ("data", "interval_clock_max"): 2.0,
 }
 
 # Keys that exist in V-JEPA 2.1 and that the time-focused arms move: override
@@ -502,6 +504,17 @@ class TestAblationLadder(unittest.TestCase):
                 expected = dict(overrides, **{"meta.seed": 7})
                 if "meta.pretrained_encoder" in expected:
                     expected["meta.pretrained_encoder"] = "/ckpt/enc.pt"
+                self.assertEqual(self._changed(cfg), expected)
+        # --epochs: a longer run under its own name, nothing else changed
+        local = dict(local, seed=None, epochs=60, suffix="-e60")
+        files = self.script.build_all(out_dir="/nonexistent/local", local=local)
+        for name in ("w14-warm-canonical-instant", "w15-warm-canonical-clock"):
+            with self.subTest(arm=name, epochs=60):
+                cfg = yaml.safe_load(files[Path("/nonexistent/local") / f"{name}-e60.yaml"])
+                self.assertEqual(cfg["folder"], f"/runs/ladder/{name}-e60")
+                cfg["data"]["datasets"] = self.base["data"]["datasets"]
+                expected = dict(self.script.ARMS[name][2], **{"optimization.epochs": 60})
+                expected["meta.pretrained_encoder"] = "/ckpt/enc.pt"
                 self.assertEqual(self._changed(cfg), expected)
         self.assertEqual(
             self.script.main(["--local", str(LADDER_DIR), "--folder-root", "/x", "--data", "/y"]),

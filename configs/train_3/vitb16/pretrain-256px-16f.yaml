@@ -35,6 +35,8 @@ data:
   interval_p_static_pair: 0.25
   interval_max_pair_s: 0.25
   interval_max_spacing_s: 0.5
+  interval_p_clock: 0.0
+  interval_clock_max: 2.0
   #    canonical_interval_s: the interval of the canonical pair; read only
   #    when loss.canonical_targets is on.
   canonical_interval_s: 0.25

@@ -149,6 +149,160 @@ class TestSampler(unittest.TestCase):
         self.assertTrue(all(np.array_equal(x[0], y[0]) and x[2] == y[2] for x, y in zip(a, b)))
 
 
+CLOCK = dict(CANONICAL, p_clock=0.5, clock_max=2.0)
+
+
+class TestClockRescaling(unittest.TestCase):
+    """`data.interval_p_clock`: a free clip may report its times multiplied
+    by c and take its canonical frame 6 / c frames on."""
+
+    @classmethod
+    def setUpClass(cls):
+        rng = np.random.default_rng(0)
+        cls.clips = [intervals.draw_clip(400, 24.0, 16, 2, CLOCK, rng) for _ in range(6000)]
+
+    def _free(self):
+        for indices, times, kind, target in self.clips:
+            if kind == "free":
+                pair, token = int(indices[1] - indices[0]), int(indices[2] - indices[0])
+                yield indices, times, pair, token, target, 6.0 / target
+
+    @staticmethod
+    def _fingerprint(settings):
+        """Of 400 clips and of the state the random stream is left in."""
+        import hashlib
+
+        rng, digest = np.random.default_rng(5), hashlib.sha256()
+        for _ in range(400):
+            indices, times, kind = intervals.sample_clip(400, 24.0, 16, 2, settings, rng)
+            digest.update(indices.astype(np.int64).tobytes())
+            digest.update(times.astype(np.float32).tobytes())
+            digest.update(kind.encode())
+        digest.update(np.float64(rng.random()).tobytes())
+        return digest.hexdigest()[:16]
+
+    def test_off_draws_the_clips_of_the_earlier_runs(self):
+        # fingerprints taken from the sampler as it was before this switch
+        # existed (commit 3ac5419): the clips, their times, and the stream
+        for base, expected in ((PLAIN, "c2c0c19cad0f1738"), (CANONICAL, "f22e7a1169f10f83")):
+            for settings in (base, dict(base, p_clock=0.0, clock_max=2.0), dict(base, p_clock=0.0, clock_max=3.0)):
+                self.assertEqual(self._fingerprint(settings), expected)
+        self.assertNotEqual(self._fingerprint(CLOCK), "f22e7a1169f10f83")
+        rng = np.random.default_rng(5)
+        for _ in range(300):
+            self.assertEqual(intervals.draw_clip(400, 24.0, 16, 2, CANONICAL, rng)[3], 6)
+
+    def test_other_frame_rates_and_ranges_keep_the_bounds(self):
+        for fps, clock_max in ((30.0, 2.0), (60.0, 1.5), (24.0, 3.0), (30.0, 1.2)):
+            settings = dict(CLOCK, p_clock=1.0, clock_max=clock_max)
+            step = intervals.canonical_step(fps, settings)
+            max_pair, max_token = round(0.25 * fps), round(0.5 * fps)
+            rng, rescaled = np.random.default_rng(int(fps)), 0
+            for _ in range(3000):
+                indices, times, kind, target = intervals.draw_clip(900, fps, 16, 2, settings, rng)
+                if kind != "free":
+                    self.assertEqual(target, step)
+                    continue
+                c = step / target
+                pair, token = int(indices[1] - indices[0]), int(indices[2] - indices[0])
+                self.assertTrue(1 / clock_max - 1e-9 <= c <= clock_max + 1e-9, (fps, target))
+                self.assertTrue(1 - 1e-9 <= c * pair <= max_pair + 1e-9, (fps, pair, target))
+                self.assertTrue(c * token <= max_token + 1e-9, (fps, token, target))
+                self.assertTrue(np.allclose(times, (indices - indices[0]) / fps * c, rtol=1e-6))
+                self.assertLess(int(indices[::2].max()) + target, 900)
+                rescaled += target != step
+            self.assertGreater(rescaled, 300)
+
+    def test_the_clock_is_drawn_evenly_in_its_logarithm(self):
+        # a 1/12 s pair may take any k from 3 to 12; log-uniform puts 1/log(13/3) of
+        # the draws per unit of log k: 19.6% on k = 3 and 5.5% on k = 12 (uniform: 10% each)
+        settings = dict(CLOCK, p_clock=1.0)
+        rng, counts = np.random.default_rng(1), {}
+        for _ in range(40000):
+            indices, _, kind, target = intervals.draw_clip(400, 24.0, 16, 2, settings, rng)
+            if kind == "free" and indices[1] - indices[0] == 2:
+                counts[target] = counts.get(target, 0) + 1
+        total = sum(counts.values())
+        self.assertAlmostEqual(counts[3] / total, 0.196, delta=0.02)
+        self.assertAlmostEqual(counts[12] / total, 0.055, delta=0.015)
+
+    def test_only_free_clips_are_rescaled_and_about_half_of_them(self):
+        for indices, times, kind, target in self.clips:
+            if kind != "free":
+                self.assertEqual(target, 6)
+                self.assertTrue(np.allclose(times, (indices - indices[0]) / 24.0))
+        kinds = [clip[2] for clip in self.clips]
+        self.assertAlmostEqual(kinds.count("reference") / len(kinds), 0.25, delta=0.03)
+        self.assertAlmostEqual(kinds.count("static") / len(kinds), 0.25, delta=0.03)
+        targets = [target for *_, target, _ in self._free()]
+        # a draw may also land on 6 frames, the true clock
+        self.assertAlmostEqual(sum(t != 6 for t in targets) / len(targets), 0.5 * (1 - 0.16), delta=0.05)
+        self.assertEqual(set(targets), set(range(3, 13)))
+
+    def test_the_times_reported_are_the_real_times_times_c(self):
+        for indices, times, pair, token, target, c in self._free():
+            self.assertTrue(np.allclose(times, (indices - indices[0]) / 24.0 * c, rtol=1e-6))
+            self.assertEqual(times.dtype, np.float32)
+            self.assertEqual(float(times[0]), 0.0)
+
+    def test_the_canonical_frame_is_a_quarter_second_on_the_clock_reported(self):
+        for indices, times, pair, token, target, c in self._free():
+            extra = intervals.canonical_indices(indices, 24.0, 2, CLOCK, step=target)
+            self.assertTrue(np.array_equal(extra, indices[::2] + target))
+            self.assertLess(int(extra.max()), 400)
+            real_seconds = target / 24.0
+            self.assertAlmostEqual(real_seconds * c, 0.25, places=9)
+
+    def test_what_is_reported_stays_inside_what_the_model_is_given_otherwise(self):
+        cells = set()
+        for indices, times, pair, token, target, c in self._free():
+            self.assertTrue(0.5 - 1e-9 <= c <= 2 + 1e-9)
+            self.assertTrue(1 - 1e-9 <= c * pair <= 6 + 1e-9, (pair, target))  # 1/24 to 1/4 s
+            self.assertTrue(c * token <= 12 + 1e-9, (token, target))  # 0.5 s
+            self.assertTrue(1 <= pair <= 6 and pair <= token <= 12)  # the real clip is an ordinary one
+            cells.add((pair, target))
+        # a 1/24 s pair is never called shorter, a 1/4 s pair never longer
+        self.assertEqual({t for p, t in cells if p == 1}, {3, 4, 5, 6})
+        self.assertEqual({t for p, t in cells if p == 6}, set(range(6, 13)))
+        self.assertEqual({t for p, t in cells if p == 2}, set(range(3, 13)))
+        # every cell of the real-video test R2 is drawn (pair, 6 / dial)
+        for pair, dial in ((1, 2.0), (2, 0.5), (2, 2.0), (4, 0.5), (4, 1.5), (6, 0.5), (1, 1.5), (4, 0.75)):
+            self.assertIn((pair, round(6 / dial)), cells)
+
+    def test_clock_steps(self):
+        self.assertEqual(intervals.clock_steps(1, 6, 6, 2.0), (3, 6))
+        self.assertEqual(intervals.clock_steps(4, 6, 6, 2.0), (4, 12))
+        self.assertEqual(intervals.clock_steps(6, 6, 6, 2.0), (6, 12))
+        self.assertEqual(intervals.clock_steps(3, 6, 6, 1.0), (6, 6))  # no rescaling allowed
+        low, high = intervals.clock_steps(1, 15, 15, 1.2)  # 60 fps, a narrow range
+        self.assertEqual((low, high), (13, 15))
+
+    def test_a_short_video_is_never_overrun(self):
+        for n_video in (9, 16, 24, 40, 60):
+            rng = np.random.default_rng(n_video)
+            for _ in range(400):
+                try:
+                    indices, times, kind, target = intervals.draw_clip(n_video, 24.0, 16, 2, CLOCK, rng)
+                except intervals.ClipTooShort:
+                    continue
+                self.assertGreaterEqual(int(indices.min()), 0)
+                self.assertLess(int(indices[::2].max()) + target, n_video)
+                self.assertLess(int(indices.max()), n_video)
+
+    def test_read_clip_decodes_the_frame_the_clock_implies(self):
+        seen = set()
+        for seed in range(200):
+            rng_a, rng_b = np.random.default_rng(seed), np.random.default_rng(seed)
+            indices, times, kind, target = intervals.draw_clip(300, 24.0, 16, 2, CLOCK, rng_a)
+            frames, read_times, read_kind = intervals.read_clip(_Reader(300), 16, 2, CLOCK, rng_b)
+            self.assertEqual(frames.shape[0], 24)
+            self.assertTrue(np.array_equal(read_times, times))
+            self.assertTrue(np.array_equal(frames[:16, 0, 0, 0], indices % 251))
+            self.assertTrue(np.array_equal(frames[16:, 0, 0, 0], (indices[::2] + target) % 251))
+            seen.add(target)
+        self.assertGreater(len(seen), 5)
+
+
 class TestReadClip(unittest.TestCase):
     def test_the_canonical_frames_follow_the_clip(self):
         for seed in range(20):
