@@ -50,7 +50,9 @@ The anchor keeps tracking at Meta's level while training on top of Meta's
 weights (68.9, against 66.0 without it).
 
 **Not shown.** Tracking is kept, not improved: no run beats Meta on it.
-Every number is one run. The velocity test is synthetic.
+Every number is one run. The velocity test is synthetic, and on real video
+the conversion is partial: `w14` fails both pre-registered lines of the
+real-video test (section 5.3).
 
 **Running now** (2026-12-11). Nothing.
 
@@ -58,9 +60,24 @@ Every number is one run. The velocity test is synthetic.
 
 0. Evaluation on real video, to the protocol in `EVAL_PROTOCOL.md` (signed
    off 2026-12-11; predictions and pass lines fixed before any run). Tests
-   R1 and R2 are built and independently reviewed (section 5.3); they run
-   next on Meta, `w12`, `w9` and `w14`. Then R3 (TAP-Vid-DAVIS), the
-   boundary conditions, seeds for `w12` and `w9`, ViT-L.
+   R1 and R2 were run on 2026-12-11: **`w14` fails both** (R1 0.24 against
+   ≤ 0.20, R2 0.52 against 0.80 to 1.20), the controls pass (section 5.3).
+   The conversion was still being learned at epoch 30 (R1 0.80, 0.39, 0.24
+   at epochs 10, 20, 30). Two more seeds of `w14` (1239, 2239), scored
+   2026-12-12, give R1 0.25 and R2 0.52 each: the result is the recipe's,
+   not one run's (protocol section 11a). Next: continue `w14` unchanged
+   to epoch 60, scored at epochs 40, 50, 60; then R3. The clock-rescaling arm (`w15`)
+   was built and withdrawn before any run (section 5.3). Added 2026-12-12
+   (protocol section 11): a compression control (C0), a reversal check
+   (V0) and a tier on the sign of the clock (S1 to S3, no training; `w16`
+   proposed). Built 2026-12-12 (`clocksign.py`, `arrow.py`,
+   `scripts/encode_frame_copies.py`, `scripts/unpack_frame_parquet.py`;
+   README section 9.16); not yet run on a real model. Two build reviews
+   changed the design: the direction share is passed by an encoder blind
+   to frame order, so S1 is now a gate on a new order share and S2 is
+   read on differences between the two clocks over the same frames; the
+   COCOCHAOS prediction without compression was void (protocol section
+   11, "while building C0, V0 and S1 to S3").
 1. Close these findings when the two repeat runs of `w14` (seeds 1239 and
    2239) are scored: fill the replication paragraph of the paper.
 2. Paper: all sections are drafted in `paper/` (not compiled; the
@@ -495,7 +512,7 @@ trains only from epoch 4, at a tenth of the rate.
 - Tracking is 0.5 to 0.8 points under Meta's. With one run this cannot be
   told apart from no cost; it is not an improvement.
 
-### 5.3 Tests on real video, R1 and R2 (built 2026-12-11, not yet run)
+### 5.3 Tests on real video, R1 and R2 (built and run 2026-12-11)
 
 Why: the velocity test is rendered, has one kind of motion, and reads speed
 through a fitted readout. `EVAL_PROTOCOL.md` lists the weaknesses and fixes
@@ -534,6 +551,158 @@ any run:
 - The per-token readings are saved beside the JSON, so any reanalysis needs
   no GPU.
 - Videos under 49 frames are skipped: 24 of the 30 val videos remain.
+
+**Result (2026-12-11, one run per model). `w14` fails both pass lines; the
+controls pass.** 62,592 moving tokens of 125,184 scored; the validity gate
+passed for every model (81 to 88% read 0.25 s at the fitted cell).
+
+| Model | R1 slope (0 speed, 1 displacement) | R2 slope (1 clock, 0 content) | Line | Verdict |
+|---|---|---|---|---|
+| Meta ViT-B | 0.86 [0.82, 0.90] | – | R1 ≥ 0.60 | pass |
+| `w12` | 0.71 [0.67, 0.76] | – | R1 ≥ 0.60 | pass |
+| `w9` | 0.81 [0.76, 0.84] | 0.07 [0.06, 0.07] | reported | prediction (R2 near 0.68) wrong |
+| `w14` | 0.24 [0.22, 0.27] | 0.52 [0.49, 0.54] | R1 ≤ 0.20 and median 0.25 s; R2 in [0.80, 1.20] | **fail, fail** |
+
+R2 over all 15 cells: `w9` 0.07, `w14` 0.54.
+
+What `w14` reads (median, in seconds; should be 0.25 under the true clock):
+0.167, 0.167, 0.167, 0.25 for pairs of 1/24, 1/12, 1/6, 1/4 s. Meta reads
+the pair it was shown in every row (79 to 83% of tokens).
+
+Facts:
+
+- The direction is as predicted and far from every control: R1 falls from
+  0.86 to 0.24, and only `w14` moves with the clock at all.
+- The size falls short. R1 misses its line by 0.04 and the median reading
+  is one candidate short of 0.25 s. R2 is half of what a clock-follower
+  gives.
+- Wherever a conversion is needed, `w14`'s readings are spread out: 14 to
+  25% of tokens at the expected candidate (chance 14%), margins 0.11 to
+  0.17. They are sharp (88%, margin 0.45 to 0.48) only in the two cells
+  where the claimed interval is 0.25 s, where no conversion is needed.
+- `w9`, which converts a third of the way on the rendered test, shows
+  nothing here: displacement under the true clock, no response to the
+  clock. The rendered test reads speed through a fitted readout, which can
+  use time information lying anywhere in the feature; this test only sees
+  the part of the feature that lines up with the teacher's.
+- `w12` (same targets, no time) sits 0.15 below Meta: some conversion is
+  possible from the content alone.
+
+Reading of this (mine, not tested): in training the claimed time always
+equals the true time, so how far things moved and the interval the model is
+told are correlated, and the model can estimate the interval from either.
+R1 measures both sources together (conversion 1 − 0.24/0.86 ≈ 0.7); R2
+removes the content's help and leaves the clock alone (0.52); `w12` shows
+the content alone (1 − 0.71/0.86 ≈ 0.2). The numbers fit a model that
+leans on the clock for about half and on the content for the rest. If so,
+the fix is to break the correlation in training: tell the model c times
+the true time and give it the teacher's pair 0.25/c s apart, which exists
+in the video. Not yet agreed; the spread of the readings must be
+understood first (per-cell histograms are in the saved JSON).
+
+**Histograms (same day, from the saved JSON).** They correct the reading
+above: the clock-against-content account is not the whole story.
+
+- The readings of `w14` are one broad hump, not two groups: it is not a
+  mix of converted and unconverted tokens. Every cell undershoots.
+- Measured in octaves (mean log2 reading against the pair shown), `w14`
+  achieves about 0.6 of the conversion each cell requires (0.67 without
+  the three cells whose answer is the largest candidate).
+- The share achieved falls with the pair actually shown: 0.61 to 0.87 at
+  1/24 s, 0.32 to 0.68 at 1/12 s, 0.22 to 0.32 at 1/6 s, 0.09 to 0.15 at
+  1/4 s (wrong clocks only). The response to the clock falls the same way:
+  0.9, 0.6, 0.35, 0.12 octaves of reading per octave of clock.
+- This includes a cell inside the training distribution: a 1/6 s pair
+  under the true clock should read 0.25 s and reads 4.4 frames (57% of
+  tokens read the pair shown). On rendered translations the same
+  conversion is complete. So the shortfall at long pairs is not only a
+  conflict between clock and content.
+- Open: whether the shortfall comes from fast, hard-to-extrapolate motion
+  (it would then vanish on slow tokens) or from the loss, which rewards a
+  small conversion very little because the teacher's features of a 1/6 s
+  and a 1/4 s pair are close. The saved per-token files can separate the
+  two without the GPU.
+- 54 of 60 fit videos and 24 of 30 test videos were long enough.
+
+**Per-token files (same day).** Neither explanation holds as stated.
+
+- By motion level (eight equal groups of test tokens): `w14`'s mean
+  reading is flat from the second to the fastest group in every cell (a
+  1/6 s pair under the true clock: 4.5 to 4.3 frames). The shortfall does
+  not vanish on slower tokens. Caveat: the motion measure spans only a
+  factor of 2 over those groups.
+- Mean squared distance to the teacher's candidates (768 dimensions; the
+  floor, a pair seen directly, is 58 for `w14` and 90 for Meta):
+
+| Pair shown, true clock | To the pair shown | To 0.25 s | Meta, to 0.25 s |
+|---|---|---|---|
+| 1/6 s | 82 | 119 | 179 |
+| 1/24 s | 137 | 137 (129 to 137 for every candidate up to 0.25 s) | 228 |
+
+- So the feature of `w14` lies between the candidates, off the teacher's
+  path: about 0.3 of the way from the 1/6 s pair to the 0.25 s pair, and
+  for a 1/24 s pair equally far from every candidate up to 0.25 s. That is
+  what a squared-error loss gives when the model cannot pin the answer
+  down: an average of plausible answers.
+- The loss left to gain is large (119 against a floor near 58), so the
+  reward is not small; it is unspent. Either training was too short (9,000
+  updates, the encoder trained for 26 of 30 epochs at a tenth of the
+  rate) or the answer cannot be inferred. The checkpoints of epochs 10 and
+  20 (`e9`, `e19`) show which: if R1 is still falling and R2 rising at
+  epoch 30, longer training is the first thing to try.
+
+**Over training (same day; `e9`, `e19`, `latest`).**
+
+| `w14` at epoch | R1 | R2 |
+|---|---|---|
+| 10 | 0.80 [0.76, 0.82] | 0.12 [0.11, 0.13] |
+| 20 | 0.39 [0.37, 0.42] | 0.42 [0.40, 0.44] |
+| 30 | 0.24 [0.22, 0.27] | 0.52 [0.49, 0.54] |
+
+- The conversion is learned gradually and was still improving when the run
+  stopped. The learning rate is constant (2e-5 for the encoder), so the
+  slowing is not the schedule. The scored model is the EMA encoder, which
+  trails the trained one by about 1,300 updates (4.4 epochs).
+- Each ten epochs gained about a third of the ten before. Continued at
+  that rate (three points, a rough guide only) R1 ends near 0.15 and R2
+  near 0.57: longer training alone would pass R1 and not R2.
+- R2 is weakest at long pairs under a short clock, where the right answer
+  is the teacher's feature of a pair longer than 0.25 s of real time. No
+  training clip ever had such a target, because the claimed time always
+  equalled the true time.
+
+Agreed 2026-12-11: continue `w14` from epoch 30 to epoch 60 in two arms.
+(a) `w14-warm-canonical-instant-e60`, nothing changed: what more training
+gives. (b) `w15-warm-canonical-clock-e60`, clock rescaling: a free clip
+may report every time multiplied by c and takes its target from the
+teacher's pair 0.25/c s apart (Prop. 1 used as a training rule; no extra
+cost per step; `README.md` §9.15). Both scored at epochs 40, 50, 60.
+Predictions, the stop rule and how `w15` is judged are in
+`EVAL_PROTOCOL.md` §11, written before the runs: with (b), R2 no longer
+tests something unseen in training, so a clock outside the trained range
+(R2x) and R3 are the independent checks.
+
+**Withdrawn the same day, before any run: arm (b).** Objection from the
+project owner: rescaling the clock trains on pairings of content and clock
+that never occur, and teaches the model to discard what the content says
+about time. It buys unit conversion at the price of time perception. Only
+(a) is planned, after the jobs now on the server finish. R2 stays a
+diagnostic; the claim narrows to the true clock (R1, R3). The code stays,
+off by default.
+
+Built and independently reviewed (Opus) the same day. No bug that changes
+a training number; with the switch off the sampler draws the clips of
+commit `3ac5419` bit for bit (checked against that commit's code on 58,800
+draws). A continued run restores student, EMA encoder, head, optimizer and
+scaler, rebuilds Meta's encoder as the teacher, and keeps the learning
+rate, weight decay and EMA where `w14` ended. Of 22 deliberate breakages
+the tests caught 17; one was equivalent and the other four are now caught.
+Known limits: real and reported interval stay correlated (0.88), 43% of
+the free clips end up rescaled, and no log separates the loss on rescaled
+clips.
+
+The pass lines stay where they were. The claim "`w14` encodes speed" holds
+on rendered translations and does not hold, as stated, on real video.
 
 ---
 
@@ -683,6 +852,7 @@ features are far from the shape SIGReg pushes toward (isotropy reading about
 | LeVJEPA | section 8.4 |
 | CleanJepa (github.com/HappyFox001/CleanJepa) | small worlds with known state as a cheap test bench; same mask-trimming quirk noted; no time input either |
 | 2611.24778, 2610.39302 | set aside: not about tracking, masking or frame rate |
+| Bader et al., arXiv 2612.17284 (arrow of time and compression) | compression traces let probes tell forward from backward (0.97 with, 0.54 to 0.58 without); our tests read uncompressed frames, our training does not; the sign of the clock is the c = −1 case of Proposition 1; data AoT-CF and COCOCHAOS are public (CC BY-NC 4.0). Cites "Seeing fast and slow" (ECCV 2026): not read yet, closest by title |
 
 ---
 

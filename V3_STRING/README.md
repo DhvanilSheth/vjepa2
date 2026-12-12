@@ -124,7 +124,8 @@ Outside `app/vjepa_3/`:
 | `configs/eval_3/vitb16/cluster-probe.yaml` | config for that probe |
 | `evals/video_tracking_frozen/` | **NEW** — frozen-feature object-tracking probe on DAVIS 2017: `propagate.py` (label propagation), `metrics.py` (J and F), `davis.py` (dataset reader), `eval.py` (§9.6) |
 | `configs/eval_3/vitb16/davis-tracking.yaml` | config for that probe |
-| `evals/input_format_study/` | **NEW** — G0: how a frozen encoder depends on the time format of its input: `stimuli.py` (clips with known motion), `kinematics.py` (motion probes), `timescale.py` (tubelet embedding, stride decoding), `formats.py` (nine ways of feeding a video to the tracking probe), `realvideo.py` (R1 and R2 of `EVAL_PROTOCOL.md`: which pair of real frames a feature describes, under the true clock and a wrong one), `probes.py`, `run.py` (§9.12) |
+| `evals/input_format_study/` | **NEW** — G0: how a frozen encoder depends on the time format of its input: `stimuli.py` (clips with known motion), `kinematics.py` (motion probes), `timescale.py` (tubelet embedding, stride decoding), `formats.py` (nine ways of feeding a video to the tracking probe), `realvideo.py` (R1 and R2 of `EVAL_PROTOCOL.md`: which pair of real frames a feature describes, under the true clock and a wrong one), `clocksign.py` (the same with candidates in both directions and the video shown backward: the sign of the clock, §9.16), `arrow.py` (forward against backward, and a video codec's part in it, §9.16), `probes.py`, `run.py` (§9.12) |
+| `scripts/encode_frame_copies.py`, `scripts/unpack_frame_parquet.py` | **NEW** — copies of frame folders that went through H.264, forward or backward; unpacking of the arrow-of-time datasets (§9.16) |
 | `configs/train_3/proxy/base-1gpu.yaml` | single-GPU, video-only base recipe (§9.5) |
 | `configs/train_3/ladder/*.yaml` | **GENERATED** ablation arms — do not edit |
 | `scripts/make_ladder_configs.py` | the generator, and the `ARMS` table that defines the ladder; `--local` writes copies with one machine's paths (§9.5) |
@@ -1169,3 +1170,137 @@ is exactly 0.25 s only where 0.25 · fps is whole (24 fps: yes; 30 fps: 8
 frames, 0.267 s). The teacher's features of a lone pair are weaker motion
 targets than features with context. Tested on CPU with untrained and stand-in
 models; the canonical loader path has not decoded a real file yet.
+
+### 9.15 Clock rescaling (`data.interval_p_clock`, arm `w15`)
+
+Why: `PROGRESS.md` §5.3. On real video `w14` follows a wrong clock only half
+way (R2 = 0.52 of `EVAL_PROTOCOL.md`). In every run up to `w14` the time a
+clip reports is its real time, so how far things move tells the model much
+of what the clock says.
+
+**The rule.** Frames of a scene filmed with intervals D are also frames of
+the scene c times slower filmed with intervals c·D; only the clock tells the
+two apart. With probability `interval_p_clock` a free clip is given the
+second description (c = 1 is among the draws: at 0.5, 43% of the free clips
+and 21% of all clips end up with c ≠ 1):
+
+| What | Without | With clock factor c |
+|---|---|---|
+| Times reported to the model | frame number / fps | frame number / fps · c |
+| A token's canonical frame | 6 frames after its first (0.25 s at 24 fps) | k = 6 / c frames after its first: 0.25 s on the clock reported |
+| Teacher, losses, masks | – | unchanged: the teacher is fed (first frame, canonical frame) alone |
+
+k is a whole number of frames drawn log-uniformly, so the frame exists, and
+c = 6 / k. Bounds: c within [1 / `interval_clock_max`, `interval_clock_max`]
+(k from 3 to 12); the interval reported inside a token within [1/24, 1/4] s;
+the spacing reported within 0.5 s. Reference and static-pair clips are never
+rescaled. Code: `intervals.clock_steps`, `intervals.draw_clip`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `data.interval_p_clock` | 0.0 | share of the free clips given a rescaled clock; 0 draws exactly the clips of the earlier runs |
+| `data.interval_clock_max` | 2.0 | the largest factor, and one over the smallest |
+
+Refused without `loss.canonical_targets` and a model that takes frame times.
+
+**Continuing a finished run.** `make_ladder_configs.py --local ... --epochs 60`
+writes `<arm>-e60.yaml` with run folder `<arm>-e60`. Copy a finished run's
+`latest.pth.tar` into that folder (that file only, a real copy: the logs are
+appended to, and the old `e9/e19/e29` files would pass for the new run's)
+and training resumes from it: student,
+EMA encoder, head and optimizer from the checkpoint, the teacher rebuilt
+from the released file. `w14` is continued this way, unchanged.
+
+**Status: withdrawn before any run** (`EVAL_PROTOCOL.md` section 11,
+2026-12-11). The rule trains on pairings of content and clock that never
+occur. The code stays, off by default. Had it been run: `realvideo` (R1, R2)
+on `e39`, `e49`, `e59`; with this rule in training R2 no longer tests
+something unseen; R3 is the independent check.
+
+### 9.16 The sign of the clock, and video compression (C0, V0, S1 to S3)
+
+**Why.** A clock is t = t0 + c·n. R1 and R2 are about the size of c; these
+tests are about its sign and about one thing that can stand in for it. A clip
+played backward has the frames of a forward clip with the opposite velocity
+(Proposition 1 at c = −1), so from motion alone the direction of time cannot
+be read. And a video codec does not treat frames alike, so compressed video
+carries traces that run along its coded order (Bader et al., arXiv
+2612.17284). Training reads compressed video (SA-V); the tests read frames
+that never went through a video codec. Predictions and lines:
+`EVAL_PROTOCOL.md` section 11, 2026-12-12.
+
+| Tool | Test | What it does |
+|---|---|---|
+| `scripts/encode_frame_copies.py` | C0 | writes a copy of DAVIS (or of any folder of frame folders) that went through H.264, coded in filmed order (`--direction forward`) or in reverse and put back (`backward`). `--gop 1 --qp N` codes every frame alone: quality lost, no trace of position. Tests itself first with numbered frames: stops if this ffmpeg drops, repeats or reorders any |
+| `run.py clocksign` | V0, S1, S2 | R1's instrument with 14 candidates (7 gaps, both directions), plus each token's own two frames in the other order, under three conditions: A frames as filmed; B frames reversed, clock increasing; C frames reversed, true (decreasing) clock |
+| `scripts/unpack_frame_parquet.py` | S3 | unpacks AoT-CF and COCOCHAOS (parquet, lists of images) into folders of frames with `index.json` |
+| `run.py arrow` | S3 | a logistic probe for forward against backward on the mean feature of a 16-frame clip, trained on DAVIS frames or on video files, tested on folders of frames; `--contrast A,B` gives the difference between two codings of the same videos |
+
+    # C0: copies of DAVIS, then R1/R2 on each (a copy needs --tag)
+    python scripts/encode_frame_copies.py --davis $DAVIS --out ${DAVIS}_h264_forward  --crf <as SA-V>
+    python scripts/encode_frame_copies.py --davis $DAVIS --out ${DAVIS}_h264_backward --crf <as SA-V> --direction backward
+    python scripts/encode_frame_copies.py --davis $DAVIS --out ${DAVIS}_h264_alone    --gop 1 --qp <N>
+    python -m evals.input_format_study.run realvideo --run $RUN --teacher $T --davis ${DAVIS}_h264_forward \
+        --tag h264_forward --out $OUT
+
+    # V0, S1, S2
+    python -m evals.input_format_study.run clocksign --run $RUN --teacher $T --davis $DAVIS --out $OUT
+
+    # S3
+    python scripts/unpack_frame_parquet.py --parquet aotcf/data/*.parquet --out $D/aotcf/raw
+    python -m evals.input_format_study.run arrow --run $RUN --out $OUT --tag davis --train-davis $DAVIS \
+        --test raw=$D/aotcf/raw@10 --test fwd=$D/aotcf/h264_forward@10 --test rev=$D/aotcf/h264_reversed@10 \
+        --contrast fwd,rev
+
+**Reading `clocksign`.** Per condition and pair, over moving tokens:
+
+- *Own frames as shown* (the order share) and the *order coordinate*: is
+  the feature nearer the teacher's feature of the token's two frames in
+  the order shown than of the same two frames in the other order? The
+  coordinate says where on the line between the two it lies (+1 as shown,
+  −1 the other order); it moves when part of a feature turns round, the
+  share only when most of it does. In B at 0.25 s the share is the gate
+  (S1): an encoder that reads the order of its frames is near 1; one that
+  is blind to it is at or below a half.
+- *Nearest of 14 runs as filmed* (the direction share): which stretch of
+  the scene the feature describes. The 14 candidates hold different
+  frames, so an encoder blind to order scores 1 here in A. Its level is
+  not evidence of direction.
+
+S2 is read on the lines at the end, C minus B. B and C show the same
+frames, so only the clock can make them differ. Nothing differs: the sign
+of the clock changes nothing. The order coordinate falls towards −1: the
+feature turns round with the clock. The direction share rises: the
+feature moves to a pair that runs as filmed from the token's first frame.
+The coordinate falls towards 0 and the distance to both orders grows: a
+negative interval breaks the feature, and nothing about sign follows.
+
+`ahead` in A is R1 on the tokens scored here (a token needs 12 frames on
+both sides, so a few at the ends of a video drop out). V0 is A minus B,
+paired by video.
+
+**Reading `arrow`.** Accuracy counts both ways of playing each video; 0.5 is
+chance. A timed encoder is told the same increasing times for both ways,
+so the clock cannot give the answer. For evenly spaced frames these are
+the true times; for unevenly sampled ones each gap is the mean of the gap
+and its mirror, and the largest adjustment is reported. `--test` needs the
+frame rate of the source video (`NAME=FOLDER@FPS`): it is never assumed.
+Two checks are printed and written: how many videos of a set are another
+one backward (COCOCHAOS stores every clip in both directions, so without a
+codec its accuracy is 0.5 by construction; what it measures is the
+contrast between two coded copies), and, for sets of the same videos,
+whether their frames are stored in the same order.
+
+**Limits.** No trained model has seen a negative interval: C asks for
+something outside training by design. The order readings go through the
+map M, fitted on filmed order: a failed gate means the order is not
+readable through M, not that the encoder is blind to it. They read the
+order of two frames through any part of the feature, the picture of each
+frame included if the encoder weights its two frames differently; they do
+not single out motion. `encode_frame_copies.py` needs the `ffmpeg`
+program and tests itself with numbered frames before it copies anything;
+`unpack_frame_parquet.py` needs `pyarrow`. A result on a copy, or on
+frames that are not `.jpg`, needs `--tag`. Both datasets are CC BY-NC 4.0.
+Tested on CPU with stand-in encoders, with real ffmpeg round trips on
+synthetic frames, and end to end on the real timed encoder class at random
+weights; nothing has run on a trained model yet.

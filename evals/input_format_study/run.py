@@ -30,15 +30,16 @@ Each takes the encoder like the tracking probe does (--released FILE,
 import argparse
 import json
 import os
+import re
 import time
 
 import numpy as np
 import torch
 
 from app.vjepa_3.pretrained import RELEASED_2_1
-from evals.input_format_study import formats, kinematics, probes, realvideo, stimuli, timescale
+from evals.input_format_study import arrow, clocksign, formats, kinematics, probes, realvideo, stimuli, timescale
 from evals.video_tracking_frozen import eval as tracking
-from evals.video_tracking_frozen.davis import read_sequences, sequence_files
+from evals.video_tracking_frozen.davis import read_sequences
 from src.utils.logging import get_logger
 
 logger = get_logger("input_format_study")
@@ -282,10 +283,59 @@ def run_velocity(args):
 # --------------------------------------------------------------------------- #
 
 
-def run_realvideo(args):
-    """Tests R1 and R2 of V3_STRING/EVAL_PROTOCOL.md (realvideo.py): on DAVIS
-    videos, which pair of real frames does the encoder's feature describe,
-    under the true clock and under a wrong one."""
+def frame_files(root, sequence, resolution="480p"):
+    """Sorted frame paths of one sequence of a DAVIS-layout folder.  Unlike
+    `sequence_files` it needs no annotations and also takes .png frames, which
+    is what a re-encoded copy of DAVIS holds (scripts/encode_frame_copies.py)."""
+    folder = os.path.join(root, "JPEGImages", resolution, sequence)
+    names = sorted(f for f in os.listdir(folder) if f.lower().endswith((".jpg", ".png")))
+    if not names:
+        raise ValueError(f"{sequence}: no frames under {folder}")
+    if len({os.path.splitext(name)[1].lower() for name in names}) != 1:
+        raise ValueError(f"{sequence}: .jpg and .png frames are mixed under {folder}")
+    return [os.path.join(folder, name) for name in names]
+
+
+def copy_record(folder):
+    """What scripts/encode_frame_copies.py wrote about a folder of frames it
+    made (`copy.json`), or None for a folder it did not make."""
+    path = os.path.join(folder, "copy.json")
+    if not os.path.isfile(path):
+        return None
+    with open(path, "r") as f:
+        return json.load(f)
+
+
+def frames_source(args, stem, resolution="480p"):
+    """Which frames a test read: ({"davis", "frames_copy", "frame_type"} for
+    the report, the stem of the files written).  `frames_copy` is the record
+    that scripts/encode_frame_copies.py leaves in a copy (looked for in the
+    root and beside the video folders), or None.  Frames that are a copy, or
+    are not .jpg as DAVIS's own are, need `--tag`, so that their result cannot
+    replace, or pass for, the result on the image files."""
+    frames = os.path.join(args.davis, "JPEGImages", resolution)
+    record = copy_record(args.davis) or copy_record(frames)
+    kinds = set()
+    for video in sorted(os.listdir(frames)) if os.path.isdir(frames) else []:
+        folder = os.path.join(frames, video)
+        if os.path.isdir(folder):
+            kinds |= {os.path.splitext(f)[1].lower() for f in os.listdir(folder)} & {".jpg", ".png"}
+    if args.tag:
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", args.tag):
+            raise SystemExit(f"--tag {args.tag!r}: letters, digits, '.', '_' and '-' only")
+        if re.fullmatch(r"first\d+", args.tag):
+            raise SystemExit(f"--tag {args.tag!r} is how a run with --max-videos is named; choose another")
+    elif record is not None:
+        raise SystemExit(f"{args.davis} is a copy made by encode_frame_copies.py: name it with --tag")
+    elif ".png" in kinds:
+        raise SystemExit(f"{args.davis} holds .png frames and DAVIS's own are .jpg: name these frames with --tag")
+    source = {"davis": os.path.abspath(args.davis), "frames_copy": record, "frame_type": sorted(kinds)}
+    return source, f"{stem}_{args.tag}" if args.tag else stem
+
+
+def _student_and_teacher(args):
+    """What the tests against a frozen teacher share: (student fn, teacher fn,
+    load fn, timed, geometry, stem, fit videos, test videos)."""
     encoder, geometry, stem, device = load_encoder(args, args.size)
     if geometry["tubelet_size"] != realvideo.TUBELET:
         raise SystemExit(f"this test needs tubelets of {realvideo.TUBELET} frames")
@@ -308,13 +358,23 @@ def run_realvideo(args):
         return torch.cat([tracking.encode(teacher, chunk, None, dtype) for chunk in chunks])
 
     def load(sequence):
-        return realvideo.load_square(sequence_files(args.davis, sequence)[0], args.size).to(device)
+        return realvideo.load_square(frame_files(args.davis, sequence), args.size).to(device)
 
     fit = read_sequences(args.davis, args.fit_split)[: args.max_videos]
     test = read_sequences(args.davis, args.test_split)[: args.max_videos]
     logger.info(f"encoder takes frame times: {timed}; {len(fit)} fit videos, {len(test)} test videos")
     if args.max_videos:
         stem += f"_first{args.max_videos}"  # a quick check never overwrites a full run
+    return student, teach, load, timed, geometry, stem, device, fit, test
+
+
+def run_realvideo(args):
+    """Tests R1 and R2 of V3_STRING/EVAL_PROTOCOL.md (realvideo.py): on DAVIS
+    videos, which pair of real frames does the encoder's feature describe,
+    under the true clock and under a wrong one."""
+    frames_source(args, "")  # a copy without a tag is refused before a model is loaded
+    student, teach, load, timed, geometry, stem, device, fit, test = _student_and_teacher(args)
+    source, stem = frames_source(args, stem)
     start = time.time()
     data = realvideo.collect(student, teach, fit, test, load, timed, device=device, log=logger.info)
     report = {
@@ -322,6 +382,7 @@ def run_realvideo(args):
             "checkpoint": args.checkpoint if args.run else None,
             "dtype": args.dtype,
             "max_videos": args.max_videos,
+            **source,
             "clip_step_frames": realvideo.CLIP_STEP,
             "ridge_grid": list(realvideo.RIDGE_GRID),
             "valid_share": realvideo.VALID_SHARE,
@@ -348,6 +409,210 @@ def run_realvideo(args):
         logger.info(line)
     path = write_report(args, "realvideo", stem, without_nan(report))
     np.savez_compressed(path.replace(".json", "_tokens.npz"), **realvideo.raw_arrays(data))
+    return report
+
+
+def run_clocksign(args):
+    """Tests V0, S1 and S2 of V3_STRING/EVAL_PROTOCOL.md (clocksign.py): on
+    DAVIS videos shown forward and backward, does the feature say which way
+    things move, and does it use the sign of the clock."""
+    frames_source(args, "")  # a copy without a tag is refused before a model is loaded
+    student, teach, load, timed, geometry, stem, device, fit, test = _student_and_teacher(args)
+    source, stem = frames_source(args, stem)
+    start = time.time()
+    data = clocksign.collect(student, teach, fit, test, load, timed, device=device, log=logger.info)
+    report = {
+        "settings": {
+            "checkpoint": args.checkpoint if args.run else None,
+            "dtype": args.dtype,
+            "max_videos": args.max_videos,
+            **source,
+            "clip_step_frames": realvideo.CLIP_STEP,
+            "ridge_grid": list(realvideo.RIDGE_GRID),
+            "valid_share": realvideo.VALID_SHARE,
+            "direction_gate": clocksign.DIRECTION_GATE,
+            "bootstrap_draws": 1000,
+            "size": args.size,
+            "fps": realvideo.FPS,
+            "pair_frames": list(realvideo.PAIR_FRAMES),
+            "signed_candidate_frames": list(clocksign.SIGNED_FRAMES),
+            "token_stride_frames": realvideo.TOKEN_STRIDE,
+            "fit_split": args.fit_split,
+            "test_split": args.test_split,
+            "teacher": os.path.basename(args.teacher),
+            "takes_frame_times": timed,
+            **geometry,
+        },
+        "map": data["map"],
+        "videos_used": data["used"],
+        "videos_skipped": data["skipped"],
+        "seconds": time.time() - start,
+        **clocksign.analyse(data, seed=args.seed),
+    }
+    for line in clocksign.format_table(report).split("\n"):
+        logger.info(line)
+    path = write_report(args, "clocksign", stem, without_nan(report))
+    np.savez_compressed(path.replace(".json", "_tokens.npz"), **clocksign.raw_arrays(data))
+    return report
+
+
+def parse_test_sets(specs):
+    """["name=folder@fps", ...] -> [(name, folder, fps)].  The frame rate of
+    the source video is asked for, never assumed: it sets the clock a timed
+    encoder is told."""
+    out = []
+    for spec in specs:
+        name, _, rest = spec.partition("=")
+        folder, _, fps = rest.rpartition("@")
+        try:
+            rate = float(fps)
+        except ValueError:
+            rate = 0.0
+        if not name or not folder or rate <= 0:
+            raise SystemExit(f"--test {spec!r} must be NAME=FOLDER@FPS, e.g. aotcf_raw=/data/aotcf/raw@10")
+        out.append((name, folder, rate))
+    if len({name for name, _, _ in out}) != len(out):
+        raise SystemExit("two --test sets have the same name")
+    return out
+
+
+def run_arrow(args, open_video=timescale.open_with_decord):
+    """Test S3 of V3_STRING/EVAL_PROTOCOL.md (arrow.py): a linear probe for
+    forward against backward, trained on one source and tested on sets of
+    videos stored as frames, with and without a video codec's traces."""
+    if (args.train_davis is None) == (args.train_videos is None):
+        raise SystemExit("give exactly one of --train-davis and --train-videos")
+    tests = parse_test_sets(args.test)
+    contrasts = [tuple(item.split(",")) for item in args.contrast]
+    for pair in contrasts:
+        if len(pair) != 2 or not set(pair) <= {name for name, _, _ in tests}:
+            raise SystemExit(f"--contrast {','.join(pair)!r} must name two --test sets")
+    encoder, geometry, stem, device = load_encoder(args, args.size)
+    timed = bool(getattr(encoder, "takes_frame_times", False))
+    dtype = tracking.DTYPES[args.dtype]
+
+    @torch.no_grad()
+    def encode(clip, times):
+        return tracking.encode(encoder, clip.to(device), times, dtype)
+
+    start = time.time()
+    if args.train_davis:
+        videos = read_sequences(args.train_davis, args.train_split)
+
+        def load(sequence):
+            return realvideo.load_square(frame_files(args.train_davis, sequence), args.size).to(device)
+
+        x, y, group = arrow.collect_frames(
+            encode, videos, load, realvideo.FPS, args.train_spacing_s, args.clip_step, timed, log=logger.info
+        )
+        strides = sorted({arrow.stride_for(spacing, realvideo.FPS) for spacing in args.train_spacing_s})
+        source = {
+            "kind": "frames",
+            "davis": os.path.abspath(args.train_davis),
+            "split": args.train_split,
+            "pair_intervals_s": [round(stride / realvideo.FPS, 4) for stride in strides],
+        }
+    else:
+        paths = timescale.read_video_list(args.train_videos)
+        listed = len(paths)
+        if args.exclude:
+            seen = set(timescale.read_video_list(args.exclude))
+            paths = [path for path in paths if path not in seen]
+        x, y, group, info = arrow.collect_videos(
+            encode, paths, open_video, args.size, args.train_spacing_s, args.clips_per_video, args.n_videos,
+            timed, device, np.random.default_rng(args.seed), log=logger.info,
+        )  # fmt: skip
+        source = {
+            "kind": "video files",
+            "list": os.path.abspath(args.train_videos),
+            "listed": listed,
+            "excluded": listed - len(paths),
+            **info,
+        }
+    probe = arrow.fit_probe(x, y, group)
+    logger.info(
+        f"probe: {probe['examples']} examples of {probe['videos']} videos, penalty {probe['strength']:g}, "
+        f"{100 * probe['validation_accuracy']:.1f}% on the held-out training videos"
+    )
+    features = {"train_x": x.numpy().astype(np.float32), "train_y": y, "train_group": group}
+    sets, results = {}, {}
+    for name, folder, fps in tests:
+        videos = arrow.read_frame_set(folder)
+        sets[name] = arrow.collect_test(encode, videos, args.size, fps, timed, device, logger.info)
+        results[name] = {
+            "folder": os.path.abspath(folder),
+            "frames_copy": copy_record(folder),
+            "fps": fps,
+            **arrow.score(probe, sets[name], seed=args.seed),
+        }
+        features[f"{name}_forward"] = sets[name]["forward"].numpy().astype(np.float32)
+        features[f"{name}_backward"] = sets[name]["backward"].numpy().astype(np.float32)
+        features[f"{name}_names"] = np.array(sets[name]["names"])
+        accuracy, told = results[name]["accuracy"], results[name]["timing"]
+        twins = results[name]["videos_that_are_another_backward"]
+        if twins:
+            logger.info(
+                f"{name}: {twins} of {accuracy['videos']} videos are another one backward; "
+                "without a codec they score 0.5 whatever the probe"
+            )
+        forward, backward = results[name]["called_forward_when_forward"], results[name]["called_forward_when_backward"]
+        logger.info(
+            f"{name}: {100 * accuracy['value']:.1f}% [{100 * accuracy['low']:.1f}, {100 * accuracy['high']:.1f}] "
+            f"of {accuracy['videos']} videos; called forward {100 * forward:.0f}% of the clips played forward "
+            f"and {100 * backward:.0f}% of those played backward"
+            + ("" if not timed or told["inside_trained_range"] else "  (times outside what training drew)")
+        )
+        if timed and told["largest_time_adjustment_s"] > 1e-6:
+            logger.info(
+                f"{name}: frames unevenly spaced; both ways of playing are told the same times, up to "
+                f"{1000 * told['largest_time_adjustment_s']:.1f} ms from a frame's true time"
+            )
+    differences = {}
+    for first, second in contrasts:
+        differences[f"{first} - {second}"] = arrow.contrast(probe, sets[first], sets[second], seed=args.seed)
+        d = differences[f"{first} - {second}"]
+        logger.info(
+            f"{first} minus {second}: {100 * d['value']:+.1f} points [{100 * d['low']:+.1f}, {100 * d['high']:+.1f}]"
+            + ("" if d["paired"] else "  (not the same videos: unpaired)")
+        )
+    orders = {}
+    names = [name for name, _, _ in tests]
+    for i, first in enumerate(names):
+        for second in names[i + 1 :]:
+            order = arrow.stored_order(sets[first], sets[second])
+            if order is None:
+                continue
+            orders[f"{first} / {second}"] = order
+            if order["reversed"] > 0:
+                logger.info(
+                    f"CHECK: {order['reversed']} of {sum(order.values())} videos of {second} are stored in the "
+                    f"reverse order of {first}: for them forward and backward are swapped"
+                )
+    report = {
+        "settings": {
+            "checkpoint": args.checkpoint if args.run else None,
+            "dtype": args.dtype,
+            "size": args.size,
+            "clip_frames": arrow.CLIP_FRAMES,
+            "train_spacings_asked_s": list(args.train_spacing_s),
+            "clip_step_frames": args.clip_step,
+            "strengths": list(arrow.STRENGTHS),
+            "bootstrap_draws": 1000,
+            "takes_frame_times": timed,
+            "seed": args.seed,
+            **geometry,
+        },
+        "train": source,
+        "probe": {
+            key: probe[key] for key in ("strength", "validation_loss", "validation_accuracy", "examples", "videos")
+        },
+        "tests": results,
+        "contrasts": differences,
+        "stored_order": orders,
+        "seconds": time.time() - start,
+    }
+    path = write_report(args, "arrow", f"{stem}_{args.tag}", without_nan(report))
+    np.savez_compressed(path.replace(".json", "_features.npz"), **features)
     return report
 
 
@@ -675,7 +940,43 @@ def build_parser():
     p.add_argument("--size", type=int, default=256)
     p.add_argument("--batch-size", type=int, default=32, help="teacher pairs per forward pass")
     p.add_argument("--max-videos", type=int, help="first N videos of each split (a quick check)")
+    p.add_argument("--tag", help="added to the names of the files written; needed for a copy of DAVIS")
     p.set_defaults(fn=run_realvideo)
+
+    p = sub.add_parser("clocksign", help="V0, S1 and S2 of EVAL_PROTOCOL.md: the sign of the clock")
+    common(p)
+    p.add_argument("--teacher", required=True, help="the released V-JEPA 2.1 file the run started from")
+    p.add_argument("--davis", required=True, help="DAVIS root")
+    p.add_argument("--fit-split", default="train")
+    p.add_argument("--test-split", default="val")
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--batch-size", type=int, default=32, help="teacher pairs per forward pass")
+    p.add_argument("--max-videos", type=int, help="first N videos of each split (a quick check)")
+    p.add_argument("--tag", help="added to the names of the files written; needed for a copy of DAVIS")
+    p.set_defaults(fn=run_clocksign)
+
+    p = sub.add_parser("arrow", help="S3 of EVAL_PROTOCOL.md: forward against backward, and the codec's part in it")
+    common(p)
+    p.add_argument("--tag", required=True, help="names the probe's training source in the file written")
+    p.add_argument("--train-davis", help="train the probe on a DAVIS root (frames: no video codec)")
+    p.add_argument("--train-split", default="train")
+    p.add_argument("--train-videos", help="train the probe on a list of video files (first column: path)")
+    p.add_argument("--exclude", help="a list of video files to leave out of --train-videos")
+    p.add_argument("--n-videos", type=int, default=500, help="--train-videos: files to read")
+    p.add_argument("--clips-per-video", type=int, default=2, help="--train-videos: clips per file")
+    p.add_argument("--clip-step", type=int, default=8, help="--train-davis: frames between clip starts")
+    p.add_argument(
+        "--train-spacing-s", type=float, nargs="+", default=[1.0 / 12.0, 1.0 / 8.0],
+        help="times between the frames of a training clip; clips are cut at each (default: 2 and 3 frames at 24 fps, "
+        "on either side of AoT-CF's 0.1 s)",
+    )  # fmt: skip
+    p.add_argument(
+        "--test", action="append", required=True, metavar="NAME=FOLDER@FPS",
+        help="a folder of videos stored as frames, and the frame rate of the videos they were taken from",
+    )  # fmt: skip
+    p.add_argument("--contrast", action="append", default=[], metavar="A,B", help="report accuracy on A minus on B")
+    p.add_argument("--size", type=int, default=256)
+    p.set_defaults(fn=run_arrow)
 
     p = sub.add_parser("timescale", help="part C1")
     common(p)

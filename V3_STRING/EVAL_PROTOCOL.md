@@ -241,11 +241,400 @@ Known limits of this instrument, recorded before the run:
   Signature: R2 passes while the share at the expected reading stays low.
   R3 is the guard.
 
+### 2026-12-11, after the first R1/R2 result, before the continuation runs
+
+Two runs, both resumed from `w14`'s epoch 30 and trained to epoch 60:
+`w14-…-e60` (nothing changed: what training time gives) and `w15-…-e60`
+(`w14` plus clock rescaling, `README.md` §9.15). Reason and evidence:
+`PROGRESS.md` §5.3. Both are scored with R1 and R2 at epochs 40, 50 and 60,
+and with tracking (test N) and the rendered velocity test at epoch 60.
+
+1. **For `w15`, R2 is no longer an intervention outside training.** Its
+   sampler draws every (δ, c) cell of R2, the four half-frame cells
+   included. For `w15`, R2 measures whether the trained rule carries over to
+   unseen videos (trained on SA-V, tested on DAVIS). It is judged on all 15
+   cells against the same line [0.80, 1.20]. The slopes over the 11
+   whole-frame cells and over the 4 half-frame cells are both reported: a
+   gap between them would mean the model treats whole-frame times, which
+   true clocks always give, differently. The continued `w14` stays judged on
+   the 11 cells.
+2. **What stays independent for `w15`:** R1, R3, the rendered velocity
+   test, tracking, and R2x.
+3. **R2x, a clock outside the trained range (new).** Clip: 8 tokens 1/6 s
+   apart, pairs of 1/24 s, map M as in R1. With c = 3 the model is told a
+   pair of 1/8 s and a spacing of 0.5 s, both inside what training reports,
+   while c itself is outside the trained [0.5, 2]. Expected reading:
+   1/12 s at c = 3, 0.25 s at c = 1. Number: (mean log2 reading at c = 1
+   minus at c = 3) / log2 3, on moving tokens. Pass: `w15` ≥ 0.60 and at
+   least 0.20 above the continued `w14`. Built before epoch 60 is scored.
+4. **Predictions.** Continued `w14` at epoch 60: R1 0.15 to 0.20, R2 0.55
+   to 0.60 (each ten epochs gained a third of the ten before). `w15`: R2
+   ≥ 0.80 and R1 no higher than the continued `w14`'s.
+5. **Stop rule.** If at epoch 40 the continued `w14` has neither R1 below
+   0.24 nor R2 above 0.52, it is stopped.
+6. **Scored model.** The EMA encoder trails the trained one by about 1,300
+   updates, so the epoch-40 reading still carries about 13% of the weights
+   from before epoch 30.
+
+Limits of the rule known before the run (independent review):
+
+- The pair reported must stay within [1/24, 1/4] s, so a 1/24 s pair is
+  only ever called longer and a 1/4 s pair only shorter. Real and reported
+  pair stay correlated (0.88 in the logarithm, from 1.0).
+- 43% of the free clips end up rescaled (c = 1 is among the draws), and 61%
+  of those report a pair that is not a whole number of frames.
+- The 0.5 s target is rare (2% of the free clips) and is where the
+  teacher's features are least distinct.
+
+### 2026-12-11, later: `w15` withdrawn before any run
+
+The clock-rescaling arm is not run. Objection (project owner): it trains on
+pairings of content and clock that never occur, and teaches the model to
+discard what the content says about time. Consequences:
+
+- Only the continuation of `w14` to epoch 60 is planned, after the jobs now
+  on the server finish. Items 4 (its prediction), 5 (stop rule) and 6 above
+  still apply to it; items 1 to 3 (how `w15` is judged, R2x) are void.
+- R2's line stays on record as failed for `w14` at epoch 30. R2 is kept as
+  a diagnostic of whether the time input is used (0.52, against 0.07 for
+  `w9`). A wrong clock does not occur in use; what use needs is R1 and R3,
+  under the true clock.
+- The claim to be tested from here on is the narrower one: under true
+  timestamps the feature expresses motion per fixed interval (R1, R3), and
+  the time input is causally used (R2 > 0, `w12` and `w9` as controls).
+- The code stays in the tree, off by default (`data.interval_p_clock: 0`).
+
+### 2026-12-12, before the continuation runs: compression control, reversal, and the sign of the clock
+
+Source: Bader et al., "Video and World Models Should Understand the Arrow
+of Time, but Can Secretly Cheat with Compression Artifacts Instead" (arXiv
+2612.17284). Its result: video compression leaves traces that differ along
+a video; features keep them (V-JEPA 2.1 included); probes for
+forward-against-backward read them. On irreversible events stored without
+video compression a V-JEPA 2 probe scores 0.58 (linear) and 0.54
+(attention), against 0.97 with the traces; people score 1.00.
+
+Why it belongs here. A clock is t = t0 + c·n (n the frame number). R1 and
+R2 concern the size of c. This entry concerns its sign. Proposition 1 at
+c = −1: a clip of velocity v played backward has the frames of a forward
+clip of velocity −v. So
+
+- from motion alone the sign of c cannot be read, as its size cannot;
+- a correct code must report −v for a backward clip given a forward clock,
+  and v for a backward clip given its true, decreasing clock;
+- telling forward from backward without a clock needs what d = v·δ leaves
+  out (things break, spill and slow down). The method does not train it.
+
+Our position on compression: training reads SA-V (compressed video); every
+test so far reads frames with no video compression (rendered clips, DAVIS
+image files). Tests are therefore free of the shortcut; training is not.
+
+#### Harness change shared by everything below
+
+- **Candidates, 14 instead of 7.** Anchor a = the frame a token shows
+  first. Forward set: the teacher's feature of (a, the frame Δ later in the
+  video as filmed); backward set: (a, the frame Δ earlier); Δ on the grid
+  of R1. A clip needs 12 frames on both sides of every token.
+- Map M (fitted on forward clips at δ = 1/4 s) and the moving-token rule
+  (from the forward set) are unchanged.
+- **Direction share** = share of moving tokens whose nearest candidate is
+  in the forward set. Chance 0.5.
+- Conditions: **A** frames forward, true clock (R1 with 14 candidates);
+  **B** frames backward, clock increasing (an ordinary video that happens
+  to be DAVIS backward); **C** frames backward, true decreasing clock. The
+  encoder already accepts C: the interval is last time minus first time,
+  signed (`timing.py`). No trained model has seen a negative interval.
+- Check of the harness: R1 restricted to the forward set must give the
+  values on record (0.86, 0.71, 0.81, 0.24) within 0.03 (the clip set
+  shrinks a little for the 12 frames at the start).
+- Not run: frames forward under a decreasing clock (the c = −1 cell of
+  R2). It is a false clock, and C answers the same question honestly.
+
+#### Agreed: two controls (minutes per model, no training)
+
+**C0. Compression control.** Three copies of DAVIS: the image files; the
+video encoded forward and decoded; the video reversed, encoded, decoded
+and put back in order (the paper's manipulation). Encoder: H.264 at
+24 fps, settings read from one SA-V file with `ffprobe` and written here
+before the run. R1 for the four models, R2 for the timed ones, on each.
+
+| | Prediction | Reading |
+|---|---|---|
+| Each model's R1 on an encoded copy | within 0.05 of its R1 on images | no effect: compression plays no part in R1 |
+| `w14` or `w12` lower by > 0.05 on the encoded copies | not predicted | the model reads frame spacing from the traces; part of the R1 shortfall on images is the missing trace |
+| Forward-encoded against backward-encoded | within 0.05 | a gap would be a trace that depends on direction |
+
+Reason for the prediction: student and teacher see the same frames, so a
+trace changes both sides of the match; and nothing yet shows the spacing
+is readable from traces. A control, not a line for the method. If an
+effect appears, R1 is reported on both kinds of copy from then on.
+
+**V0. Reversal (condition B).** For any model B is just another video.
+
+| | Prediction |
+|---|---|
+| R1 slope on B, each model | within 0.05 of its slope on A |
+| Share reading the backward set on B | within 0.05 of the direction share on A |
+
+A larger gap for `w14` than for Meta would mean it leans on something that
+differs between the two directions of real video.
+
+#### Agreed in principle, design to be signed off: the sign tier (no training)
+
+**S1. Direction of motion in the code (condition A).** Number: direction
+share at every δ. Prediction: ≥ 0.80 at δ = 1/4 s for all four models; no
+order between models predicted (a displacement code carries direction
+too). Gate for S2: ≥ 0.70 at δ = 1/4 s, or the 14-candidate reading cannot
+carry a statement about sign.
+
+**S2. The true clock run backward (condition C), timed models.** The sign
+counterpart of R1. Expected of a code that uses the signed clock: the
+forward candidate at 0.25 s at every δ (the scene did move that way).
+Expected of a code that uses only the size of the clock: the backward set.
+Numbers: direction share at every δ; slope among forward readings.
+Untimed models must reproduce B (check of the harness).
+
+| | Prediction | Line |
+|---|---|---|
+| `w14`, `w9` as trained | direction share ≤ 0.30: the size of the clock is used, its sign is not (never trained) | none: reported |
+| A model trained on signed spacing (S4) | – | direction share ≥ 0.80 at every δ, slope ≤ 0.20 |
+
+**S3. Forward against backward, with and without compression (the
+paper's test on our models).** Data: AoT-CF (100 irreversible events,
+10 fps, image files, with H.264 forward and reversed copies) and
+COCOCHAOS (100 clips of random motion with no direction for people). Both
+public on Hugging Face, CC BY-NC 4.0, about 0.8 and 3.6 GB; file layout
+to be read before the loader is written. Probe: logistic regression on
+the mean feature of a 16-frame clip, forward against backward; one probe
+trained on compressed video (SA-V videos outside the training list if
+there are any, otherwise stated), one on DAVIS train (image files). Timed
+models get the true times.
+
+| | Prediction |
+|---|---|
+| AoT-CF without compression, every model | ≤ 0.65 (paper: 0.58 for V-JEPA 2) |
+| `w14` against Meta, same test | within 0.05: the method does not teach direction |
+| Probe trained on compressed video: forward-encoded minus reversed-encoded | ≥ 0.20 for every model |
+| COCOCHAOS without compression | 0.50 ± 0.10 for every model |
+
+With 100 videos the 95% interval is about ± 0.10: differences between
+models below that are not resolved. This test bounds the claim; it has no
+line for the method.
+
+#### Proposed, not agreed, not built: `w16`, signed spacing (S4)
+
+With some probability a free clip is shown in reverse order with its true
+times, which then decrease. Targets do not change: the frozen teacher's
+feature of the pair 0.25 s on in the video as filmed, anchored at the
+frame the token shows first. Every (frame, time) the model receives is
+true; this is not `w15`. Run as a second continuation of `w14` from epoch
+30 beside the unchanged one (about 5 h). Lines: S2 as above; R1 no more
+than 0.03 above the unchanged continuation; tracking within 1 point of it.
+What it would show: the feature is a function of the motion in the scene
+for a clock of either sign. What it is not expected to do: lower R1.
+Decision after S2 is read.
+
+### 2026-12-12, while building C0, V0 and S1 to S3, before any run
+
+Built: `evals/input_format_study/clocksign.py` (V0, S1, S2), `arrow.py`
+(S3), `scripts/encode_frame_copies.py` (C0), `scripts/unpack_frame_parquet.py`.
+Two independent reviews of the build found a flaw in the design signed off
+above, limits of its repair, and faults in the code. Nothing has been run
+on a real model. What changes, and what stays:
+
+**1. The direction share does not isolate direction. S1 and S2 are
+restated.** The forward candidate (a, a+Δ) and the backward candidate
+(a, a−Δ) hold different frames. A token's own two frames are one of the
+candidates, so a code that cannot tell (a, b) from (b, a) still lands in
+the "right" set. Shown on a stand-in encoder blind to the order of its two
+frames: direction share 1.00 in A
+(`test_a_code_blind_to_order_passes_on_content_and_fails_on_order`). As
+signed off, S1 could not fail for that reason, and the level predicted for
+S2 (direction share ≤ 0.30 in C) was helped by it.
+
+Two things repair it.
+
+- **B and C show the same frames.** Whatever differs between them, the
+  clock did. S2 is therefore read on differences C minus B over the same
+  tokens, never on a level.
+- **Order share and order coordinate** (new). For a moving token that
+  shows (a, a+δ): is its feature nearer the teacher's feature of those two
+  frames in the order shown than of the same two frames in the other
+  order? The share is the fraction of tokens for which it is (chance 0.5).
+  The coordinate is where the feature lies on the line through the two:
+  +1 at the order shown, −1 at the other. The coordinate moves when part
+  of a feature turns round; the share moves only when most of it does.
+
+What the order readings do and do not show (second review):
+
+- They read the order of a token's two frames through any part of the
+  feature that depends on it. That includes the change between the frames
+  and also the picture of each frame, if the encoder weights its first
+  and second frame differently. They do not separate the two.
+- They are judged through M, fitted on filmed order. A pass says student
+  and teacher together tell the two orders apart. A failure says the
+  order is not readable through M; it does not say the encoder is blind
+  to order (a stand-in that reads order through separate channels for
+  each direction fails when M saw almost only one direction).
+
+**S1, restated: the gate.** Number: order share in **B** at δ = 1/4 s.
+Why B: in A a code that only knows the usual direction of motion passes;
+in B the scene runs the other way. Prediction: ≥ 0.80 for all four
+models. Gate for S2: ≥ 0.70 (thresholds as signed off; the number they
+apply to has changed). S1 is no longer a statement that "the feature
+carries the direction of motion"; it is the check that S2 has something
+to read. The direction share in A is still reported.
+
+**S2, restated.** Numbers, each C minus B on the same tokens with an
+interval over videos: order share; order coordinate (median over tokens);
+direction share; and the mean distance to each order under each clock.
+
+| C against B | Reading |
+|---|---|
+| all differences within ±0.05 (coordinate ±0.10) | the sign of the clock changes nothing. Predicted for `w14` and `w9`: never trained |
+| order coordinate falls towards −1 | the feature turns round with the clock: wholly (share near 0) or in part |
+| direction share rises | the feature moves to a pair that runs as filmed from the token's first frame |
+| coordinate falls towards 0 and the distance to both orders grows | a negative interval breaks the feature; nothing about sign follows |
+
+The level signed off (direction share ≤ 0.30 in C) stays on record and is
+reported; it no longer carries the claim. The line for a model trained on
+signed spacing (`w16`) is fixed when `w16` is defined: its target, the
+pair 0.25 s on as filmed from the token's first frame, is row 3 of this
+table (direction share ≥ 0.80 in C, as signed off), not row 2. "Untimed
+models must reproduce B" is dropped: an untimed model cannot be given a
+clock, so it is not run in C.
+
+**2. V0 is the whole of R1 applied to the video backward, compared in
+pairs.** B's clips cover the frames A's clips cover (before, B started
+from the other end of the video). The moving-token rule in B and C is
+R1's rule on the video as shown (the frames after a token's first frame
+as shown; the text signed off said "from the forward set", which chose
+B's tokens by motion in frames they do not show and moved V0's slope by
++0.14 on a stand-in that treats both directions alike). Reported with
+intervals from one resampling of videos for both: slope (ahead) of A
+minus B; direction share of A minus (1 − B's), per δ. Predictions as
+signed off (within 0.05). Limit: a video and its reverse are different
+videos (things start, then stop); what is left of that in the difference
+is real and is not the instrument.
+
+**3. Harness check.** "R1 restricted to the forward set" is the slope
+`ahead` of condition A. Its token set is R1's less the tokens within 12
+frames of the start of a video.
+
+**4. C0 as built.**
+
+- A third copy is added: every frame coded alone at a fixed quantiser
+  (`--gop 1 --qp N`). Its forward and backward copies are the same pixels
+  (checked). It separates "quality was lost" from "a trace depends on
+  position". `--gop 1` with `--crf` does not do this: the rate control
+  still looks across frames (checked: the copies differ).
+- Colour: conversion to the codec's 4:2:0 format and back with accurate
+  rounding and interpolated colour planes. On a strongly coloured
+  synthetic picture ffmpeg's fast default changed a lossless round trip
+  by 6 grey levels on average (0.9 with the accurate one) and darkened it
+  by 0.3; real frames are less coloured, so less is expected there.
+- Before copying, the script tests itself: frames that show their own
+  number go through the same encode and decode at the shortest and the
+  longest video length. A number in the wrong place stops the run. (A
+  check on the real frames was tried first and dropped: it gave false
+  alarms on slow fades and missed small objects.)
+- A result on a copy, or on any frames that are not `.jpg` as DAVIS's
+  are, must be given `--tag`, and records the copy's settings: it cannot
+  replace or pass for the result on the image files.
+- Encoder settings: still to be read from one SA-V file and written here
+  before the run.
+
+**5. S3 as built.**
+
+- Label "forward" is the order stored. A timed model is told the same
+  increasing times for both ways of playing. For evenly spaced frames
+  these are the true times. For unevenly sampled frames the true gaps of
+  the backward play are the forward gaps in reverse order, which a timed
+  model could read (a stand-in scored 1.0 on still clips that way); both
+  plays are then told the mean of the two, each gap off by at most half
+  the difference between two gaps. The largest adjustment is reported per
+  test set.
+- Probe training clips: 16 frames, 2 and 3 frames apart at 24 fps (1/12 s
+  and 1/8 s, on either side of AoT-CF's 1/10 s), a clip every 8 frames
+  (DAVIS) or 2 clips per file (video files). Penalty chosen on every fifth
+  training video, then refit on all.
+- AoT-CF: 10 fps (from the paper). That its `h264_reversed` frames are
+  stored in filmed order is an assumption; the tool compares every coded
+  set with `raw` frame by frame and says so if the order is opposite.
+- **COCOCHAOS without compression: prediction withdrawn.** Its 200 rows
+  are 100 clips, each once in each direction. The two score 1 minus each
+  other, so the accuracy is 0.50 for any probe (exactly, when the 16
+  frames are sampled symmetrically): the prediction "0.50 ± 0.10" could
+  not fail. Replaced by our own H.264 copies of the 72-frame version,
+  coded forward and coded backward (same settings as C0). Prediction,
+  probe trained on compressed video: forward-coded minus backward-coded
+  ≥ 0.20 for every model. The content cancels by the dataset's design, so
+  this difference is the codec alone.
+- COCOCHAOS states no frame rate. Nominal rate for the encoder and for
+  the times: 48 fps, which puts the 16 sampled frames 0.08 to 0.10 s
+  apart, the spacing the probe is trained at. Random motion has no speed
+  of its own; the rate is a label.
+- AoT-CF predictions: unchanged.
+
+**6. Verification.** `realvideo.py` after the refactor gives bit-identical
+arrays and reports to commit `3ac5419` on five stand-in students in two
+worlds, and byte-identical files on a DAVIS-layout folder apart from the
+added settings keys (reviewers' checks). 84 single-line faults were put
+into the final code, one at a time: the tests catch 81; the other three
+change nothing a test could see (a clip count in a log line; thumbnails
+reversed on both sides of a comparison; the moment a missing tag is
+refused). Tested on CPU with stand-in
+encoders, with real ffmpeg round trips on synthetic frames, and end to
+end with the real timed encoder class at random weights under a
+decreasing clock. Not tested: any trained model, real DAVIS, the two
+datasets' files, ffmpeg 4.x.
+
+**7. Not built, noted for later.** A control that would separate "order
+read from the change between frames" from "order read from each frame's
+picture": the order share on tokens whose two frames have nothing to do
+with each other (two videos, or 2 s apart). Worth building only if S2
+shows an effect whose source matters.
+
+## 11a. Results
+
+### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
+
+Validity gate passed for all four models (81 to 88%).
+
+| Model | R1 | R2 (11 cells) | R2 (15 cells) | Against the line |
+|---|---|---|---|---|
+| Meta ViT-B | 0.86 [0.82, 0.90] | – | – | pass (≥ 0.60) |
+| `w12` | 0.71 [0.67, 0.76] | – | – | pass (≥ 0.60) |
+| `w9` | 0.81 [0.76, 0.84] | 0.07 [0.06, 0.07] | 0.07 | reported; predicted R2 ≈ 0.68 was wrong |
+| `w14` | 0.24 [0.22, 0.27] | 0.52 [0.49, 0.54] | 0.54 | **R1 fail** (≤ 0.20; median reading 0.167 s, not 0.25 s, at three of four δ); **R2 fail** ([0.80, 1.20]) |
+
+No line is changed. Discussion: `PROGRESS.md` §5.3.
+
+### R1 and R2 on two more seeds of `w14`, 2026-12-12 (commit `3ac5419`)
+
+Same recipe, seeds 1239 and 2239, epoch 30. Validity gate 88% for both.
+
+| Run | R1 | R2 (11 cells) | R2 (15 cells) |
+|---|---|---|---|
+| `w14` (first seed) | 0.24 [0.22, 0.27] | 0.52 [0.49, 0.54] | 0.54 |
+| `w14` seed 1239 | 0.25 [0.22, 0.27] | 0.52 [0.50, 0.54] | 0.54 |
+| `w14` seed 2239 | 0.25 [0.22, 0.27] | 0.52 [0.50, 0.54] | 0.54 |
+
+The three seeds differ by 0.01 in R1 and not at all in R2: less than the
+interval over videos of one run. The median reading at δ = 1/24, 1/12
+and 1/6 s is 0.167 s in all three. Both failures against the lines stand
+and are a property of the recipe at 30 epochs, not of one run. The three
+start from the same released weights; the seed changes the order of the
+data and the masks.
+
 ## 12. Order and cost
 
 | Step | GPU time | Needs |
 |---|---|---|
 | R1 and R2 | minutes per model (§11) | nothing new: DAVIS and the saved models |
+| C0, V0, S1, S2 (§11, 2026-12-12) | minutes per model and condition | harness change; `ffmpeg` and one SA-V file inspected |
+| S3 | under 1 h for all models | two downloads (AoT-CF, COCOCHAOS; CC BY-NC 4.0) |
+| `w16` (proposed) | about 5 h, plus scoring | agreement; sampler change |
 | R3 | about 1 h per model | one download (TAP-Vid-DAVIS) |
 | B | about 1 h per model and condition | new renderers |
 | Seeds for `w12`, `w9` | about 17 h and 10 h, plus scoring | – |

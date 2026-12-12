@@ -114,22 +114,25 @@ def claimed_times(frames, dial):
     return ((frames - frames[0]) / FPS * dial).astype(np.float32)
 
 
+def square_image(image, size):
+    """PIL image -> [3, size, size] float32, ImageNet-normalised: short side
+    resized to `size`, then the centre square."""
+    mean = torch.tensor(IMAGENET_MEAN).view(3, 1, 1)
+    std = torch.tensor(IMAGENET_STD).view(3, 1, 1)
+    image = image.convert("RGB")
+    scale = size / min(image.width, image.height)
+    width, height = max(size, round(image.width * scale)), max(size, round(image.height * scale))
+    image = image.resize((width, height), Image.BICUBIC)
+    left, top = (width - size) // 2, (height - size) // 2
+    image = image.crop((left, top, left + size, top + size))
+    pixels = torch.from_numpy(np.asarray(image, dtype=np.float32) / 255.0)
+    return (pixels.permute(2, 0, 1) - mean) / std
+
+
 def load_square(paths, size):
     """[N, 3, size, size] float32, ImageNet-normalised: short side resized to
     `size`, then the centre square."""
-    mean = torch.tensor(IMAGENET_MEAN).view(3, 1, 1)
-    std = torch.tensor(IMAGENET_STD).view(3, 1, 1)
-    frames = []
-    for path in paths:
-        image = Image.open(path).convert("RGB")
-        scale = size / min(image.width, image.height)
-        width, height = max(size, round(image.width * scale)), max(size, round(image.height * scale))
-        image = image.resize((width, height), Image.BICUBIC)
-        left, top = (width - size) // 2, (height - size) // 2
-        image = image.crop((left, top, left + size, top + size))
-        pixels = torch.from_numpy(np.asarray(image, dtype=np.float32) / 255.0)
-        frames.append((pixels.permute(2, 0, 1) - mean) / std)
-    return torch.stack(frames)
+    return torch.stack([square_image(Image.open(path), size) for path in paths])
 
 
 # --------------------------------------------------------------------------- #
@@ -241,29 +244,20 @@ def _teacher_pairs(teacher, frames, firsts, gaps):
     return out.reshape(len(firsts), len(gaps), out.shape[1], out.shape[2])
 
 
-def collect(student, teacher, fit_videos, test_videos, load, timed, device="cpu", log=None):
-    """Run both encoders over the videos.
-
-    student(clip [1, 3, 16, H, W], times [1, 16] seconds or None) -> [1, 8 * P, D]
-    teacher(pairs [m, 3, 2, H, W]) -> [m, P, D]
-    load(video) -> frames [n, 3, H, W] on `device`
-    timed: the student takes frame times.
-
-    Returns {"cells", "map", "video", "videos", "motion", "choice" [tokens,
-    cells], "margin" [tokens, cells], "distance" [cells, K], "used",
-    "skipped"}: one row per scored patch token of the test videos; "video"
-    indexes "videos", the test videos that gave a token.
-    """
-    cells = settings(timed)
+def fit_canonical_map(student, teacher, fit_videos, load, timed, device="cpu", log=None):
+    """The map M from the student's feature to the teacher's, fitted where
+    both see the same pair (0.25 s, true clock, frames in filmed order).
+    Returns (W float32, b float32, {"strength", "validation_mse"}, videos
+    used, videos skipped)."""
     train = validation = None
-    used, skipped = {"fit": 0, "test": 0}, {"fit": [], "test": []}
+    used, skipped = 0, []
     for number, video in enumerate(fit_videos):
         frames = load(video)
         starts = clip_starts(len(frames))
         if not starts:
-            skipped["fit"].append(video)
+            skipped.append(video)
             continue
-        used["fit"] += 1
+        used += 1
         for start in starts:
             x = _student_tokens(student, frames, start, CANONICAL_FRAMES, 1.0, timed)
             firsts = start + TOKEN_STRIDE * np.arange(N_TOKENS)
@@ -278,7 +272,27 @@ def collect(student, teacher, fit_videos, test_videos, load, timed, device="cpu"
     if train is None or train.n == 0 or validation.n == 0:
         raise ValueError("no fit video is long enough for a clip and a validation split")
     weight, bias, chosen = fit_map(train, validation)
-    weight, bias = weight.float(), bias.float()
+    return weight.float(), bias.float(), chosen, used, skipped
+
+
+def collect(student, teacher, fit_videos, test_videos, load, timed, device="cpu", log=None):
+    """Run both encoders over the videos.
+
+    student(clip [1, 3, 16, H, W], times [1, 16] seconds or None) -> [1, 8 * P, D]
+    teacher(pairs [m, 3, 2, H, W]) -> [m, P, D]
+    load(video) -> frames [n, 3, H, W] on `device`
+    timed: the student takes frame times.
+
+    Returns {"cells", "map", "video", "videos", "motion", "choice" [tokens,
+    cells], "margin" [tokens, cells], "distance" [cells, K], "used",
+    "skipped"}: one row per scored patch token of the test videos; "video"
+    indexes "videos", the test videos that gave a token.
+    """
+    cells = settings(timed)
+    weight, bias, chosen, fit_used, fit_skipped = fit_canonical_map(
+        student, teacher, fit_videos, load, timed, device, log
+    )
+    used, skipped = {"fit": fit_used, "test": 0}, {"fit": fit_skipped, "test": []}
 
     video_ids, motion, choice, margins, names = [], [], [], [], []
     distance = torch.zeros(len(cells), len(CANDIDATE_FRAMES), dtype=torch.float64, device=device)
