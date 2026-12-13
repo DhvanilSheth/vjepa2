@@ -332,6 +332,15 @@ def main(args, resume_preempt=False):
                 "data.interval_p_clock needs loss.canonical_targets and a model that takes "
                 "frame times (model.time_positions / model.interval_embedding)"
             )
+    # -- V-JEPA 3: signed spacing (app/vjepa_3/intervals.py) shows some free
+    #    clips backward with their true, decreasing times.  Only the times
+    #    tell such a clip from a scene that moves the other way.
+    log_reversed = interval_settings is not None and interval_settings["p_reverse"] > 0
+    if log_reversed and not models_take_times:
+        raise ValueError(
+            "data.interval_p_reverse needs a model that takes frame times "
+            "(model.time_positions / model.interval_embedding)"
+        )
 
     # -- OPTIMIZATION
     cfgs_opt = args.get("optimization")
@@ -569,6 +578,13 @@ def main(args, resume_preempt=False):
             ("%.4f", "pair_interval_s"),
             ("%.4f", "token_spacing_s"),
             ("%.3f", "share_static"),
+            # -- with clips shown backward the two means above cancel; these
+            #    columns exist only in such a run (data.interval_p_reverse)
+            *(
+                [("%.4f", "pair_interval_abs_s"), ("%.4f", "token_spacing_abs_s"), ("%.3f", "share_reversed")]
+                if log_reversed
+                else []
+            ),
         )
 
     anchor_logger = None
@@ -592,6 +608,9 @@ def main(args, resume_preempt=False):
             ("%.4e", "encoder_reference"),
             ("%.4e", "encoder_static"),
             ("%.4e", "encoder_free"),
+            # one more column only for a run that draws reversed clips, so
+            # the file of every earlier run keeps its columns when resumed
+            *([("%.4e", "encoder_reversed")] if log_reversed else []),
         )
 
     reg_logger = None
@@ -996,7 +1015,9 @@ def main(args, resume_preempt=False):
             # the sampling loads the times and does not show them to the model.
             frame_times = clip_times if models_take_times else None
             if timing_logger is not None:
-                timing_logger.log(epoch + 1, itr, *timing_summary(clip_times[0], tubelet_size))
+                timing_logger.log(
+                    epoch + 1, itr, *timing_summary(clip_times[0], tubelet_size, signed=log_reversed)
+                )
             data_elapsed_time_ms = (time.time() - itr_start_time) * 1000.0
 
             if sync_gc and (itr + 1) % GARBAGE_COLLECT_ITR_FREQ == 0:
@@ -1368,7 +1389,8 @@ def main(args, resume_preempt=False):
                     anchor_logger.log(epoch + 1, itr, anchor_stats["loss"], anchor_stats["share"])
                 if canonical_stats and canonical_logger is not None:
                     nan = float("nan")
-                    per_kind = canonical_stats.get("per_kind") or [None] * 3
+                    n_kinds = 4 if log_reversed else 3
+                    per_kind = (canonical_stats.get("per_kind") or [None] * n_kinds)[:n_kinds]
                     canonical_logger.log(
                         epoch + 1,
                         itr,

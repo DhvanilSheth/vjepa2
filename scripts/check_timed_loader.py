@@ -25,6 +25,13 @@ a canonical frame attached to the wrong token, or a separate crop would all
 show up as a mismatch.  Tokens of static clips can never match (unless the
 scene is frozen) and are counted separately as a sanity figure.
 
+A clip shown backward (`data.interval_p_reverse`) has no token at the
+canonical interval, so it is checked another way: wherever the clip itself
+holds a frame the canonical interval after a token's first frame (a frame of
+a token shown earlier, which lies later in the video), that frame and the
+token's canonical frame must be equal.  With the option on, the check fails
+if no such token turned up: raise --batches.
+
 Exit status 1 if any such comparison fails or no comparison could be made.
 """
 
@@ -53,6 +60,24 @@ def check_batch(clips, timing, tubelet_size, canonical_s):
     comparable = (interval - canonical_s).abs() < 1e-4
     static = interval == 0
     return int(comparable.sum()), int((equal & comparable).sum()), int((equal & static).sum())
+
+
+def check_reversed(clips, timing, tubelet_size, canonical_s):
+    """(tokens compared, tokens equal) for the clips shown backward.  The
+    canonical frame of a token is the frame of the video the canonical
+    interval after the token's first frame.  Whenever the clip itself holds a
+    frame at that time (the times are the true ones), the two are one frame
+    of the video and must be equal, pixel for pixel."""
+    clip, extra = clips
+    times = timing[0].float()  # [B, T]
+    first = times[:, ::tubelet_size]  # [B, tokens]
+    backward = (times[:, tubelet_size - 1] - times[:, 0]) < 0  # [B]
+    same_time = ((times[:, None, :] - (first[:, :, None] + canonical_s)).abs() < 1e-4) & backward[:, None, None]
+    compared = equal = 0
+    for b, k, f in same_time.nonzero().tolist():
+        compared += 1
+        equal += int(torch.equal(extra[b, :, k], clip[b, :, f]))
+    return compared, equal
 
 
 def main(argv=None):
@@ -91,7 +116,7 @@ def main(argv=None):
         pin_mem=False,
     )
     print(f"settings: {settings}")
-    compared = equal = static_equal = 0
+    compared = equal = static_equal = back_compared = back_equal = 0
     for index, (clips, _, timing) in zip(range(args.batches), loader):
         pair, spacing, static = timing_summary(timing[0], data["tubelet_size"])
         native = float(timing[1][:, 0].float().mean())
@@ -108,6 +133,10 @@ def main(argv=None):
             c, e, s = check_batch(clips, timing, data["tubelet_size"], settings["canonical_s"])
             compared, equal, static_equal = compared + c, equal + e, static_equal + s
             line += f"  canonical frames equal to the token's own second frame: {e} of {c}"
+            c, e = check_reversed(clips, timing, data["tubelet_size"], settings["canonical_s"])
+            back_compared, back_equal = back_compared + c, back_equal + e
+            if settings["p_reverse"] > 0:
+                line += f"  of clips shown backward: {e} of {c}"
         print(line)
     if not canonical:
         print("LOADER OK")
@@ -121,6 +150,14 @@ def main(argv=None):
         return 1
     if equal != compared:
         print("FAIL  canonical frames do not line up with the clip")
+        return 1
+    if settings["p_reverse"] > 0:
+        print(f"tokens of clips shown backward that can be checked: {back_compared}; identical: {back_equal}")
+        if back_compared == 0:
+            print("FAIL  no clip shown backward could be checked in these batches: raise --batches")
+            return 1
+    if back_equal != back_compared:
+        print("FAIL  canonical frames of clips shown backward do not line up with the clip")
         return 1
     print("LOADER OK")
     return 0

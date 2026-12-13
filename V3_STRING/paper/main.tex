@@ -17,7 +17,9 @@
 \def\confName{ICCV}
 \def\confYear{2027}
 
-\title{$\tau$-JEPA: teaching a video encoder absolute time}  % subtitle is a working one
+% Working subtitle. "absolute time" was dropped on 2026-12-13: the method
+% fixes the scale of time (seconds per frame), not its origin.
+\title{$\tau$-JEPA: teaching a video encoder the scale of time}
 
 \author{Anonymous ICCV submission}
 
@@ -26,28 +28,39 @@
 
 \begin{abstract}
 Video encoders trained by masked prediction see an ordered list of frames
-and are not told the time between them. We show that such an encoder can
-encode how far things move between frames and cannot encode how fast they
-move, and we give a test that separates the two: a readout of speed fitted
-at one frame interval is applied at another. The released V-JEPA~2.1 ViT-B
-is a displacement code under this test (slope 0.71 to 0.80, where 1 is
-displacement and 0 is speed). Supplying the time of each frame is not
-enough, because prediction inside a clip needs only ratios of time
-differences; a timed model reaches a slope of 0.30 to 0.37. \method{} makes
+and are not told the time between them. Frames fix how far things move
+between them and not how fast: the same frames come from a faster scene
+filmed at a higher rate. An encoder given only frames can therefore encode
+displacement, and speed only as a guess from the content. We give a test
+that separates the two: a readout of speed fitted at one frame interval is
+applied at another. The released V-JEPA~2.1 ViT-B behaves as a
+displacement code under this test (slope 0.71 to 0.80, where 1 is
+displacement and 0 is speed). Supplying the time of each frame goes only
+part of the way (slope 0.30 to 0.37), because prediction inside a clip
+needs little more than ratios of time differences. \method{} makes
 the target the feature that a frozen copy of the released encoder gives to
 two frames a fixed 0.25\,s apart, whatever interval the student sees. With
 time supplied the slope is $-0.14$ to $0.10$ and the error at the fitted
 interval is unchanged; without time the slope stays at 0.70 to 0.83, as the
 argument predicts. A token that shows one frame twice keeps a single-frame
 target, and with it tracking on DAVIS-2017 is kept (68.4 against 68.9
-$\mathcal{J}\&\mathcal{F}$). The result is from fine-tuning a released
-encoder with a synthetic speed test; training from random weights and a
-test on real video remain open.
+$\mathcal{J}\&\mathcal{F}$). On real video we read the feature without a
+speed readout, against lines written before the test was run. The released
+encoder describes the frame pair it is shown (slope 0.86). For \method{}
+the slope falls to 0.24, and to 0.14 after twice the training, and it
+follows a false clock about halfway (0.52, then 0.64). It misses both
+lines we set: at most 29\% of tokens read exactly 0.25\,s where a
+conversion is needed, so the median reading is not 0.25\,s, and the clock
+slope is below 0.80. The conversion stops when the clock runs backward.
+The real-video test uses the training teacher as its reference. The
+method fine-tunes a released encoder; training from random weights
+remains open.
 \end{abstract}
 
 \input{sec/intro}
 \input{sec/related}
 \input{sec/time}
+\input{sec/real}
 \input{sec/discussion}
 
 {

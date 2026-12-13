@@ -1,3 +1,8 @@
+% Every entry was checked against a source page on 2026-12-13 (title, all
+% authors and their order, venue, year, arXiv id). Left open: volume and
+% pages of the two ECCV 2026 papers (not published yet), and the name order
+% in su2021roformer (see there).
+
 @article{assran2025vjepa2,
   title   = {{V-JEPA}~2: Self-Supervised Video Models Enable Understanding, Prediction and Planning},
   author  = {Assran, Mahmoud and Bardes, Adrien and Fan, David and Garrido, Quentin and Howes, Russell and Komeili, Mojtaba and Muckley, Matthew and Rizvi, Ammar and Roberts, Claire and Sinha, Koustuv and Zholus, Artem and Arnaud, Sergio and Gejji, Abha and Martin, Ada and Robert Hogan, Francois and Dugas, Daniel and Bojanowski, Piotr and Khalidov, Vasil and Labatut, Patrick and Massa, Francisco and Szafraniec, Marc and Krishnakumar, Kapil and Li, Yong and Ma, Xiaodong and Chandar, Sarath and Meier, Franziska and LeCun, Yann and Rabbat, Michael and Ballas, Nicolas},
@@ -5,18 +10,36 @@
   year    = {2025}
 }
 
-@article{murlabadia2026vjepa2_1,
-  title   = {{V-JEPA} 2.1: Unlocking Dense Features in Video Self-Supervised Learning},
-  author  = {Mur-Labadia, Lorenzo and Muckley, Matthew and Bar, Amir and Assran, Mahmoud and Sinha, Koustuv and Rabbat, Michael and LeCun, Yann and Ballas, Nicolas and Bardes, Adrien},
-  journal = {arXiv preprint arXiv:2603.14482},
-  year    = {2026}
+% On the ECCV 2026 accepted-papers list; arXiv 2603.14482. Volume and pages
+% are not published yet.
+@inproceedings{murlabadia2026vjepa2_1,
+  title     = {{V-JEPA} 2.1: Unlocking Dense Features in Video Self-Supervised Learning},
+  author    = {Mur-Labadia, Lorenzo and Muckley, Matthew and Bar, Amir and Assran, Mahmoud and Sinha, Koustuv and Rabbat, Michael and LeCun, Yann and Ballas, Nicolas and Bardes, Adrien},
+  booktitle = {ECCV},
+  year      = {2026}
 }
 
+% Published version of arXiv 2104.09864. Author order is the journal's
+% (Crossref); it differs from arXiv's. Which part of "Ahmed Murtadha" and
+% "Bo Wen" is the family name is not settled by the sources: the forms below
+% follow arXiv. Check against the printed article.
 @article{su2021roformer,
   title   = {{RoFormer}: Enhanced Transformer with Rotary Position Embedding},
-  author  = {Su, Jianlin and Lu, Yu and Pan, Shengfeng and Murtadha, Ahmed and Wen, Bo and Liu, Yunfeng},
-  journal = {arXiv preprint arXiv:2104.09864},
-  year    = {2021}
+  author  = {Su, Jianlin and Murtadha, Ahmed and Lu, Yu and Pan, Shengfeng and Wen, Bo and Liu, Yunfeng},
+  journal = {Neurocomputing},
+  volume  = {568},
+  pages   = {127063},
+  year    = {2024}
+}
+
+% Authors, title and venue as listed in the reference list of wu2026seeing
+% (read 2026-12-13); the paper itself could not be opened by the checker.
+% Confirm that it states 24 fps before submission (sec/real.tex relies on it).
+@inproceedings{perazzi2016davis,
+  title     = {A Benchmark Dataset and Evaluation Methodology for Video Object Segmentation},
+  author    = {Perazzi, Federico and Pont-Tuset, Jordi and McWilliams, Brian and Van Gool, Luc and Gross, Markus and Sorkine-Hornung, Alexander},
+  booktitle = {CVPR},
+  year      = {2016}
 }
 
 @article{ponttuset2017davis,
@@ -26,8 +49,25 @@
   year    = {2017}
 }
 
-% The entries below were written from memory. Verify each against the
-% source before submission.
+% arXiv only (submitted 2026-12-10); no venue.
+@article{bader2026arrow,
+  title   = {Video and World Models Should Understand the Arrow of Time, but Can Secretly Cheat with Compression Artifacts Instead},
+  author  = {Bader, Jessica and Pach, Mateusz and Belongie, Serge and Zieli{\'n}ski, Bartosz and Rymarczyk, Dawid},
+  journal = {arXiv preprint arXiv:2612.17284},
+  year    = {2026}
+}
+
+% On the ECCV 2026 accepted-papers list; arXiv 2604.21931.
+@inproceedings{wu2026seeing,
+  title     = {Seeing Fast and Slow: Learning the Flow of Time in Videos},
+  author    = {Wu, Yen-Siang and Luo, Rundong and Zhu, Jingsen and Tu, Tao and Farhadi, Ali and Wallingford, Matthew and Wang, Yu-Chiang Frank and Marschner, Steve and Ma, Wei-Chiu},
+  booktitle = {ECCV},
+  year      = {2026}
+}
+
+% The entries below were first written from memory and then checked, like
+% the ones above, against the publisher, CVF, NeurIPS, TMLR or arXiv pages
+% on 2026-12-13 (title, every author and their order, venue, year).
 
 @article{bardes2024vjepa,
   title   = {Revisiting Feature Prediction for Learning Visual Representations from Video},
@@ -73,7 +113,7 @@
 
 @inproceedings{wei2018arrow,
   title     = {Learning and Using the Arrow of Time},
-  author    = {Wei, Donglai and Lim, Joseph and Zisserman, Andrew and Freeman, William T.},
+  author    = {Wei, Donglai and Lim, Joseph J. and Zisserman, Andrew and Freeman, William T.},
   booktitle = {CVPR},
   year      = {2018}
 }
@@ -106,9 +146,81 @@
   year      = {2021}
 }
 
+% World Labs; arXiv only. The byline is "Atlas Team:" followed by 45 names;
+% the first three are given and the rest abbreviated.
 @article{atlas2026,
   title   = {Atlas: Autoregressive View Synthesis from Reconstruction to Generation},
-  author  = {Park, Keunhong and Johnson, Justin and Mildenhall, Ben and others},
+  author  = {{Atlas Team} and Park, Keunhong and Johnson, Justin and Mildenhall, Ben and others},
   journal = {arXiv preprint arXiv:2612.12474},
   year    = {2026}
+}
+
+% Added 2026-12-13 from the arXiv abstract pages (title, authors and order
+% read there; venue from the arXiv comment field where one is given).
+
+@article{baldassarre2025dinoworld,
+  title   = {Back to the Features: {DINO} as a Foundation for Video World Models},
+  author  = {Baldassarre, Federico and Szafraniec, Marc and Terver, Basile and Khalidov, Vasil and Massa, Francisco and LeCun, Yann and Labatut, Patrick and Seitzer, Maximilian and Bojanowski, Piotr},
+  journal = {arXiv preprint arXiv:2507.19468},
+  year    = {2025}
+}
+
+@article{liu2026rar,
+  title   = {{RAR}: Rate-Adaptive Rollout for Time-Consistent Interactive World Models},
+  author  = {Liu, Yaoyang and Yan, Dongyu and Du, Yihua and Qian, Shengju and Xie, Zeke and Wang, Xin and Chen, Ying-Cong and Chen, Long},
+  journal = {arXiv preprint arXiv:2610.16302},
+  year    = {2026}
+}
+
+@article{joseph2026physics,
+  title   = {Interpreting Physics in Video World Models},
+  author  = {Joseph, Sonia and Garrido, Quentin and Balestriero, Randall and Kowal, Matthew and Fel, Thomas and Bakhtiari, Shahab and Richards, Blake and Rabbat, Mike},
+  journal = {arXiv preprint arXiv:2602.07050},
+  year    = {2026}
+}
+
+@article{zhang2026frozen,
+  title   = {Frozen in a Frame: The Velocity Blind Spot in {JEPA} World Models},
+  author  = {Zhang, Tinghe and Liu, Chunyu and Liu, Yu Leon and Zhao, Zerui and Chen, Jiaheng and Xiao, Yucheng and Li, Jiaxing and Wang, Yunlong and Lamb, Alex},
+  journal = {arXiv preprint arXiv:2610.04585},
+  year    = {2026}
+}
+
+@article{gao2026pulse,
+  title   = {The Pulse of Motion: Measuring Physical Frame Rate from Visual Dynamics},
+  author  = {Gao, Xiangbo and Wu, Mingyang and Yang, Siyuan and Yu, Jiongze and Taghavi, Pardis and Lin, Fangzhou and Tu, Zhengzhong},
+  journal = {arXiv preprint arXiv:2603.14375},
+  year    = {2026}
+}
+
+@inproceedings{ranasinghe2022svt,
+  title     = {Self-supervised Video Transformer},
+  author    = {Ranasinghe, Kanchana and Naseer, Muzammal and Khan, Salman and Khan, Fahad Shahbaz and Ryoo, Michael},
+  booktitle = {CVPR},
+  year      = {2022}
+}
+
+@inproceedings{nhu2025tawm,
+  title     = {Time-Aware World Model for Adaptive Prediction and Control},
+  author    = {Nhu, Anh N. and Son, Sanghyun and Lin, Ming},
+  booktitle = {ICML},
+  year      = {2025}
+}
+
+@article{ravi2024sam2,
+  title   = {{SAM} 2: Segment Anything in Images and Videos},
+  author  = {Ravi, Nikhila and Gabeur, Valentin and Hu, Yuan-Ting and Hu, Ronghang and Ryali, Chaitanya and Ma, Tengyu and Khedr, Haitham and R{\"a}dle, Roman and Rolland, Chloe and Gustafson, Laura and Mintun, Eric and Pan, Junting and Alwala, Kalyan Vasudev and Carion, Nicolas and Wu, Chao-Yuan and Girshick, Ross and Doll{\'a}r, Piotr and Feichtenhofer, Christoph},
+  journal = {arXiv preprint arXiv:2408.00714},
+  year    = {2024},
+  note    = {Introduces the SA-V dataset}
+}
+
+@inproceedings{kim2026stretchtime,
+  title     = {{StretchTime}: Adaptive Time Series Forecasting via Symplectic Attention},
+  author    = {Kim, Yubin and Pati, Viresh and Twitty, Jevon and Pham, Vinh and Yang, Shihao and Lu, Jiecheng},
+  booktitle = {ICML},
+  series    = {PMLR},
+  volume    = {306},
+  pages     = {58878--58898},
+  year      = {2026}
 }

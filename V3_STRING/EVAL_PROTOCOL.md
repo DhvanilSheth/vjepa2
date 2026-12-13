@@ -541,8 +541,30 @@ frames of the start of a video.
 - A result on a copy, or on any frames that are not `.jpg` as DAVIS's
   are, must be given `--tag`, and records the copy's settings: it cannot
   replace or pass for the result on the image files.
-- Encoder settings: still to be read from one SA-V file and written here
-  before the run.
+- Encoder settings, fixed 2026-12-12 before any run. One SA-V training
+  file was read with `ffprobe` (the first of `train_paths.csv`): H.264
+  High, yuv420p, 1080 x 1920, 24 fps, 8.2 Mbit/s; up to 3 two-sided
+  frames in a row; frames stored whole 15, 28, 12, 4, 4, 4 and 4 frames
+  apart (placed by the encoder where the picture changes, never more than
+  about 1 s apart). The server has ffmpeg 6.1.1.
+  - Structure, for every copy but the frame-alone one: libx264, yuv420p,
+    24 fps, `--bframes 3 --gop 30`, preset medium, x264's own placement
+    of whole frames. This is what the file shows.
+  - Quality cannot be read from the file: the bit rate of a 1080 x 1920
+    video says little about a 854 x 480 one, and the model sees both at
+    256 px, where the SA-V traces are shrunk 4.2 times and DAVIS's 1.9
+    times. So two qualities that bracket it: `--crf 23` (x264's default;
+    the copy named in the predictions above) and `--crf 35` (traces
+    plain to the eye at 256 px), each coded forward and backward.
+  - Frame-alone copy: `--gop 1 --qp 35`, the partner of the strong copy.
+  - Five copies in all. The predictions of C0 (within 0.05) apply to each
+    of them; the strong copies are where an effect, if there is one,
+    should be largest. One file is a thin basis for "what SA-V looks
+    like"; the bracket is the answer to that, not a second probe.
+- `pyarrow` is not installed on the server; needed for S3 only.
+- The tests run from a second checkout (`git worktree`), so the training
+  run in the first one keeps its code: training starts its data workers
+  afresh each epoch and they import the code on disk.
 
 **5. S3 as built.**
 
@@ -595,6 +617,248 @@ picture": the order share on tokens whose two frames have nothing to do
 with each other (two videos, or 2 s apart). Worth building only if S2
 shows an effect whose source matters.
 
+### 2026-12-13, before the continuation from epoch 60 to epoch 90
+
+`w14-warm-canonical-instant-e90`: the epoch-60 run resumed, nothing
+changed, trained to epoch 90; R1 and R2 at epochs 70, 80, 90; tracking and
+the rendered velocity test at epoch 90. Question: does the curve flatten
+(project owner's guess: near epoch 90)? The learning rate is constant
+after warm-up in this recipe (`lr` = `final_lr`), so a slowing gain is the
+model's, not the schedule's.
+
+Written before the run:
+
+- R1 gained −0.05, −0.03, −0.02 per ten epochs (each about two thirds of
+  the one before). Prediction at epoch 90: **R1 0.10 to 0.12**.
+- R2 gained +0.05, +0.03, +0.04: no clear slowing. Prediction at epoch 90:
+  **R2 0.70 to 0.76**. Below 0.70 is read as flattening; above 0.76 as no
+  slowing at all.
+- Neither line is predicted to pass at epoch 90: R2 stays under 0.80, and
+  the median reading stays at 0.167 s for at least one δ.
+- Stop rule: if at epoch 70 R1 is not below 0.14 and R2 is not above 0.64,
+  the run is stopped.
+- Tracking at epoch 90: within 1 point of Meta in every format (F3 is the
+  closest to the line, at −0.9).
+
+The run also serves as the unchanged arm against which `w16`, if agreed,
+is compared from the same epoch-60 weights.
+
+### 2026-12-13, `w16` (signed spacing): agreed and built, before any run
+
+Agreed by the project owner on 2026-12-13 ("proceed with that too"), after
+S2 showed that `w14` stops converting under a decreasing clock (§11a).
+The design is the one proposed on 2026-12-12 above; what was left open is
+fixed here, before any run.
+
+- **What changes.** `data.interval_p_reverse: 0.5`: half of the free
+  clips (25% of all clips) are shown backward with their true times.
+  Reference clips and static pairs are not reversed. The target is
+  unchanged in meaning: the frozen teacher's feature of the pair (frame
+  the token shows first, the frame 0.25 s after it as filmed). Every
+  (frame, time) the model receives is true. Code: `app/vjepa_3/intervals.py`;
+  `README.md` §9.17.
+- **Run.** `w16-warm-canonical-signed-e90`: the epoch-60 weights of `w14`
+  continued to epoch 90 with the change, beside the unchanged
+  continuation to epoch 90 (above), which is its control. Scored at
+  epochs 70, 80, 90 with `clocksign` and `realvideo`; tracking and the
+  rendered velocity test at epoch 90. 0.5 is not tuned.
+- **Lines (as signed off on 2026-12-12 and restated in the build
+  amendment).** In condition C: direction share ≥ 0.80 at every δ, and
+  slope among the readings that run as filmed (`among_forward`) ≤ 0.20.
+  R1 no more than 0.03 above the unchanged continuation at the same
+  epoch. Tracking within 1 point of the unchanged continuation in every
+  format.
+- **Also reported.** S2's four differences C minus B; the share of
+  tokens in C that read the pair 0.25 s on as filmed (the training
+  target; `w14` at epoch 30: 0.6 to 2.0%); condition B, which must stay
+  like A (V0, within 0.05); R2.
+- **Prediction, written before the run.** The sign is learned in part
+  within 30 epochs: the direction share in C rises from under 13% to
+  above 50% at every δ, and the share reading the 0.25 s pair as filmed
+  rises above 10% at every δ. The line for C (≥ 0.80 at every δ with
+  slope ≤ 0.20) is **not** predicted to be met at epoch 90: the reversed
+  clips are 25% of the clips for 30 epochs, about the exposure the
+  forward conversion had at epoch 15 of `w14`, when its slope was between
+  0.39 and 0.80. R1: 0.12 to 0.15, that is 0.02 to 0.04 above the
+  unchanged run, because forward free clips fall from 50% to 25% of the
+  clips; the R1 line may fail narrowly. Tracking: unchanged.
+- **Stop rule.** If at epoch 70 the direction share in C is below 20% at
+  every δ, nothing is being learned and the run is stopped.
+- **What a pass would show.** The feature is a function of the motion in
+  the scene for a clock of either sign. **What it would not show.** That
+  the conversion is more complete: R1 and R2 are not expected to improve.
+- **Verification (independent review, returned 2026-12-13).** No defect
+  found in the sampler, `canonical.py` or `train.py`:
+  - 694,702 reversed draws over 10 frame rates, 7 clip shapes and video
+    lengths from 1 to 1,000 frames: every one is a valid free clip read
+    from its end, its times are the true ones, and no canonical frame
+    lies past the video's end (the latest is exactly the last frame).
+  - With the option off, 345,600 draws are identical to those of commit
+    `3ac5419`'s sampler, random stream included.
+  - 54 deliberate one-line breakages: 40 caught by the tests as built, 1
+    equivalent, **13 not caught**. The 13 were all of one kind: no test
+    looked at what the models receive (the student fed absolute times,
+    reversed tokens treated as instant, the teacher shown the token's
+    own second frame, log columns swapped, the model taking the absolute
+    value of an interval, a spacing or a position). The code was right;
+    the tests could not have said so. Nine tests were added
+    (`tests/train/test_vjepa3_signed_loop.py`,
+    `tests/models/test_vjepa3_clock_sign.py`) and each of the 13 now
+    fails at least one.
+  - **The launch recipe was wrong** (README §9.17 as first written). It
+    appended `interval_p_reverse: 0.5` with `sed` to a copy of the `w14`
+    config. A config written by this code already holds
+    `interval_p_reverse: 0.0` further down, and the later key wins when
+    the file is read: the run would have trained with no reversed clip
+    under the name `w16`. The `epochs` substitution also matched
+    nothing. Replaced by the config generator (`--local ... --epochs 90`),
+    whose `w16` file differs from its `w14` file in that one key and the
+    folder (checked).
+  - Fixed as well: the option is now refused, not ignored, without
+    interval sampling; `timing_r0.csv` gains the share of reversed clips
+    and the mean sizes of interval and spacing in such a run (the signed
+    means cancel); `scripts/check_timed_loader.py` now checks the
+    canonical frames of clips shown backward, which it compared none of
+    (three wrong placements that leave forward clips right are each
+    reported; a test).
+  - Not checked by the review: real decoding (no decoder on that
+    machine), the GPU, and any training.
+- **Before the run counts (added 2026-12-13).** The line "interval
+  sampling:" of the training log must show `'p_reverse': 0.5`,
+  `canonical_r0.csv` must have the column `encoder_reversed`, and
+  `timing_r0.csv` a `share_reversed` near 0.25. A run without these is
+  not `w16`.
+- **A limit of the design, found by the same review.** In every clip the
+  sampler draws, the sign of the interval inside a token equals the sign
+  of the spacing between tokens. The model can therefore learn the
+  direction from the spacing alone; for the rotary route a reversed clip
+  is the forward clip with the two frames of each token swapped (measured
+  on the model class: equal to 7e-7). Condition C flips both signs
+  together and cannot tell which the model reads. So a pass in C shows
+  that the code follows the direction of the clock across the clip, not
+  that it reads the sign of the interval inside a token. Two conditions
+  would separate them, both with true times and neither built: frames
+  swapped inside tokens only (interval negative, spacing positive), and a
+  lone backward pair. Neither kind of clip is in training.
+- **The two loss columns are not like for like.** A forward token's own
+  frames lie inside its target interval; a reversed token shows the pair
+  before its first frame and must describe the 0.25 s after it, which it
+  never shows. Under acceleration its error is larger (by 1.4 times at a
+  one-frame pair, without bound at a 0.25 s pair). `encoder_reversed`
+  will stay above `encoder_free` even for a model that reads the sign
+  perfectly, and the C line (slope ≤ 0.20 among forward readings) is
+  harder than the same line in A. This does not change the lines; it is
+  how a near miss is to be read.
+
+### 2026-12-13, two assumptions of the real-video tests found unverified
+
+Found by an independent check of every statement the paper attributes to
+a source. Neither changes a number already recorded; both change what the
+numbers may be said to show until checked.
+
+**1. The frame rate of DAVIS.** Every interval of R1, R2, V0, S1 and S2
+is a number of frames divided by 24 (`realvideo.FPS`, §3). The DAVIS-2017
+paper states no frame rate. 24 fps is reported for DAVIS-2016, whose 50
+sequences are 50 of the 90 used here (30 of the 60 fit videos, 20 of the
+30 test videos before the length filter). The rate of the 40 sequences
+added in 2017 is not documented. A sequence filmed at another rate is
+given a clock wrong by a constant factor; `w14` follows a wrong clock in
+part (R2), so its readings there would be biased. An untimed model is not
+affected.
+
+- Check, no GPU: `reanalyse` (new subcommand of `run.py`) recomputes R1
+  and R2 from a run's saved `_tokens.npz` on the test videos named in a
+  list and on the rest. The list is DAVIS's own `ImageSets/2016/val.txt`.
+  The tokens counted are the ones the whole set counted for those videos.
+  The map M is not refitted: it was fitted on all 54 fit videos, at the
+  0.25 s pair, where student and teacher see the same frames whatever the
+  true rate.
+- Prediction, written before it is run: R1 of `w14` on the DAVIS-2016
+  test videos within 0.05 of its value on all test videos, at epoch 30
+  and at epoch 60; the same for Meta. A larger gap between the two
+  subsets than that would mean the undocumented sequences differ in rate
+  or in kind, and the claim is then stated on the DAVIS-2016 subset.
+- A stronger check, proposed: R1 and R2 on video with a documented frame
+  rate that is not DAVIS. Candidate: the GoPro set of Nah et al. (33
+  sequences filmed at 240 fps, stored as PNG images, CC BY 4.0; 38 GB for
+  all frames; rate and layout to be confirmed on the files). Every tenth
+  frame is a 24 fps video with a known clock, and other steps give
+  intervals training never used (for example every eighth frame, 30 fps).
+  Not built: the layout of the download has to be read first.
+
+**2. "Free of the compression shortcut".** The entry of 2026-12-12 says
+the tests read frames with no video compression and are therefore free of
+the shortcut. That holds for the rendered clips (one still image moved).
+For DAVIS it is not established: the frames are images reduced to 480p
+from camera footage whose compression at capture is not documented, and
+Bader et al. report that traces survive decoding into frames. C0 (frames
+passed through a codec on purpose) is unchanged and is still the control;
+it bounds the effect of added compression, not of what the source footage
+already carried.
+
+Also on record from the same check: the released ViT-B scores 67.0 on
+DAVIS tracking in the V-JEPA 2.1 paper and 68.9 here; the propagation
+settings differ. V-JEPA 2 and 2.1 sampled their training clips at a fixed
+4 frames per second, so the two frames of a token were always 0.25 s
+apart: the canonical interval is the released model's own.
+
+### 2026-12-13, conversion or lookup: scoring by place in the clip
+
+Raised by an independent hostile review of the paper. The canonical
+target of a token is the teacher's feature of (its first frame, the frame
+0.25 s later). In the R1 clip tokens start 0.25 s apart, so that later
+frame is the first frame of the next token for tokens 1 to 7 of 8. A timed
+model can meet the target by rescaling what its own pair shows
+(conversion), or by finding that frame among its neighbours with the help
+of the times (lookup). `w11`'s loss of tracking showed that a timed model
+does assemble features from neighbouring frames (PROGRESS §5.1). Both
+routes need the scale of time; only the first is what the paper calls a
+conversion. R1 as scored cannot tell them apart.
+
+- Test, no GPU: the last token of a clip has no later token, so for a
+  pair shorter than 0.25 s the frame it needs is not in the clip.
+  `reanalyse` now also scores R1 and R2 on the first token, the middle
+  tokens (2 to 7) and the last token of every clip. A run from now on
+  saves each row's place; for the files already on disk `--davis` rebuilds
+  it from the frame counts (refused if the row counts do not fit). The
+  moving-token rule is that of the whole set.
+- The first token is the control for being at the edge of a clip: it has
+  less context, like the last, but its later neighbour exists. Meta is the
+  control for the instrument: it cannot look anything up by time.
+- Prediction, written before it is run. Meta: R1 of the three places
+  within 0.03 of each other. `w14` at epochs 30 and 60: the last token's
+  R1 is above the middle tokens' by 0.03 to 0.15, and the first token's is
+  within 0.03 of the middle: some lookup, not most of it. Reason for not
+  expecting more: where a conversion is needed only 17 to 29% of tokens
+  read 0.25 s, and a working lookup would put seven tokens of eight there.
+- What each outcome means. Last minus middle below 0.05 (after
+  subtracting Meta's own gap): lookup is not the route in this test, and
+  the limitation is closed. Above 0.15: lookup is a large part, the word
+  "conversion" is withdrawn for R1, and the claim becomes "the feature
+  uses the scale of time". In between: reported as measured, with the
+  last-token slope as the bound on conversion proper.
+- Limits. The last token is scored only in clips where its 0.5 s
+  candidate exists, so it has fewer tokens. A token can also look
+  backward (the previous token's frames), which this does not test; a
+  clip of one token, or tokens 1/3 s apart, would, and needs the GPU.
+
+### 2026-12-13, what the two independent reviews found in the records
+
+An audit of every number in the paper (about 367) against this file and
+PROGRESS found no mistranscribed number and ten wrong statements built on
+correct numbers; a hostile review recommended rejection. Corrections made
+to this file as a result:
+
+- The interval of the slope `ahead` in C for `w14` (S2 table) is 0.86
+  [0.83, 0.88], from the run log; the table had no interval.
+- The R2 values at epochs 10 and 20 of the first run (0.12 [0.11, 0.13]
+  and 0.42 [0.40, 0.44]) were in PROGRESS §5.3 only; added to the table.
+- Not corrected, on record as limits of what was run: the 15-cell R2 is
+  recorded here and was missing from the paper (now reported); the S2
+  result is one run at epoch 30; W3 (pairs above 0.25 s) is untested; the
+  guard against a prior indexed by the claimed interval (§5) is R3, which
+  is not built.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -626,6 +890,156 @@ and 1/6 s is 0.167 s in all three. Both failures against the lines stand
 and are a property of the recipe at 30 epochs, not of one run. The three
 start from the same released weights; the seed changes the order of the
 data and the masks.
+
+### Tracking and the rendered velocity test on the three seeds of `w14` (read 2026-12-13)
+
+Epoch 30. Test N (§9): the mean over seeds must be within 1.0 of Meta on
+each format.
+
+| Run | F0 | F3 | F5 | Slope, pan | Slope, object | Error at the fitted spacing, pan |
+|---|---|---|---|---|---|---|
+| `w14` (first seed) | 68.4 | 68.3 | 68.7 | −0.14 to −0.01 | −0.07 to 0.10 | 0.31 to 0.35 |
+| `w14` seed 1239 | 68.5 | 68.3 | 68.6 | −0.15 to −0.01 | −0.08 to 0.10 | 0.31 to 0.35 |
+| `w14` seed 2239 | 68.3 | 68.6 | 68.6 | −0.16 to −0.02 | −0.07 to 0.10 | 0.31 to 0.34 |
+| Mean of the three | 68.4 | 68.4 | 68.6 | | | |
+| Meta | 68.9 | 69.1 | 69.3 | 0.72 to 0.79 | 0.71 to 0.80 | 0.30 to 0.49 |
+
+**Test N passes**: the means are 0.5, 0.7 and 0.7 below Meta. The rendered
+slopes of the three seeds agree to 0.02. W6 (one run) is closed for `w14`
+at epoch 30; `w12` and `w9` are still one run each.
+
+### R1 and R2 on the continuation of `w14` to epoch 60, 2026-12-12 (commit `3ac5419`)
+
+`w14-warm-canonical-instant-e60`: `w14` resumed from epoch 30, nothing
+changed. Validity gate 90 to 92%. Epochs 10 to 30 are the first run.
+
+| Epoch | R1 | R2 (11 cells) | R2 (15 cells) | Median reading at δ = 1/24, 1/12, 1/6, 1/4 s | Tokens reading 0.25 s at those δ, % |
+|---|---|---|---|---|---|
+| 10 | 0.80 [0.76, 0.82] | 0.12 [0.11, 0.13] | – | – | – |
+| 20 | 0.39 [0.37, 0.42] | 0.42 [0.40, 0.44] | – | – | – |
+| 30 | 0.24 [0.22, 0.27] | 0.52 [0.49, 0.54] | 0.54 | 0.167, 0.167, 0.167, 0.25 | 20, 17, 19, 88 |
+| 40 | 0.19 [0.17, 0.21] | 0.57 [0.54, 0.59] | 0.59 | 0.167, 0.167, 0.167, 0.25 | 24, 20, 21, 90 |
+| 50 | 0.16 [0.14, 0.18] | 0.60 [0.58, 0.63] | 0.63 | 0.167, 0.167, 0.167, 0.25 | 26, 22, 22, 91 |
+| 60 | 0.14 [0.12, 0.15] | 0.64 [0.61, 0.66] | 0.66 | 0.25, 0.167, 0.167, 0.25 | 29, 24, 24, 92 |
+
+Against what was written before the run:
+
+- Stop rule (epoch 40): not met; R1 0.19 is below 0.24 and R2 0.57 above
+  0.52.
+- Prediction for epoch 60 (R1 0.15 to 0.20, R2 0.55 to 0.60): both are a
+  little better than predicted (0.14, 0.64). The gain per ten epochs did
+  not shrink to a third each time, as the prediction assumed: R2 gained
+  0.05, 0.03, 0.04.
+- R1 line (slope ≤ 0.20 and median reading 0.25 s at every δ): the slope
+  passes from epoch 40 on; the median condition fails at two of four δ at
+  epoch 60 (three of four before). **R1 still fails as a whole.**
+- R2 line ([0.80, 1.20]): **fails** (0.64), still rising.
+
+Both numbers were still moving at epoch 60. The readings stay spread: at
+most 29% of the moving tokens read exactly 0.25 s off a pair that is not
+0.25 s.
+
+Tracking and the rendered velocity test at epoch 60 (run 2026-12-12):
+
+| | Epoch 30 | Epoch 60 | Meta |
+|---|---|---|---|
+| Tracking F0 / F3 / F5 | 68.4 / 68.3 / 68.7 | 68.4 / 68.2 / 68.7 | 68.9 / 69.1 / 69.3 |
+| Velocity slope, pan | −0.14 to −0.01 | −0.10 to 0.00 | 0.72 to 0.79 |
+| Velocity slope, object | −0.07 to 0.10 | −0.15 to 0.09 | 0.71 to 0.80 |
+| Error at the fitted spacing, pan (octaves) | 0.31 to 0.35 | 0.32 to 0.35 | 0.30 to 0.49 |
+| Fitted at 1/4 s, used at 1/24 s; the reverse | 0.43; 0.45 | 0.46; 0.48 | 1.89; 2.11 |
+
+Tracking is within 1 point of Meta in every format (−0.5, −0.9, −0.6) and
+unchanged from epoch 30: the gain in R1 and R2 cost nothing there. The
+rendered test does not move: it was already at a velocity code at epoch
+30 and does not separate epoch 30 from epoch 60. Real video does.
+
+### V0, S1 and S2, 2026-12-12 (commit `3120a10`, epoch 30 of each run)
+
+Meta, `w12`, `w9`, `w14`; 24 test videos; 56,446 moving tokens.
+
+| | Meta | `w12` | `w9` | `w14` | Against what was written |
+|---|---|---|---|---|---|
+| Harness check: slope `ahead` in A (on record 0.86, 0.71, 0.81, 0.24; ± 0.03) | 0.87 | 0.72 | 0.81 | 0.24 | pass |
+| S1 gate: order share in B at 0.25 s (gate ≥ 0.70, predicted ≥ 0.80) | 97.0% | 97.4% | 96.1% | 97.8% | pass, as predicted |
+| V0: slope, A minus B (predicted within 0.05) | −0.01 [−0.01, 0.00] | −0.01 [−0.02, 0.00] | 0.00 [−0.01, 0.00] | +0.01 [−0.01, +0.02] | as predicted |
+| V0: direction share, A minus B's mirrored, largest of four δ, points (predicted within 5) | −0.8 | −0.5 | −0.8 | +0.2 | as predicted |
+
+V0: R1 is the same on the videos played backward (`w14`: 0.24 both ways).
+`w14` does not differ from Meta here, so its conversion does not lean on
+anything that differs between the two directions of real video.
+
+S2, C minus B on the same tokens, at δ = 1/24, 1/12, 1/6, 1/4 s:
+
+| | `w9` | `w14` |
+|---|---|---|
+| Order share, points | −3.5, −1.8, −0.7, −0.7 | **+24.0, +10.5**, +2.5, −0.8 |
+| Direction share, points | +3.1, +2.8, +2.2, +2.2 | **−9.5**, 0.0, +0.2, +1.3 |
+| Order coordinate | −0.04, −0.03, −0.02, −0.02 | **+0.24**, +0.07, +0.03, −0.07 |
+| Mean distance to the order shown, B → C | 101 → 101, 96 → 98, 93 → 96, 94 → 97 | 138 → 63, 119 → 85, 83 → 72, 58 → 65 |
+| Mean distance to the other order, B → C | 136 → 132, 157 → 154, 180 → 178, 197 → 195 | 154 → 102, 149 → 125, 149 → 143, 181 → 173 |
+| Slope `ahead` (as shown): B, C | 0.81, 0.83 | 0.24, **0.86** [0.83, 0.88] |
+| Reads the pair shown, %: B | 65, 69, 74, 79 | 8, 16, 54, 87 |
+| Reads the pair shown, %: C | 66, 69, 75, 80 | 74, 47, 71, 86 |
+
+- `w9`: every difference is inside the band (±5 points, ±0.10). The sign
+  of the clock changes nothing, **as predicted**. The small drift towards
+  the other order (intervals exclude 0) is far below the band.
+- `w14`: **the prediction was wrong.** The differences are far outside the
+  band at short pairs. None of the four rows written before the run
+  describes what happens: the coordinate rises instead of falling (not
+  "turns round"), the direction share does not rise, and the distance to
+  the order shown falls instead of growing (not "breaks"). Under a
+  decreasing clock `w14` stops converting and reports the pair it is
+  shown: slope 0.86 (Meta: 0.87), 74% at the pair shown at 1/24 s
+  (Meta in B: 76%), under 2% at any 0.25 s candidate. The coordinate and
+  the order share rise because in B the feature has been moved away from
+  the token's own frames, towards the 0.25 s pair, and in C it has not.
+- So the conversion is switched by the clock, and only by a clock of the
+  kind seen in training. A negative interval is not read by its size
+  (which would have left B and C alike) and does not damage the feature;
+  the model falls back to the displacement code it started from. Likely
+  cause, not tested: the interval input lies outside every value trained,
+  and the learned conversion is a departure from Meta's weights that such
+  an input does not trigger.
+- The level signed off first (direction share ≤ 0.30 in C) holds for both
+  (`w9` 5.5 to 12.8%, `w14` 3.0 to 12.4%); it carries no claim (§11).
+- What follows for the claim: "motion per fixed interval" holds for
+  increasing clocks only. Prop. 1 at c = −1 asks for v under the true
+  decreasing clock; `w14` gives the displacement of the pair shown. This
+  is what `w16` would train. Decision on `w16`: open.
+
+### Compute per update, read 2026-12-13
+
+Medians of `iter-time(ms)` and `gpu-time(ms)` in `log_r0.csv` of each run
+folder, pasted from the server. No line and no prediction: a measurement
+for the paper.
+
+| Run | Wall, ms | GPU, ms |
+|---|---|---|
+| `w0-warm-control`; seed 1239 | 1892; 1716 | 1626; 1460 |
+| `w10-warm-anchored` | 1834 | 1579 |
+| `w8-warm-varied`; `w9-warm-varied-timed` | 1806; 1809 | 1550; 1553 |
+| `w13-warm-canonical-fixed` | 2019 | 1633 |
+| `w14-warm-canonical-instant`; seeds 1239, 2239; `-e60` | 1955; 1946, 1912; 1948 | 1571; 1562, 1528; 1565 |
+| `w14-...-e90`, first 1,838 updates | 1888 | 1506 |
+| `w11-warm-canonical-timed`; `w12-warm-canonical` | 3044; 3251 | 2588; 2799 |
+
+- `w14` against the unchanged recipe (`w0`): about 7% more wall time per
+  update (mean of four runs against the mean of two), nothing measurable
+  on the GPU. The two `w0` runs are 10% apart, more than the difference,
+  so the statement is "under 10%". 9,000 updates: 4.9 h against 4.3 to
+  4.7 h.
+- The added time is outside the GPU: about 385 ms for `w14` and `w13`
+  against about 260 ms for `w0` and `w10`. Attributed to decoding the
+  further frame of each canonical pair; not measured apart.
+- With canonical targets the teacher's pass replaces the moving-average
+  encoder's target pass (`train.py`, `forward_target`; checked in the
+  code), which is why the GPU time does not rise.
+- `w11` and `w12` took about 60% longer per update than `w14`. **Not
+  explained.** Whether another job shared the GPU is not known. These two
+  times are used in no cost claim and no cause is stated.
+- Peak memory is not in these files.
 
 ## 12. Order and cost
 

@@ -78,7 +78,15 @@ class TestSettings(unittest.TestCase):
     def test_values_and_checks(self):
         settings = intervals.resolve_interval_settings({"interval_sampling": "varied", "fps": 4})
         # canonical_s: no canonical frames unless the run asks (test_vjepa3_canonical.py)
-        self.assertEqual(settings, dict(SETTINGS, canonical_s=None, p_clock=0.0, clock_max=2.0))
+        self.assertEqual(settings, dict(SETTINGS, canonical_s=None, p_clock=0.0, clock_max=2.0, p_reverse=0.0))
+        signed = intervals.resolve_interval_settings(
+            {"interval_sampling": "varied", "fps": 4, "interval_p_reverse": 0.5}
+        )
+        self.assertEqual(signed["p_reverse"], 0.5)
+        unset = intervals.resolve_interval_settings(
+            {"interval_sampling": "varied", "fps": 4, "interval_p_reverse": None}
+        )
+        self.assertEqual(unset["p_reverse"], 0.0)
         for bad in (
             {"interval_sampling": "random", "fps": 4},
             {"interval_sampling": "varied"},
@@ -90,6 +98,14 @@ class TestSettings(unittest.TestCase):
             {"interval_sampling": "varied", "fps": 4, "interval_p_clock": 0.5, "interval_clock_max": 0.5},
             {"interval_sampling": "reference", "fps": 4, "interval_p_clock": 0.5},
             {"interval_sampling": "varied", "fps": 4, "interval_clock_max": 0},
+            {"interval_sampling": "varied", "fps": 4, "interval_p_reverse": 1.5},
+            {"interval_sampling": "varied", "fps": 4, "interval_p_reverse": -0.1},
+            {"interval_sampling": "reference", "fps": 4, "interval_p_reverse": 0.5},
+            {"interval_sampling": "varied", "fps": 4, "interval_p_reverse": 0.5, "interval_p_clock": 0.5},
+            # an option of the interval sampler without the sampler is refused, not ignored
+            {"interval_sampling": "none", "fps": 4, "interval_p_reverse": 0.5},
+            {"fps": 4, "interval_p_reverse": 0.5},
+            {"interval_sampling": "none", "fps": 4, "interval_p_clock": 0.5},
         ):
             with self.assertRaises(ValueError, msg=str(bad)):
                 intervals.resolve_interval_settings(bad)
@@ -166,7 +182,8 @@ class TestSampleClip(unittest.TestCase):
     def test_the_three_kinds_and_their_shares(self):
         clips = self._draw()
         kinds = [kind for _, _, kind in clips]
-        self.assertEqual(sorted(set(kinds)), sorted(intervals.KINDS))
+        # no clip is shown backward unless data.interval_p_reverse asks (test_vjepa3_canonical.py)
+        self.assertEqual(sorted(set(kinds)), sorted(set(intervals.KINDS) - {"reversed"}))
         self.assertAlmostEqual(kinds.count("reference") / len(kinds), 0.25, delta=0.03)
         self.assertAlmostEqual(kinds.count("static") / len(kinds), 0.25, delta=0.03)
         seen_pairs, seen_tokens = set(), set()

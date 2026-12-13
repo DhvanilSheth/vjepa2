@@ -184,6 +184,14 @@ INSTANT = {"loss.canonical_instant": True}
 # on: the same frames, described as a scene c times slower.  c = 1 is among
 # the draws, so 43% of the free clips end up rescaled.  0.5 is not tuned.
 CLOCK = {"data.interval_p_clock": 0.5}
+# SIGNED (after the sign tests, V3_STRING/EVAL_PROTOCOL.md 11a): given a
+# backward clip with its true, decreasing times, w14 stops converting and
+# returns the displacement of the pair shown (slope 0.86 against 0.24).  Here
+# a free clip is, with probability 0.5, shown backward with its true times
+# (25% of all clips); its target stays the frozen encoder's feature of the
+# pair 0.25 s on in the video as filmed, from the frame the token shows
+# first.  Every (frame, time) the model gets is true.  0.5 is not tuned.
+SIGNED = {"data.interval_p_reverse": 0.5}
 FIXED = {"data.interval_sampling": "reference"}
 
 # name -> (what it tests, can the encoder be loaded from a 2.1 checkpoint, overrides)
@@ -363,6 +371,15 @@ ARMS = {
         "0.52). Compare with w14-warm-canonical-instant at the same number of updates.",
         True,
         dict(WARM_START, **VARIED, **TIMED, **ANCHORED, **CANONICAL, **INSTANT, **CLOCK),
+    ),
+    "w16-warm-canonical-signed": (
+        "After the sign tests: w14-warm-canonical-instant with one change. Half of the free "
+        "clips are shown backward with their true, decreasing times; the target stays the "
+        "pair 0.25 s on as filmed. Tests whether the code then describes the scene the same "
+        "way under a clock of either sign (S2 of EVAL_PROTOCOL.md; w14 stops converting). "
+        "Compare with w14-warm-canonical-instant at the same number of updates.",
+        True,
+        dict(WARM_START, **VARIED, **TIMED, **ANCHORED, **CANONICAL, **INSTANT, **SIGNED),
     ),
 }
 

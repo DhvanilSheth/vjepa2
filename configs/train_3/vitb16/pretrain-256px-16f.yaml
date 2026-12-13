@@ -37,6 +37,9 @@ data:
   interval_max_spacing_s: 0.5
   interval_p_clock: 0.0
   interval_clock_max: 2.0
+  #    interval_p_reverse: share of the free clips shown backward with their
+  #      true times, which then decrease (0 = off).
+  interval_p_reverse: 0.0
   #    canonical_interval_s: the interval of the canonical pair; read only
   #    when loss.canonical_targets is on.
   canonical_interval_s: 0.25

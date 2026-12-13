@@ -57,6 +57,21 @@ clips are those of the runs before it.  A draw may land on k = canonical
 step, the true clock: at 0.5 and 24 fps, 43% of the free clips (21% of all
 clips) end up with c != 1.
 
+`data.interval_p_reverse` (signed spacing, arm w16; needs a model that takes
+frame times; EVAL_PROTOCOL.md section 11, S2 and S4).  A free clip is, with
+this probability, shown backward with its true times: the frames of a free
+clip in reverse order, so the times it reports decrease.  Every (frame, time)
+the model receives is true.  A token of such a clip shows the frames
+(a, a - pair) with the interval -pair, and neighbouring tokens are a negative
+spacing apart.  Its canonical frame does not change meaning: it is the frame
+the canonical interval after a, the frame the token shows first, in the video
+as filmed.  The target is therefore a pair that runs forward in the scene,
+and the student has to read the sign of the interval to produce it: frames
+played backward at interval -D show the displacement of a scene moving the
+other way, and only the clock says which it is.  0 (the default) draws
+nothing extra: the clips are those of the runs before it.  Kind "reversed".
+Not combined with `interval_p_clock`.
+
 Times are frame index / frame rate, in seconds, relative to the clip's first
 frame (times the clip's clock factor, when it has one).  That is exact for constant-frame-rate files (SA-V is 24 fps
 throughout); a variable-frame-rate file would need its per-frame timestamps.
@@ -69,7 +84,7 @@ import math
 import numpy as np
 
 SAMPLING_MODES = ("none", "reference", "varied")
-KINDS = ("reference", "static", "free")
+KINDS = ("reference", "static", "free", "reversed")
 
 
 class ClipTooShort(ValueError):
@@ -85,6 +100,9 @@ def resolve_interval_settings(cfgs_data, canonical=False):
     if mode not in SAMPLING_MODES:
         raise ValueError(f"data.interval_sampling must be one of {SAMPLING_MODES}, got {mode!r}")
     if mode == "none":
+        for key in ("interval_p_clock", "interval_p_reverse"):
+            if float(cfgs_data.get(key, 0.0) or 0.0) > 0:
+                raise ValueError(f"data.{key} needs data.interval_sampling 'varied'")
         return None
     settings = {
         "mode": mode,
@@ -96,12 +114,19 @@ def resolve_interval_settings(cfgs_data, canonical=False):
         "canonical_s": float(cfgs_data.get("canonical_interval_s", 0.25)) if canonical else None,
         "p_clock": float(cfgs_data.get("interval_p_clock", 0.0) or 0.0),
         "clock_max": cfgs_data.get("interval_clock_max", 2.0),
+        "p_reverse": float(cfgs_data.get("interval_p_reverse", 0.0) or 0.0),
     }
     settings["clock_max"] = 2.0 if settings["clock_max"] is None else float(settings["clock_max"])
     if not 0 <= settings["p_clock"] <= 1 or settings["clock_max"] < 1:
         raise ValueError("need 0 <= interval_p_clock <= 1 and interval_clock_max >= 1")
     if settings["p_clock"] > 0 and mode != "varied":
         raise ValueError("data.interval_p_clock needs data.interval_sampling 'varied'")
+    if not 0 <= settings["p_reverse"] <= 1:
+        raise ValueError("need 0 <= interval_p_reverse <= 1")
+    if settings["p_reverse"] > 0 and mode != "varied":
+        raise ValueError("data.interval_p_reverse needs data.interval_sampling 'varied'")
+    if settings["p_reverse"] > 0 and settings["p_clock"] > 0:
+        raise ValueError("data.interval_p_reverse and data.interval_p_clock are not combined")
     if canonical and settings["canonical_s"] <= 0:
         raise ValueError("data.canonical_interval_s must be > 0")
     if settings["reference_fps"] is None:
@@ -175,7 +200,8 @@ def clock_steps(pair, canonical, max_pair, clock_max):
 
 def sample_clip(n_video, fps, fpc, tubelet_size, settings, rng):
     """Draw one clip.  Returns (frame numbers [fpc], times in seconds [fpc]
-    relative to the first frame, kind).
+    relative to the first frame, kind).  A "reversed" clip's frame numbers
+    and times decrease.
 
     With canonical frames on, every token's first frame is at least
     `canonical_step` frames before the video's last, or ClipTooShort is
@@ -193,6 +219,7 @@ def draw_clip(n_video, fps, fpc, tubelet_size, settings, rng):
     reference_step = max(1, math.ceil(fps) // int(settings["reference_fps"]))
     canonical = canonical_step(fps, settings)
     target = canonical
+    backward = False
 
     def reference():
         n_usable = n_video
@@ -227,9 +254,15 @@ def draw_clip(n_video, fps, fpc, tubelet_size, settings, rng):
                 low, high = clock_steps(pair, canonical, max_pair, settings["clock_max"])
                 if low <= high:
                     target = log_uniform_int(low, high, rng)
+            # -- signed spacing: the clip is shown backward with its true times
+            p_reverse = settings.get("p_reverse", 0.0)
+            backward = p_reverse > 0 and rng.random() < p_reverse
         if pair is not None:
             within = (tubelet_size - 1) * pair  # frames one token spans beyond its first
-            reach = max(within, target)  # frames the last token needs after its first
+            # frames needed after the first frame of the token latest in the
+            # video.  Shown backward, a token's first frame is its latest, and
+            # its canonical frame lies `target` frames after that one.
+            reach = within + target if backward else max(within, target)
             # the longest token stride this video allows
             fits = (n_video - 1 - reach) // max(1, n_tokens - 1)
             # ... and the longest whose reported spacing stays within max_token
@@ -239,7 +272,7 @@ def draw_clip(n_video, fps, fpc, tubelet_size, settings, rng):
             if fits < lowest:
                 pair = None  # too short for this draw: fall back to 2.1's choice, which pads
         if pair is None:
-            target = canonical
+            target, backward = canonical, False
             indices, kind = reference()
         else:
             token = log_uniform_int(lowest, min(longest, fits), rng)
@@ -247,6 +280,8 @@ def draw_clip(n_video, fps, fpc, tubelet_size, settings, rng):
             start = int(rng.integers(0, n_video - span))
             indices = strided_indices(start, n_tokens, tubelet_size, pair, token)
             kind = "static" if pair == 0 else "free"
+            if backward:
+                indices, kind = indices[::-1].copy(), "reversed"
     times = (indices - indices[0]) / float(fps)
     if target != canonical:
         times = times * (canonical / target)
@@ -256,7 +291,8 @@ def draw_clip(n_video, fps, fpc, tubelet_size, settings, rng):
 def canonical_indices(indices, fps, tubelet_size, settings, step=None):
     """Frame numbers of the canonical frames of a clip: one per token, `step`
     frames after the token's first frame (`canonical_step` unless the clip's
-    clock was rescaled: `draw_clip`)."""
+    clock was rescaled: `draw_clip`).  "After" is in the video as filmed, also
+    for a clip shown backward, whose tokens' first frames are their latest."""
     return indices[::tubelet_size] + (canonical_step(fps, settings) if step is None else step)
 
 
@@ -293,12 +329,22 @@ def timing_item(times, kind):
     return [times, np.full(len(times), int(kind == "reference"), dtype=np.int64)]
 
 
-def timing_summary(frame_times, tubelet_size):
+def timing_summary(frame_times, tubelet_size, signed=False):
     """For a batch of frame times [B, T] (a tensor): the mean interval inside
     a token, the mean spacing between neighbouring tokens, both in seconds,
-    and the share of clips whose tokens are static."""
+    and the share of clips whose tokens are static.
+
+    signed: the batch may hold clips shown backward (`interval_p_reverse`),
+    whose intervals and spacings are negative and cancel those of the forward
+    clips in the two means.  Three more values are then returned: the mean
+    sizes of the interval and of the spacing, and the share of clips shown
+    backward."""
     grouped = frame_times.reshape(frame_times.shape[0], -1, tubelet_size).float()
     pair = grouped[:, :, -1] - grouped[:, :, 0]
     spacing = grouped[:, 1:, 0] - grouped[:, :-1, 0]
     static = (pair.abs().amax(dim=1) == 0).float().mean()
-    return float(pair.mean()), float(spacing.mean()), float(static)
+    summary = (float(pair.mean()), float(spacing.mean()), float(static))
+    if signed:
+        backward = (pair[:, 0] < 0).float().mean()
+        summary += (float(pair.abs().mean()), float(spacing.abs().mean()), float(backward))
+    return summary

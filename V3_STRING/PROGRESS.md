@@ -1,6 +1,6 @@
 # V-JEPA 3: progress record
 
-Last updated: 2026-12-09.
+Last updated: 2026-12-13.
 
 **Name.** The method and the paper are called τ-JEPA ("tau-jepa"), decided
 2026-12-09. The code keeps its `vjepa_3` paths.
@@ -23,6 +23,9 @@ Related documents:
 
 ## 1. Where we stand
 
+Status on 2026-12-13. Every number is in `EVAL_PROTOCOL.md` §11a with its
+line and its prediction; the paper (`paper/`) carries the same numbers.
+
 **Goal.** Make V-JEPA 2.1 understand and encode time better. Tracking is a
 secondary check, not the measure of success.
 
@@ -30,62 +33,146 @@ secondary check, not the measure of success.
 how far apart in time they are. It therefore encodes how far things moved
 between frames (displacement), not how fast they move (velocity).
 
-**The result (2026-12-11, one run per arm).** `w14` encodes velocity and
-keeps tracking. Its score is −0.14 to −0.01 on pan and −0.07 to 0.10 on
-object (0 is velocity, 1 is displacement; Meta: 0.75), with the error at
-the fitted spacing unchanged (0.31 to 0.35 octaves). Tracking is 68.4,
-68.3 and 68.7, against Meta's 68.9, 69.1 and 69.3.
+**The method (`w14`, τ-JEPA).** Time supplied; the target is a frozen copy
+of Meta's encoder on two frames a fixed 0.25 s apart; a frame fed twice
+keeps a one-frame target.
 
-How it got there:
+**What is established.**
 
-| Step | Arm | Score (pan) | Tracking (one frame) |
+| Claim | Test | Result | Runs |
 |---|---|---|---|
-| Meta's model | – | 0.72 to 0.79 | 68.9 |
-| Time supplied, spacing varied | `w9` | 0.30 to 0.34 | 67.8 |
-| Targets at a fixed 0.25 s interval | `w11` | −0.03 to 0.06 | 62.5 |
-| A frame fed twice keeps a one-frame target | `w14` | −0.14 to −0.01 | 68.4 |
+| Meta's model is a displacement code | rendered speed test; R1 on real video | slope 0.71 to 0.80; R1 0.86 | 1 model |
+| Time alone is not enough | `w9`: rendered; R1; R2 | 0.30 to 0.37; 0.81; 0.07 | 1 run |
+| The target without time fails, as predicted | `w12`: rendered; R1 | 0.70 to 0.83; 0.71 | 1 run |
+| `w14` is a speed code on rendered motion | rendered speed test | −0.16 to 0.10 over three seeds | 3 seeds |
+| `w14` keeps per-frame features | tracking, three formats | mean 0.5 to 0.7 below Meta; line (1.0) passes | 3 seeds |
+| The conversion is the same on video played backward | V0 | slope differs by at most 0.01 | 1 run per model |
 
-The same targets without supplied time (`w12`) stay at 0.75, as predicted.
-The anchor keeps tracking at Meta's level while training on top of Meta's
-weights (68.9, against 66.0 without it).
+**What is partial or failed (pre-registered lines).**
 
-**Not shown.** Tracking is kept, not improved: no run beats Meta on it.
-Every number is one run. The velocity test is synthetic, and on real video
-the conversion is partial: `w14` fails both pre-registered lines of the
-real-video test (section 5.3).
+| Test | Line | `w14` at epoch 30 (three seeds) | At epoch 60 (one run) | Verdict |
+|---|---|---|---|---|
+| R1, conversion on real video | slope ≤ 0.20 and median reading 0.25 s at every pair | 0.24, 0.25, 0.25; median 0.167 s at three of four pairs | 0.14; median 0.167 s at two of four | fails (slope part passes from epoch 40) |
+| R2, follows a false clock | 0.80 to 1.20 | 0.52, 0.52, 0.52 | 0.64 | fails |
+| S2, decreasing clock | predicted: no change | conversion stops: slope 0.86 against 0.24 | not scored | prediction wrong; claim holds for increasing clocks only |
 
-**Running now** (2026-12-11). Nothing.
+Tracking and the rendered test at epoch 60 are unchanged from epoch 30.
 
-**Next (agreed 2026-12-11).**
+**Where the paper stands with a reviewer (2026-12-13).** An independent
+hostile review of the draft recommended rejection, 2 of 6. Its reasons,
+in its order, with what was done:
 
-0. Evaluation on real video, to the protocol in `EVAL_PROTOCOL.md` (signed
-   off 2026-12-11; predictions and pass lines fixed before any run). Tests
-   R1 and R2 were run on 2026-12-11: **`w14` fails both** (R1 0.24 against
-   ≤ 0.20, R2 0.52 against 0.80 to 1.20), the controls pass (section 5.3).
-   The conversion was still being learned at epoch 30 (R1 0.80, 0.39, 0.24
-   at epochs 10, 20, 30). Two more seeds of `w14` (1239, 2239), scored
-   2026-12-12, give R1 0.25 and R2 0.52 each: the result is the recipe's,
-   not one run's (protocol section 11a). Next: continue `w14` unchanged
-   to epoch 60, scored at epochs 40, 50, 60; then R3. The clock-rescaling arm (`w15`)
-   was built and withdrawn before any run (section 5.3). Added 2026-12-12
-   (protocol section 11): a compression control (C0), a reversal check
-   (V0) and a tier on the sign of the clock (S1 to S3, no training; `w16`
-   proposed). Built 2026-12-12 (`clocksign.py`, `arrow.py`,
-   `scripts/encode_frame_copies.py`, `scripts/unpack_frame_parquet.py`;
-   README section 9.16); not yet run on a real model. Two build reviews
-   changed the design: the direction share is passed by an encoder blind
-   to frame order, so S1 is now a gate on a new order share and S2 is
-   read on differences between the two clocks over the same frames; the
-   COCOCHAOS prediction without compression was void (protocol section
-   11, "while building C0, V0 and S1 to S3").
-1. Close these findings when the two repeat runs of `w14` (seeds 1239 and
-   2239) are scored: fill the replication paragraph of the paper.
-2. Paper: all sections are drafted in `paper/` (not compiled; the
-   bibliography entries added on 2026-12-11 are from memory and need
-   checking).
-3. New direction, to be designed before any code: training from random
-   weights with time as an input and without Meta's teacher, on a small
-   test bench where a model trains in under an hour (section 6.1).
+| # | Objection | State |
+|---|---|---|
+| 1 | The real-video claim fails our own lines, the run is unfinished, and no ceiling says whether the lines can be reached | true; e90 running; floor test not built |
+| 2 | R1 is the training loss on held-out video, with the teacher as reference and as the judge of which tokens move | true; now said in the paper; only R3 answers it |
+| 3 | The model may look the later frame up in the next token instead of converting | open; test built (`reanalyse` by place), no GPU, not run |
+| 4 | The rendered headline is narrow: untimed rows cannot pass by Prop. 1, intervals are trained ones, translation only, slope not calibrated | true; now said; B and an oracle calibration not built |
+| 5 | Title, abstract and conclusion claimed more than shown | fixed in the text (below) |
+| 6 | "Pre-registered" is our own editable file; later tests were written after the first results | wording fixed; the failed `w9` clock prediction (0.68 against 0.07) now reported |
+| 7 | No task gains, and "released features plus log δ at the readout" does the same with no training | true; now a stated limitation; needs U |
+| 8 | Controls are single runs; seeds share initial weights; one dataset; one backbone | true |
+| 9 | Missing arms: teacher shown the student's own pair; λ = 0; another δ*; flow baseline | not run |
+| 10 | The conversion is a switch on the interval input, not a function of time | S2 says so for negative clocks; `w16` built; clocks beyond the range not run |
+
+The same day an audit of about 367 numbers in the paper against the
+records found no mistranscribed number and ten wrong statements on correct
+numbers (for example "less than half of the way" for 0.75 → 0.33, and
+"both miss the lines (0.20 and 0.80)" beside a slope of 0.14). All ten are
+corrected. A search for prior work found nothing that makes the
+identifiability argument or uses a fixed-interval target; four works are
+now positioned in related work (DINO-world, RAR, Seeing Fast and Slow,
+The Pulse of Motion).
+
+**What would change the verdict, in order of value per GPU hour.**
+
+| # | Experiment | Trains? | Cost | Built? |
+|---|---|---|---|---|
+| 1 | R1 and R2 by place in the clip (conversion or lookup) | no | minutes, no GPU | yes |
+| 2 | R1 on the DAVIS-2016 videos alone (documented frame rate) | no | minutes, no GPU | yes |
+| 3 | R3: TAP-Vid-DAVIS point tracks, readout fitted at one interval and used at others | no | about 1 h per model; 1.7 GB download | no |
+| 4 | A task where the unit of time matters, against Meta and against Meta plus log δ at the readout | probes only | hours to days | not designed |
+| 5 | Floor: best prediction of the 0.25 s teacher feature from frozen Meta features with time | small head | hours | no |
+| 6 | Rendered boundary: untrained intervals, rotation, zoom, two motions, blur; oracle calibration of the slope | no | hours | no |
+| 7 | Prior check for R2: references taken from another token | no | minutes per model | no |
+| 8 | C0; V0, S1, S2 at epoch 60 and 90 | no | minutes per model | yes |
+| 9 | `w16` (signed spacing) | yes | about 5 h | yes |
+| 10 | Arms: teacher on the student's own pair; λ = 0; δ* other than 0.25 s | yes | about 5 h each | no |
+| 11 | Seeds for `w9` and `w12`; ViT-L | yes | days | configs exist |
+| 12 | R1 and R2 on video with a known frame rate that is not DAVIS (GoPro 240 fps, every tenth frame) | no | 38 GB download; minutes per model | no |
+
+**Compute** (protocol §11a, read 2026-12-13). `w14` takes under 10% more
+wall time per update than the unchanged recipe (1.91 to 1.96 s against
+1.72 to 1.89 s; 4.9 h for 9,000 updates) and the same time on the GPU.
+`w11` and `w12` were about 60% slower and this is not explained; their
+times are used in no claim. In the paper (`sec/time.tex`, Compute).
+
+**Not shown.**
+
+- Tracking is kept, not improved: no run beats Meta on it.
+- No task is shown to benefit from a code of speed.
+- The real-video test uses the teacher's features as its reference. A
+  test against labels neither we nor the teacher made (R3) is not built.
+- Whether video compression plays a part (C0) is not measured.
+- `w12` and `w9` are one run each. Only ViT-B has been trained.
+- Training from random weights, without Meta's teacher, is untried.
+
+**Running now** (started 2026-12-13). `w14-warm-canonical-instant-e90`:
+the epoch-60 run continued unchanged to epoch 90. Prediction on record: R1
+0.10 to 0.12, R2 0.70 to 0.76, neither line met.
+
+**Tests, by state.**
+
+| Test | What it answers | State | Needs |
+|---|---|---|---|
+| R1, R2 at epochs 70, 80, 90 | does the curve flatten | waiting for the run | scoring, minutes |
+| `w16`, signed spacing | does the code hold for a clock of either sign | built and independently reviewed 2026-12-13 (protocol §11; README §9.17): no defect in the sampler or the loss; the first launch recipe was wrong and is replaced; 13 test gaps closed. Not run. A pass would show the direction of the clock across the clip, not the sign inside a token | a push, about 5 h of training, scoring |
+| V0, S1, S2 at epoch 60 | is the sign result the same after more training | not run | minutes |
+| C0, compression control | does R1 change on frames that went through a video codec | built, not run | about 25 GB of disk, minutes per model |
+| S3, forward against backward probes | does the method add or remove a direction cue | built, not run | two downloads (AoT-CF, COCOCHAOS) |
+| R1, R2 by place in the clip | does the model convert, or look the frame up in the next token | built 2026-12-13, not run | no GPU; the saved `_tokens.npz` files and a push |
+| R1 on DAVIS-2016 videos only | does the result rest on the 24 fps assumption | built 2026-12-13, not run | no GPU; the same files |
+| R3, human point tracks | the same claim against labels the teacher did not make | not built | one download (TAP-Vid-DAVIS, 1.7 GB, a pickle: needs a restricted loader); readout |
+| Floor test (linear readout from Meta's features to the 0.25 s target) | how much of the shortfall is information the clip does not hold | proposed, not built | agreement |
+| B, where it stops working (rendered) | boundary of the claim | not built | new renderers |
+| Seeds for `w12`, `w9` | controls replicated | not run | about 27 h |
+| ViT-L | scale | not run | memory check first |
+| U, usefulness | a task that gains | not designed | – |
+
+**Paper** (`paper/`, ICCV style, not compiled here: no LaTeX on this
+machine). Sections: introduction, related work, method and rendered
+results (`sec/time.tex`), real video (`sec/real.tex`), limitations and
+conclusion. No blank numbers. Checked on 2026-12-13 by four independent
+passes:
+
+- Bibliography: every entry against a source page (five corrected); ten
+  entries added the same day, each read on its arXiv page. 28 entries.
+- Statements about cited work: three substantive errors corrected (the
+  two probes of the arrow-of-time paper; DAVIS's frame rate, which is
+  documented for its 2016 sequences only; "free of the compression
+  shortcut", which does not hold for DAVIS).
+- Numbers: about 367 against the records; ten wrong statements corrected.
+- Hostile review: title changed ("the scale of time", not "absolute
+  time"); abstract, introduction and conclusion cut back; Prop. 1 stated
+  for c ≠ 0 with its limits on real video; Prop. 2 given its missing
+  assumptions and presented as a reason, not a prediction; the anchor term
+  and the training settings added; nine limitations added (the test is
+  the training objective; conversion or lookup; a prior for the clock
+  test; the rendered test is narrow; speed is in pixels; the readout
+  baseline; frames fed twice; ceiling unknown; sample leans to slow
+  video).
+
+Open in the paper: a figure of R1 and R2 over training (after epoch 90);
+a figure of the method; the hit rate as a column of Table 2; the results
+of the tests above as they come; Perazzi et al. 2016 to be opened to
+confirm it states 24 fps; ECCV 2026 volume and pages for two entries.
+
+**Standing rule.** A result goes into the protocol, this file and the
+paper in the same pass.
+
+**Later, not started.** Training from random weights with time as an
+input and without Meta's teacher (section 6.1); architecture changes
+(second paper).
 
 ---
 

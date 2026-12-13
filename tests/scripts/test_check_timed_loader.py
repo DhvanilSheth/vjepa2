@@ -28,7 +28,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import check_timed_loader as check  # noqa: E402
 
-from app.vjepa_3 import data  # noqa: E402
+from app.vjepa_3 import data, intervals  # noqa: E402
 
 LADDER = REPO_ROOT / "configs" / "train_3" / "ladder"
 
@@ -96,7 +96,13 @@ class TestCheckTimedLoader(unittest.TestCase):
         self.addCleanup(setattr, data, "cpu", real[2])
         torch.manual_seed(0)
 
-    def _run(self, arm, **loss):
+    def _more_videos(self, n):
+        for i in range(len(_Videos.files), n):
+            path = self.tmp / f"v{i}.mp4"
+            path.write_bytes(b"not a video")
+            _Videos.files.append(path)
+
+    def _run(self, arm, batches=2, **loss):
         cfg = yaml.safe_load((LADDER / f"{arm}.yaml").read_text())
         cfg["data"]["crop_size"] = 64
         cfg["loss"].update(loss)
@@ -105,7 +111,7 @@ class TestCheckTimedLoader(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            code = check.main([str(path), "--batches", "2", "--workers", "0"])
+            code = check.main([str(path), "--batches", str(batches), "--workers", "0"])
         return code, out.getvalue()
 
     def test_the_canonical_arms_load_and_their_frames_line_up(self):
@@ -146,6 +152,48 @@ class TestCheckTimedLoader(unittest.TestCase):
         code, text = self._run("w13-warm-canonical-fixed")
         self.assertEqual(code, 1)
         self.assertIn("FAIL", text)
+
+    def test_clips_shown_backward_are_checked_too(self):
+        self._more_videos(96)
+        code, text = self._run("w16-warm-canonical-signed", batches=12)
+        self.assertEqual(code, 0, text)
+        self.assertIn("LOADER OK", text)
+        summary = next(line for line in text.splitlines() if line.startswith("tokens of clips shown backward"))
+        compared, equal = (int(part.split()[-1]) for part in summary.split(";"))
+        self.assertGreater(compared, 0)
+        self.assertEqual(equal, compared)
+        # an arm without the option prints no such line and needs no such token
+        self.assertNotIn("shown backward", self._run("w14-warm-canonical-instant")[1])
+
+    def test_a_wrong_canonical_frame_of_a_backward_clip_is_reported(self):
+        """Three ways to get it wrong that leave every forward clip right."""
+        self._more_videos(96)
+        real = intervals.canonical_indices
+
+        def backward(indices):
+            return indices[0] > indices[-1]
+
+        def before(indices, fps, tubelet_size, settings, step=None):  # before the first frame, not after
+            right = real(indices, fps, tubelet_size, settings, step)
+            return np.maximum(2 * indices[::tubelet_size] - right, 0) if backward(indices) else right
+
+        def as_filmed(indices, fps, tubelet_size, settings, step=None):  # in the order of the video, not the clip
+            right = real(indices, fps, tubelet_size, settings, step)
+            return right[::-1].copy() if backward(indices) else right
+
+        def earliest(indices, fps, tubelet_size, settings, step=None):  # after the token's earlier frame
+            right = real(indices, fps, tubelet_size, settings, step)
+            return right - (indices[::tubelet_size] - indices[1::tubelet_size]) if backward(indices) else right
+
+        for wrong in (before, as_filmed, earliest):
+            with self.subTest(wrong=wrong.__name__):
+                intervals.canonical_indices = wrong
+                try:
+                    code, text = self._run("w16-warm-canonical-signed", batches=12)
+                finally:
+                    intervals.canonical_indices = real
+                self.assertEqual(code, 1, text)
+                self.assertIn("clips shown backward do not line up", text)
 
     def test_a_config_without_interval_sampling_is_turned_away(self):
         code, text = self._run("w0-warm-control")

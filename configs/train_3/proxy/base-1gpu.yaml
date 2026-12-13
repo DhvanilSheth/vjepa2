@@ -80,6 +80,12 @@ data:
   #      and a model that takes frame times.  0 = off (the runs up to w14).
   interval_p_clock: 0.0
   interval_clock_max: 2.0
+  #    interval_p_reverse: share of the free clips shown backward with their
+  #      true times, which then decrease.  A token's canonical frame stays
+  #      canonical_interval_s after the frame it shows first, in the video as
+  #      filmed.  Needs a model that takes frame times; not combined with
+  #      interval_p_clock.  0 = off (the runs up to w14).
+  interval_p_reverse: 0.0
   #    canonical_interval_s: the interval of the canonical pair; read only
   #    when loss.canonical_targets is on.
   canonical_interval_s: 0.25

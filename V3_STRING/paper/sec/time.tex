@@ -1,6 +1,9 @@
 % Section draft: speed versus displacement.
-% Every number below is measured (PROGRESS.md, 2026-12-10).
-% One training run per arm; no repeat seeds yet.
+% Every number below is measured (PROGRESS.md sections 3.1, 5; protocol 11a).
+% One training run per arm, three for the last row of Table 1.
+% Revised 2026-12-13 after an audit of every number against the records and
+% a hostile review: scope of the two propositions, the anchor term, the
+% training settings, and the wording of what the rendered test shows.
 
 \section{What frames and the objective can identify}
 \label{sec:identify}
@@ -16,19 +19,33 @@ encoder $f_\theta(\mathbf{x}, \mathbf{t})$ also receives $\mathbf{t}$. A
 point that moves at velocity $\mathbf{v}$ (pixels per second) is displaced
 by $\mathbf{d} = \mathbf{v}\,\delta$ between two frames $\delta$ apart.
 
-\begin{proposition}[Frames identify displacement, not speed]
+\begin{proposition}[Frames do not identify speed]
 \label{prop:frames}
 Let $V_{\mathbf{v}}(\mathbf{p}, t) = I(\mathbf{p} - \mathbf{v}t)$ be an image
 $I$ translating at constant velocity, sampled without motion blur. For every
-$c > 0$, the clip of $V_{\mathbf{v}}$ at times $\mathbf{t}$ and the clip of
-$V_{\mathbf{v}/c}$ at times $c\,\mathbf{t}$ are the same frames. Any untimed
-encoder therefore gives both the same output, and no readout of its features
-can separate $\mathbf{v}$ from $\mathbf{v}/c$.
+$c \neq 0$, the clip of $V_{\mathbf{v}}$ at times $\mathbf{t}$ and the clip of
+$V_{\mathbf{v}/c}$ at times $c\,\mathbf{t}$ are the same frames in the same
+order. Any untimed encoder therefore gives both the same output, and no
+readout of its features can separate $\mathbf{v}$ from $\mathbf{v}/c$.
 \end{proposition}
 
 \noindent\textit{Proof.} $V_{\mathbf{v}/c}(\mathbf{p}, c\,t_k) =
 I(\mathbf{p} - \mathbf{v}t_k) = V_{\mathbf{v}}(\mathbf{p}, t_k)$ for every
 $k$. \hfill$\square$
+
+\smallskip
+What the frames do share is the displacement $\mathbf{v}\,(t_j - t_i)$
+between any two of them, which is the most an untimed encoder can hold
+about the motion. For $c < 0$ the second clip has decreasing times: a clip
+played backward shows the frames of a scene moving the other way. The
+proposition is about a rigid image and about what its frames determine.
+Real scenes are not closed under a change of time scale (gravity, gait and
+motion blur each carry one), and a model can guess speed from what is usual
+for the content; estimators of playback speed and frame rate do
+so~\cite{wu2026seeing,gao2026pulse}. Such a guess is a prior over scenes
+and not a measurement of the clip. For real video the proposition therefore
+bounds what an untimed encoder can measure, not what it can guess, and
+Section~\ref{sec:real} finds a small guessed part.
 
 \smallskip
 Proposition~\ref{prop:frames} gives a test. Fit a readout of
@@ -42,11 +59,13 @@ answers the mean and also has slope $0$.
 
 \begin{proposition}[Prediction inside a clip is invariant to time scale]
 \label{prop:scale}
-Let the motion in a clip be translation at constant velocity, and let the
-target network $\bar f$ be invariant to $\mathbf{t} \mapsto c\,\mathbf{t} +
-b$. Then the best prediction of the targets of hidden tokens from the
-visible tokens depends on $\mathbf{t}$ only through ratios of time
-differences, and is itself invariant to $\mathbf{t} \mapsto c\,\mathbf{t} +
+Let the motion in a clip be translation at constant velocity, let the
+visible tokens show at least two distinct times from which the displacement
+between them is determined, and let the targets be given by a network
+$\bar f$ that is invariant to $\mathbf{t} \mapsto c\,\mathbf{t} + b$ with
+$c > 0$. Then the targets of hidden tokens are determined by the visible
+tokens and by ratios of time differences alone, so the minimiser of any
+prediction loss is itself invariant to $\mathbf{t} \mapsto c\,\mathbf{t} +
 b$.
 \end{proposition}
 
@@ -58,37 +77,58 @@ time is scaled and shifted. The targets are functions of that content.
 \hfill$\square$
 
 \smallskip
-An encoder that ignores the scale of time produces, as its moving average,
-a target network that also ignores it, so the family of displacement codes
-is closed under training. Supplying time therefore gives the model access to
-speed but does not ask for it: the masked-prediction loss of
-V-JEPA~\cite{assran2025vjepa2,murlabadia2026vjepa2_1} is satisfied by a
-timed model that still encodes displacement.
+The proposition describes an idealised case and we use it as a reason, not
+as a prediction of a number. It says that a displacement code is a
+solution: if the encoder ignores the scale of time, so does its moving
+average, and the prediction loss of
+V-JEPA~\cite{assran2025vjepa2,murlabadia2026vjepa2_1}, on hidden tokens
+and in V-JEPA~2.1 also on visible ones, is then met without the scale.
+Supplying time gives the model access to speed but does not ask for it. The
+assumptions fail on real video in ways that do reward the scale: under
+acceleration the motion $\mathbf{v}t + \tfrac{1}{2}\mathbf{a}t^2$ rescales
+with $(\mathbf{v}, \mathbf{a}) \mapsto (c\mathbf{v}, c^2\mathbf{a})$, so
+content with a usual acceleration fixes $c$; and when the visible frames do
+not determine the displacement, the best prediction uses a prior over
+speeds, which is in units of time. How far a timed model moves under the
+unchanged loss is therefore an empirical question
+(Section~\ref{sec:measure}).
 
 \section{Canonical-interval targets}
 \label{sec:canonical}
 
 We make the target depend on a fixed duration. Let $g$ be a frozen copy of
-the released encoder and $\delta^\star = 0.25$\,s. For a token that starts
+the released encoder and $\delta^\star = 0.25$\,s, the interval between
+the two frames of a token in the released model's own training (clips at
+4 frames per second). For a token that starts
 at $\tau_i$, whatever intervals the student was shown,
 \begin{equation}
   y_i \;=\; g\big(V(\cdot, \tau_i),\; V(\cdot, \tau_i + \delta^\star)\big),
   \label{eq:canonical}
 \end{equation}
-where $g$ is given the two frames alone as a two-frame clip. By
-Proposition~\ref{prop:frames}, $g$ encodes the displacement
-$\mathbf{v}\,\delta^\star$ over that pair, which is the speed in fixed
-units. The student sees $\mathbf{d}_i = \mathbf{v}\,\delta_i$ and must
-output a code of $\mathbf{d}_i\,\delta^\star/\delta_i$. This target is not
-invariant to the scale of time: with the student's frames held fixed,
-scaling its times by $c$ changes the target from a code of
-$\mathbf{v}\delta^\star$ to a code of $\mathbf{v}\delta^\star/c$. A
-minimiser has to use $\delta_i$ in seconds. An untimed student cannot (its
-best output is the average of $y_i$ over the intervals it was trained on),
-which gives a control that must fail.
+where $g$ is given the two frames alone as a two-frame clip. $g$ is
+untimed and behaves as a displacement code (Section~\ref{sec:measure}), so
+its feature of that pair is a code of the displacement
+$\mathbf{v}\,\delta^\star$, which is the speed in fixed units. The student
+sees $\mathbf{d}_i = \mathbf{v}\,\delta_i$ and must output a code of
+$\mathbf{d}_i\,\delta^\star/\delta_i$. This target is not invariant to the
+scale of time: with the student's frames held fixed, scaling its times by
+$c$ changes the target from a code of $\mathbf{v}\delta^\star$ to a code of
+$\mathbf{v}\delta^\star/c$. A minimiser has to use its times in seconds.
+It can do so in two ways: by rescaling the displacement its own pair
+shows by $\delta^\star/\delta_i$, or by finding, among the other frames of
+the clip, one that lies $\delta^\star$ after the token's first frame. Both
+need the scale of time; only the first is a conversion, and we have not
+yet separated them (Section~\ref{sec:limits}). An untimed student can do
+neither (its best output is the mean of $y_i$ over the intervals that are
+consistent with its frames), which gives a control that must fail on
+motion without a time scale of its own. The canonical pair is not a clip
+the teacher was trained on: it is two frames alone, where the teacher was
+trained on 16 or more.
 
 A token may also be one frame fed twice, $\delta_i = 0$; this is how a
-video model is given single frames, and it shows no motion to convert. For
+single frame is passed through the video tokenizer (V-JEPA~2 is given
+images this way, and our tracking evaluation feeds frames this way), and
+it shows no motion to convert. For
 such a token the target is the feature of its one frame,
 \begin{equation}
   y_i \;=\; g\big(V(\cdot, \tau_i),\; V(\cdot, \tau_i)\big)
@@ -100,23 +140,50 @@ We train with
 \begin{equation}
   \mathcal{L} \;=\; \mathcal{L}_{\text{pred}}(y) \;+\;
   \lambda\,\frac{1}{|\mathcal{V}|}\sum_{i \in \mathcal{V}}
-  \big\lVert W f_\theta(\mathbf{x}, \mathbf{t})_i - y_i \big\rVert_2^2 ,
+  \big\lVert W f_\theta(\mathbf{x}, \mathbf{t})_i - y_i \big\rVert_2^2
+  \;+\; \mu\,\mathcal{L}_{\text{anchor}} ,
   \label{eq:loss}
 \end{equation}
 where $\mathcal{L}_{\text{pred}}(y)$ is the dense prediction loss of
 V-JEPA~2.1 with $y$ in place of the moving-average targets, $\mathcal{V}$ is
-the set of visible tokens, $W$ is a linear map initialised to the identity,
-and $\lambda = 1$. The second term asks the encoder itself, not only the
-predictor, to convert between intervals.
+the set of visible tokens, $W$ is an affine map initialised to the
+identity, and $\lambda = \mu = 1$; neither weight was tuned. The second
+term asks the encoder itself, not only the predictor, to convert between
+intervals. The third is an \emph{anchor}: on clips sampled as in
+V-JEPA~2.1, the mean squared difference between the encoder's output and
+that of a frozen copy of the weights the run started from, on the same
+visible tokens. It is there because the released ViT-B was distilled from
+a larger model and drifts when trained on with its own moving average as
+the target (from 68.9 to 66.0 $\mathcal{J}\&\mathcal{F}$ in 9{,}000 updates
+without the anchor). Every trained model below has it.
 
 \paragraph{Supplying time.}
 The mean time of a token, in seconds, replaces the integer index in the
 rotary temporal encoding~\cite{su2021roformer}; an embedding of $\delta_i$
 and of the spacing to the next token is added to each token and is zero at
-initialisation. On an evenly spaced clip the timed model computes exactly
-what the released model computes. During training a clip is sampled as in
-V-JEPA~2.1 (25\%), with each frame fed twice (25\%), or with $\delta_i$ and
-the token spacing drawn separately and log-uniformly (50\%).
+initialisation. On a clip with the released model's own frame spacing the
+timed model computes at initialisation exactly what the released model
+computes. During training a clip is sampled as in V-JEPA~2.1 (25\%), with
+each frame fed twice (25\%), or with $\delta_i$ and the token spacing
+drawn separately and log-uniformly (50\%): $\delta_i$ up to $0.25$\,s and
+the spacing from $\delta_i$ up to $0.5$\,s, both in whole frames of the
+training video. On 24-frame-per-second video that is six values of
+$\delta_i$, from $1/24$ to $1/4$\,s, so every conversion the student
+learns lengthens the interval or leaves it.
+
+\paragraph{Training.}
+Training video is SA-V~\cite{ravi2024sam2}. The batch is 16 clips of 16 frames at 256 pixels,
+on one GPU. The learning rate is $2\times10^{-4}$, constant after
+warm-up; the encoder is frozen for the first 900 updates and then trained
+at a tenth of that rate. As in V-JEPA, the encoder that is evaluated is
+the moving average of the trained one, which trails it by about 1{,}300
+updates.
+
+\paragraph{Compute.}
+One run is 9{,}000 updates on one 48\,GB GPU and takes 4.9 hours. An
+update costs under 10\% more time than the unchanged V-JEPA~2.1 recipe on
+the same machine. This excludes the pretraining of the released encoder
+that the method starts from and uses as its teacher.
 
 \section{Experiments}
 \label{sec:measure}
@@ -133,7 +200,9 @@ slope of its signed error against the $\log_2$ ratio of tested to fitted
 interval, and the error at the fitted interval, in octaves. Answering the
 mean is off by 1.50 octaves; a displacement code is off by 2.58 octaves
 between the extreme intervals. Tracking is frozen-feature label propagation
-on DAVIS-2017 val ($\mathcal{J}\&\mathcal{F}$).
+on DAVIS-2017 val ($\mathcal{J}\&\mathcal{F}$), with our own propagation
+settings: the released ViT-B scores 68.9 here, and 67.0 in the settings
+of~\cite{murlabadia2026vjepa2_1}.
 
 \begin{table}[t]
   \centering
@@ -165,27 +234,40 @@ on DAVIS-2017 val ($\mathcal{J}\&\mathcal{F}$).
   others. Slope 1 is a displacement code and slope 0 a speed code; ranges
   are over the four fitted intervals. Error is in octaves on pan (mean
   predictor: 1.50). $\mathcal{J}\&\mathcal{F}$ is with one frame per
-  token. One training run per row.}
+  token. \emph{Anchor}: the third term of Eq.~\eqref{eq:loss}, which every
+  row below it also has. \emph{Whole time steps hidden}: masks that hide
+  every token of a time step. \emph{Fixed int.}: canonical targets with
+  clips sampled only as in V-JEPA~2.1. One training run per row; the last
+  row is the first of three (Replication).}
   \label{tab:slope}
 \end{table}
 
 \paragraph{The released model encodes displacement.}
 Its slope is 0.71 to 0.80 for every fitted interval, in both directions
-(Table~\ref{tab:slope}). It is below 1 because a ridge readout compresses
-its answers toward the mean when it is used outside the range it was fitted
-on. Varying the frame interval in training without supplying time leaves
-the slope where it was (0.69 to 0.80), as
-Proposition~\ref{prop:frames} requires.
+(Table~\ref{tab:slope}). We attribute the gap to 1 to the ridge readout,
+which compresses its answers toward the mean when it is used outside the
+range it was fitted on; we have not calibrated the test with a
+constructed displacement code, so the slope orders models and is not a
+fraction of a distance. Varying the frame interval in training without
+supplying time leaves the slope where it was (0.69 to 0.80). For rendered
+translations Proposition~\ref{prop:frames} leaves an untimed model no
+other outcome, so the untimed rows of Table~\ref{tab:slope} check the
+test more than they test the models. The comparison that could have come
+out otherwise is among the timed models.
 
 \paragraph{Supplying time moves the code part of the way.}
 With time supplied the slope falls to 0.30 to 0.37 and the error across
 intervals halves, while the error at the fitted interval is unchanged. Time
 in the rotary encoding alone gives nearly the same slope (0.34 to 0.36 on
-pan), and the interval embedding alone gives none of it (0.73 to 0.75). The
-slope does not reach 0, which is what
-Proposition~\ref{prop:scale} allows: the loss does not ask for more.
+pan; 0.38 to 0.45 on object), and the interval embedding alone gives none
+of it (0.73 to 0.75). The slope moves a little more than half of the way
+and does not reach 0. Proposition~\ref{prop:scale} predicts neither
+number: in its idealised case nothing need move, and training video is
+not that case. Before the run we expected this model to stay nearer 1
+than 0, and it did not. On real video the same model shows no conversion
+(Section~\ref{sec:real}).
 
-\paragraph{Canonical targets give a speed code, and only with time.}
+\paragraph{Canonical targets give a speed code on rendered motion, and only with time.}
 With the targets of Eq.~\eqref{eq:canonical} and time supplied, the slope is
 $-0.03$ to $0.06$ on pan and $0.02$ to $0.18$ on object, for every fitted
 interval. The error at the fitted interval (0.31 to 0.36 octaves) is that
@@ -198,31 +280,42 @@ released model's own frame intervals the targets change nothing (slope 0.73
 to 0.83, $\mathcal{J}\&\mathcal{F}$ 68.7). With Eq.~\eqref{eq:instant}
 added, the slope is $-0.14$ to $-0.01$ on pan and $-0.07$ to $0.10$ on
 object, the error at the fitted interval is 0.31 to 0.35 octaves, and the
-error from $1/4$\,s to $1/24$\,s is 0.43 octaves. The slope is slightly
-negative for two fitted intervals on pan, a small over-correction.
+error from $1/4$\,s to $1/24$\,s is 0.43 octaves. The slope is below zero
+for every fitted interval on pan ($-0.14$ to $-0.01$) and for one on
+object, an over-correction that we have not explained. The test intervals
+are among those training drew; intervals outside them, and motion other
+than translation, were not tested.
 
 \paragraph{Tracking.}
 Label propagation matches tokens by the similarity of their features across
-frames and feeds each frame alone, so it measures features of one instant
-and uses no code of speed. Varied intervals with the anchor keep it within
-the spread between videos (68.4 against 68.9), and supplying time costs
-about one point (67.8). The targets of Eq.~\eqref{eq:canonical} applied to
+frames. In its main format each frame is fed alone, as one frame twice, so
+it measures features of one instant and uses no code of speed; a second
+format also feeds the neighbouring frames. Varied intervals with the
+anchor cost half a point (68.4 against 68.9), and supplying time costs one
+to two points (67.8 in the main format; 1.1 to 1.7 over three formats).
+The targets of Eq.~\eqref{eq:canonical} applied to
 every token, with time, cost much more: 62.5 with one frame per token, and
 50.0 when neighbouring frames are also fed. The targets on the released
 model's own intervals keep tracking (68.7), so the target alone is not the
-cause. The cause is the tokens whose two frames are the same frame: they
+cause. A cause is the tokens whose two frames are the same frame: they
 were trained toward the feature of a pair $\delta^\star$ apart, and a model
 that is told the spacing of its tokens can assemble that feature from
 neighbouring frames. Telling the trained model that the tracking frames are
 $1/4$\,s apart, so that the neighbour is the frame it looks for, returns
-50.0 to 63.1. Training with Eq.~\eqref{eq:instant} removes the loss: 68.4
-with one frame per token and 68.3 with neighbours, against 68.9 and 69.1
-for the released model. Tracking is kept, not improved.
+50.0 to 63.1. The remaining 6 points to the released model, and the 62.5
+with one frame per token, are not explained by this. Training with
+Eq.~\eqref{eq:instant} removes the loss: 68.4 with one frame per token and
+68.3 with neighbours, against 68.9 and 69.1 for the released model.
+Tracking is kept to within the one point we allowed in advance and is not
+improved: every run is below the released model in every format, by 0.5
+to 0.7 points on average.
 
 \paragraph{Replication.}
-% Fill when the two repeat runs of the last row of Table~\ref{tab:slope}
-% (seeds 1239 and 2239) are scored. Until then every row is one run.
 Two further runs of the last row of Table~\ref{tab:slope} with different
-seeds give slopes of \pending{} and \pending{} on pan, \pending{} and
-\pending{} on object, and $\mathcal{J}\&\mathcal{F}$ of \pending{} and
-\pending{}.
+seeds give slopes of $-0.15$ to $-0.01$ and $-0.16$ to $-0.02$ on pan,
+$-0.08$ to $0.10$ and $-0.07$ to $0.10$ on object, an error at the fitted
+interval of 0.31 to 0.35 and 0.31 to 0.34 octaves, and
+$\mathcal{J}\&\mathcal{F}$ of 68.5 and 68.3 with one frame per token (68.3
+and 68.6 with neighbours). The three runs start from the same released
+weights; the seed changes the order of the data and the masks. On real
+video they agree to within 0.01 (Section~\ref{sec:real}).

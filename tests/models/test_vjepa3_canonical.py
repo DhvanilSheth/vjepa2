@@ -185,7 +185,12 @@ class TestClockRescaling(unittest.TestCase):
         # fingerprints taken from the sampler as it was before this switch
         # existed (commit 3ac5419): the clips, their times, and the stream
         for base, expected in ((PLAIN, "c2c0c19cad0f1738"), (CANONICAL, "f22e7a1169f10f83")):
-            for settings in (base, dict(base, p_clock=0.0, clock_max=2.0), dict(base, p_clock=0.0, clock_max=3.0)):
+            for settings in (
+                base,
+                dict(base, p_clock=0.0, clock_max=2.0),
+                dict(base, p_clock=0.0, clock_max=3.0),
+                dict(base, p_reverse=0.0),
+            ):
                 self.assertEqual(self._fingerprint(settings), expected)
         self.assertNotEqual(self._fingerprint(CLOCK), "f22e7a1169f10f83")
         rng = np.random.default_rng(5)
@@ -301,6 +306,215 @@ class TestClockRescaling(unittest.TestCase):
             self.assertTrue(np.array_equal(frames[16:, 0, 0, 0], (indices[::2] + target) % 251))
             seen.add(target)
         self.assertGreater(len(seen), 5)
+
+
+SIGNED = dict(CANONICAL, p_reverse=0.5)
+
+
+class TestSignedSpacing(unittest.TestCase):
+    """`data.interval_p_reverse` (arm w16): a free clip may be shown backward
+    with its true times.  Its canonical frame stays 6 frames after the frame
+    each token shows first, in the video as filmed."""
+
+    @classmethod
+    def setUpClass(cls):
+        rng = np.random.default_rng(0)
+        cls.clips = [intervals.draw_clip(400, 24.0, 16, 2, SIGNED, rng) for _ in range(6000)]
+
+    def _of(self, wanted):
+        return [clip for clip in self.clips if clip[2] == wanted]
+
+    def test_a_quarter_of_the_clips_are_reversed_and_the_other_kinds_keep_their_share(self):
+        kinds = [clip[2] for clip in self.clips]
+        self.assertEqual(set(kinds), set(intervals.KINDS))
+        self.assertAlmostEqual(kinds.count("reference") / len(kinds), 0.25, delta=0.03)
+        self.assertAlmostEqual(kinds.count("static") / len(kinds), 0.25, delta=0.03)
+        self.assertAlmostEqual(kinds.count("free") / len(kinds), 0.25, delta=0.03)
+        self.assertAlmostEqual(kinds.count("reversed") / len(kinds), 0.25, delta=0.03)
+        # every free clip, with the share at 1
+        rng = np.random.default_rng(1)
+        kinds = [intervals.draw_clip(400, 24.0, 16, 2, dict(SIGNED, p_reverse=1.0), rng)[2] for _ in range(800)]
+        self.assertNotIn("free", kinds)
+        self.assertAlmostEqual(kinds.count("reversed") / len(kinds), 0.5, delta=0.06)
+
+    def test_the_other_kinds_run_forward_with_the_usual_target(self):
+        for indices, times, kind, target in self.clips:
+            self.assertEqual(target, 6)
+            if kind != "reversed":
+                self.assertTrue((np.diff(indices) >= 0).all(), kind)
+                self.assertTrue((times >= 0).all())
+                self.assertTrue(np.allclose(times, (indices - indices[0]) / 24.0))
+
+    def test_a_reversed_clip_is_a_free_clip_read_from_its_end(self):
+        self.assertGreater(len(self._of("reversed")), 1000)
+        for indices, times, kind, target in self._of("reversed"):
+            forward = indices[::-1]
+            pair, token = int(forward[1] - forward[0]), int(forward[2] - forward[0])
+            self.assertTrue(1 <= pair <= 6 and pair <= token <= 12, (pair, token))
+            self.assertTrue(np.array_equal(forward, intervals.strided_indices(int(forward[0]), 8, 2, pair, token)))
+            # as shown: a token's second frame is `pair` frames EARLIER than
+            # its first, and the next token starts `token` frames earlier
+            self.assertTrue((indices[1::2] - indices[0::2] == -pair).all())
+            self.assertTrue((np.diff(indices[0::2]) == -token).all())
+            self.assertGreaterEqual(int(indices.min()), 0)
+
+    def test_the_times_are_the_true_times_and_they_decrease(self):
+        for indices, times, kind, target in self._of("reversed"):
+            self.assertTrue(np.allclose(times, (indices - indices[0]) / 24.0, rtol=1e-6))
+            self.assertEqual(times.dtype, np.float32)
+            self.assertEqual(float(times[0]), 0.0)
+            self.assertTrue((np.diff(times[0::2]) < 0).all())
+            self.assertTrue((times[1::2] - times[0::2] < 0).all())
+
+    def test_the_canonical_frame_is_six_frames_after_the_frame_shown_first_as_filmed(self):
+        latest = 0
+        for indices, times, kind, target in self._of("reversed"):
+            extra = intervals.canonical_indices(indices, 24.0, 2, SIGNED, step=target)
+            self.assertTrue(np.array_equal(extra, indices[0::2] + 6))
+            # it is later in the video than both frames the token shows
+            self.assertTrue((extra > indices[0::2]).all() and (extra > indices[1::2]).all())
+            self.assertLess(int(extra.max()), 400)
+            latest = max(latest, int(extra.max()))
+        self.assertEqual(latest, 399)  # the room left at the end is exactly what is needed
+
+    def test_pairs_and_spacings_are_drawn_as_for_the_free_clips(self):
+        def shares(clips):
+            pairs = np.array([abs(int(c[0][1] - c[0][0])) for c in clips])
+            tokens = np.array([abs(int(c[0][2] - c[0][0])) for c in clips])
+            return [(pairs == k).mean() for k in range(1, 7)], tokens.mean()
+
+        (free_pairs, free_token), (back_pairs, back_token) = shares(self._of("free")), shares(self._of("reversed"))
+        for a, b in zip(free_pairs, back_pairs):
+            self.assertAlmostEqual(a, b, delta=0.04)
+        self.assertAlmostEqual(free_token, back_token, delta=0.4)
+
+    def test_it_is_the_clip_the_sign_test_calls_condition_c(self):
+        """evals/input_format_study/clocksign.py, condition C: the video
+        flipped, a clip taken from it as usual, every time multiplied by -1."""
+        from evals.input_format_study import realvideo
+
+        n_video = 400
+        seen = 0
+        for indices, times, kind, target in self._of("reversed"):
+            pair, token = int(indices[0] - indices[1]), int(indices[0] - indices[2])
+            if token != realvideo.TOKEN_STRIDE:
+                continue
+            seen += 1
+            position = n_video - 1 - indices  # frame numbers in the flipped video
+            self.assertTrue(np.array_equal(position, realvideo.student_frames(int(position[0]), pair)))
+            self.assertTrue(np.allclose(times, realvideo.claimed_times(position, -1.0), atol=1e-6))
+        self.assertGreater(seen, 20)
+
+    def test_a_short_video_is_never_overrun(self):
+        reversed_seen = 0
+        for n_video in (9, 16, 24, 40, 60):
+            rng = np.random.default_rng(n_video)
+            for _ in range(600):
+                try:
+                    indices, times, kind, target = intervals.draw_clip(
+                        n_video, 24.0, 16, 2, dict(SIGNED, p_reverse=1.0), rng
+                    )
+                except intervals.ClipTooShort:
+                    continue
+                self.assertGreaterEqual(int(indices.min()), 0)
+                self.assertLess(int(indices.max()), n_video)
+                self.assertLess(int(indices[::2].max()) + target, n_video)
+                reversed_seen += kind == "reversed"
+        self.assertGreater(reversed_seen, 100)
+
+    def test_without_canonical_frames_it_needs_no_room_past_the_clip(self):
+        rng, last = np.random.default_rng(3), 0
+        for _ in range(3000):
+            indices, times, kind, target = intervals.draw_clip(60, 24.0, 16, 2, dict(PLAIN, p_reverse=1.0), rng)
+            self.assertEqual(target, 0)
+            if kind == "reversed":
+                last = max(last, int(indices.max()))
+        self.assertEqual(last, 59)
+
+    def test_other_frame_rates_and_tubelets(self):
+        for fps, tubelet in ((30.0, 2), (60.0, 2), (24.0, 4)):
+            settings = dict(SIGNED, p_reverse=1.0)
+            step = intervals.canonical_step(fps, settings)
+            rng, n = np.random.default_rng(int(fps) + tubelet), 0
+            for _ in range(1500):
+                indices, times, kind, target = intervals.draw_clip(900, fps, 16, tubelet, settings, rng)
+                if kind != "reversed":
+                    continue
+                n += 1
+                tokens = indices.reshape(-1, tubelet)
+                self.assertTrue((np.diff(tokens, axis=1) < 0).all())  # inside a token: backward
+                self.assertTrue((np.diff(tokens[:, 0]) < 0).all())  # token to token: backward
+                self.assertLess(int(tokens[:, 0].max()) + step, 900)
+                self.assertTrue(np.allclose(times, (indices - indices[0]) / fps, rtol=1e-6))
+            self.assertGreater(n, 300)
+
+    def test_same_seed_same_clips_and_a_different_stream_from_off(self):
+        a = [intervals.draw_clip(400, 24.0, 16, 2, SIGNED, np.random.default_rng(7)) for _ in range(1)]
+        b = [intervals.draw_clip(400, 24.0, 16, 2, SIGNED, np.random.default_rng(7)) for _ in range(1)]
+        self.assertTrue(np.array_equal(a[0][0], b[0][0]))
+        self.assertNotEqual(
+            TestClockRescaling._fingerprint(SIGNED), TestClockRescaling._fingerprint(CANONICAL)
+        )
+
+    def test_read_clip_decodes_the_frames_shown_and_the_frame_ahead_as_filmed(self):
+        kinds = set()
+        for seed in range(200):
+            rng_a, rng_b = np.random.default_rng(seed), np.random.default_rng(seed)
+            indices, times, kind, target = intervals.draw_clip(300, 24.0, 16, 2, SIGNED, rng_a)
+            reader = _Reader(300)
+            frames, read_times, read_kind = intervals.read_clip(reader, 16, 2, SIGNED, rng_b)
+            self.assertEqual(read_kind, kind)
+            self.assertTrue(np.array_equal(read_times, times))
+            self.assertTrue(np.array_equal(frames[:16, 0, 0, 0], indices % 251))
+            self.assertTrue(np.array_equal(frames[16:, 0, 0, 0], (indices[::2] + 6) % 251))
+            self.assertEqual(reader.asked[0], sorted(set(reader.asked[0])))  # each frame decoded once
+            kinds.add(kind)
+        self.assertEqual(kinds, set(intervals.KINDS))
+
+    def test_only_the_reference_clips_are_flagged_native(self):
+        for kind in intervals.KINDS:
+            flag = intervals.timing_item(np.zeros(16, dtype=np.float32), kind)[1]
+            self.assertEqual(int(flag[0]), int(kind == "reference"))
+
+    def test_the_summary_counts_no_reversed_clip_as_static(self):
+        times = torch.tensor(np.stack([clip[1] for clip in self._of("reversed")[:50]]))
+        pair, spacing, static = intervals.timing_summary(times, 2)
+        self.assertLess(pair, 0)
+        self.assertLess(spacing, 0)
+        self.assertEqual(static, 0.0)
+
+    def test_the_signed_summary_does_not_let_the_two_directions_cancel(self):
+        back = torch.tensor(np.stack([clip[1] for clip in self._of("reversed")[:40]]))
+        mixed = torch.cat([back, -back, torch.zeros(20, back.shape[1])])  # 40 backward, 40 forward, 20 static
+        pair, spacing, static, pair_abs, spacing_abs, share = intervals.timing_summary(mixed, 2, signed=True)
+        self.assertEqual(intervals.timing_summary(mixed, 2), (pair, spacing, static))
+        self.assertAlmostEqual(pair, 0.0, places=5)
+        self.assertAlmostEqual(spacing, 0.0, places=5)
+        self.assertAlmostEqual(static, 0.2, places=5)
+        self.assertAlmostEqual(share, 0.4, places=5)
+        grouped = back.reshape(len(back), -1, 2)
+        self.assertAlmostEqual(pair_abs, 0.8 * float((grouped[:, :, 1] - grouped[:, :, 0]).abs().mean()), places=5)
+        self.assertGreater(spacing_abs, 0.0)
+
+    def test_the_teacher_s_pair_runs_forward_and_the_token_is_not_instant(self):
+        """What canonical.py makes of a reversed clip: the pair (first frame
+        shown, the frame 6 on as filmed), told the interval +0.25 s."""
+        indices, times, kind, target = self._of("reversed")[0]
+        clip = torch.tensor(indices, dtype=torch.float32).reshape(1, 1, 16, 1, 1)
+        extra = torch.tensor(indices[::2] + 6, dtype=torch.float32).reshape(1, 1, 8, 1, 1)
+        instant = canonical.instant_tokens(torch.tensor(times)[None], 2)
+        self.assertFalse(bool(instant.any()))
+        pairs = canonical.canonical_pairs(clip, extra, 2, instant)
+        self.assertTrue(torch.equal(pairs[:, 0, 0, 0, 0], torch.tensor(indices[::2], dtype=torch.float32)))
+        self.assertTrue(torch.equal(pairs[:, 0, 1, 0, 0] - pairs[:, 0, 0, 0, 0], torch.full((8,), 6.0)))
+        told = []
+
+        def teacher(clips, gram_mode, training_mode, frame_times):
+            told.extend(frame_times)
+            return [torch.zeros(len(c), 1, 4) for c in clips]
+
+        canonical.canonical_features(teacher, [clip], [extra], 2, interval_s=0.25, instant=[instant])
+        self.assertTrue(torch.equal(told[0], torch.tensor([[0.0, 0.25]]).repeat(8, 1)))
 
 
 class TestReadClip(unittest.TestCase):
@@ -624,10 +838,29 @@ class TestEncoderTerm(unittest.TestCase):
                 [0.0, 0.0, 0.5, 0.5],
                 [0.0, 0.04, 0.3, 0.34],
                 [0.0, 0.0, 0.5, 0.75],  # decided by the first token
+                [0.0, -0.04, -0.3, -0.34],  # shown backward
+                [0.0, -0.25, -0.5, -0.75],  # flagged native below: the flag wins
             ]
         )
-        native = torch.tensor([True, False, False, False])
-        self.assertEqual(canonical.clip_kinds(times, native, 2).tolist(), [0, 1, 2, 1])
+        native = torch.tensor([True, False, False, False, False, True])
+        self.assertEqual(canonical.clip_kinds(times, native, 2).tolist(), [0, 1, 2, 1, 3, 0])
+
+    def test_the_loss_is_reported_for_reversed_clips_apart(self):
+        torch.manual_seed(0)
+        target = torch.randn(4, 6, 4)
+        mask = torch.arange(6)[None].repeat(4, 1)
+        mapped = target + torch.tensor([1.0, 2.0, 3.0, 4.0])[:, None, None]
+        loss, per_kind = canonical.canonical_encoder_loss(
+            [[mapped]], [target], [[mask]], 4, kinds=[torch.tensor([0, 1, 2, 3])]
+        )
+        self.assertEqual(len(per_kind), canonical.N_KINDS)
+        for got, want in zip(per_kind, (1.0, 4.0, 9.0, 16.0)):
+            self.assertAlmostEqual(got, want, places=4)
+        self.assertAlmostEqual(float(loss), 7.5, places=4)
+        _, per_kind = canonical.canonical_encoder_loss(
+            [[mapped]], [target], [[mask]], 4, kinds=[torch.tensor([0, 1, 2, 2])]
+        )
+        self.assertIsNone(per_kind[3])
 
     def test_the_loss_by_hand(self):
         torch.manual_seed(0)

@@ -412,6 +412,70 @@ def run_realvideo(args):
     return report
 
 
+def run_reanalyse(args):
+    """R1 and R2 again from the per-token file of a `realvideo` run, with no
+    encoder and no GPU, on parts of what the run scored
+    (EVAL_PROTOCOL.md section 11, 2026-12-13):
+
+    --videos-file: the test videos named in a list, and the rest.  Asks
+        whether the results hold on the DAVIS-2016 sequences alone, whose
+        frame rate is documented.
+    by place in the clip (always, when the place of a row is known): the
+        first token, the middle ones, the last.  Asks whether the model
+        converts, or copies the frame 0.25 s later from the next token: the
+        last token has no next token.  A file written before the place was
+        saved needs --davis, to count the frames of each video."""
+    with np.load(args.tokens, allow_pickle=False) as saved:
+        data = realvideo.from_arrays({key: saved[key] for key in saved.files})
+    have = [str(name) for name in data["videos"]]
+    if data["position"] is None and args.davis:
+        lengths = {name: len(frame_files(args.davis, name)) for name in have}
+        data["position"] = realvideo.token_positions(data["video"], have, lengths)
+    report = {
+        "settings": {
+            "tokens_file": os.path.basename(args.tokens),
+            "videos_file": os.path.basename(args.videos_file) if args.videos_file else None,
+            "places_from": None if data["position"] is None else ("frame counts" if args.davis else "the file"),
+            "bootstrap_draws": 1000,
+        },
+        "parts": {},
+    }
+    parts = [("all", {})]
+    if args.videos_file:
+        with open(args.videos_file) as f:
+            listed = realvideo.video_names(f.read().splitlines())
+        report["listed"] = [name for name in have if name in listed]
+        report["not_listed"] = [name for name in have if name not in listed]
+        parts += [("listed", {"only": report["listed"]}), ("not listed", {"only": report["not_listed"]})]
+    if data["position"] is not None:
+        parts += [(name, {"rows": choose(data["position"])}) for name, choose in realvideo.PLACES]
+    else:
+        logger.info("the file does not say where a token sits in its clip: pass --davis to score by place")
+    for name, chosen in parts:
+        empty = ("only" in chosen and not chosen["only"]) or ("rows" in chosen and not chosen["rows"].any())
+        if empty:
+            logger.info(f"--- {name}: nothing to score")
+            continue
+        part = realvideo.analyse(data, seed=args.seed, **chosen)
+        if not part["moving_tokens"]:
+            logger.info(f"--- {name}: no moving token")
+            continue
+        report["parts"][name] = part
+        logger.info(f"--- {name}: {len(part['tokens_per_video'])} videos")
+        for line in realvideo.format_table(part).split("\n"):
+            logger.info(line)
+    logger.info("part | moving tokens | R1 | R2")
+    for name, part in report["parts"].items():
+        r1, r2 = part["r1"], part["r2"]
+        logger.info(
+            f"{name} | {part['moving_tokens']} | {r1['value']:.2f} [{r1['low']:.2f}, {r1['high']:.2f}] | "
+            + (f"{r2['value']:.2f} [{r2['low']:.2f}, {r2['high']:.2f}]" if r2 else "-")
+        )
+    stem = os.path.basename(args.tokens).replace("_tokens.npz", "").replace("g0_realvideo_", "")
+    write_report(args, "reanalyse", f"{stem}_{args.tag}", without_nan(report))
+    return report
+
+
 def run_clocksign(args):
     """Tests V0, S1 and S2 of V3_STRING/EVAL_PROTOCOL.md (clocksign.py): on
     DAVIS videos shown forward and backward, does the feature say which way
@@ -942,6 +1006,15 @@ def build_parser():
     p.add_argument("--max-videos", type=int, help="first N videos of each split (a quick check)")
     p.add_argument("--tag", help="added to the names of the files written; needed for a copy of DAVIS")
     p.set_defaults(fn=run_realvideo)
+
+    p = sub.add_parser("reanalyse", help="R1 and R2 again on parts of the test set, from a saved _tokens.npz")
+    p.add_argument("--tokens", required=True, help="g0_realvideo_<model>_tokens.npz of a realvideo run")
+    p.add_argument("--videos-file", help="names of the videos of a subset, one per line: scored apart from the rest")
+    p.add_argument("--davis", help="DAVIS root, to count frames: needed for the parts by place with an older file")
+    p.add_argument("--tag", required=True, help="added to the name of the file written, e.g. davis2016")
+    p.add_argument("--out", required=True)
+    p.add_argument("--seed", type=int, default=0)
+    p.set_defaults(fn=run_reanalyse)
 
     p = sub.add_parser("clocksign", help="V0, S1 and S2 of EVAL_PROTOCOL.md: the sign of the clock")
     common(p)

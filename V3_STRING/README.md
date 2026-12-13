@@ -1237,9 +1237,12 @@ that never went through a video codec. Predictions and lines:
 | `run.py arrow` | S3 | a logistic probe for forward against backward on the mean feature of a 16-frame clip, trained on DAVIS frames or on video files, tested on folders of frames; `--contrast A,B` gives the difference between two codings of the same videos |
 
     # C0: copies of DAVIS, then R1/R2 on each (a copy needs --tag)
-    python scripts/encode_frame_copies.py --davis $DAVIS --out ${DAVIS}_h264_forward  --crf <as SA-V>
-    python scripts/encode_frame_copies.py --davis $DAVIS --out ${DAVIS}_h264_backward --crf <as SA-V> --direction backward
-    python scripts/encode_frame_copies.py --davis $DAVIS --out ${DAVIS}_h264_alone    --gop 1 --qp <N>
+    S="--bframes 3 --gop 30"   # as the SA-V training files (protocol section 11)
+    python scripts/encode_frame_copies.py --davis $DAVIS --out ${DAVIS}_h264_forward  $S --crf 23
+    python scripts/encode_frame_copies.py --davis $DAVIS --out ${DAVIS}_h264_backward $S --crf 23 --direction backward
+    python scripts/encode_frame_copies.py --davis $DAVIS --out ${DAVIS}_h264_strong_forward  $S --crf 35
+    python scripts/encode_frame_copies.py --davis $DAVIS --out ${DAVIS}_h264_strong_backward $S --crf 35 --direction backward
+    python scripts/encode_frame_copies.py --davis $DAVIS --out ${DAVIS}_h264_alone    --gop 1 --qp 35
     python -m evals.input_format_study.run realvideo --run $RUN --teacher $T --davis ${DAVIS}_h264_forward \
         --tag h264_forward --out $OUT
 
@@ -1303,4 +1306,125 @@ program and tests itself with numbered frames before it copies anything;
 frames that are not `.jpg`, needs `--tag`. Both datasets are CC BY-NC 4.0.
 Tested on CPU with stand-in encoders, with real ffmpeg round trips on
 synthetic frames, and end to end on the real timed encoder class at random
-weights; nothing has run on a trained model yet.
+weights. V0, S1 and S2 were run on Meta, `w12`, `w9` and `w14` on
+2026-12-12 (`EVAL_PROTOCOL.md` §11a); C0 and S3 have not been run.
+
+**Scoring parts of the test set again (`reanalyse`).** A `realvideo` run
+saves what it read per token (`..._tokens.npz`). From that file alone,
+with no encoder and no GPU:
+
+    python -m evals.input_format_study.run reanalyse \
+        --tokens $OUT/g0_realvideo_<model>_tokens.npz --davis $DAVIS \
+        --videos-file $DAVIS/ImageSets/2016/val.txt --tag parts --out $OUT
+
+prints R1 and R2 for all test videos; for those named in the list and for
+the rest (`--videos-file`, optional); and for the first token, the middle
+tokens and the last token of every clip. It ends with one line per part
+and writes `g0_reanalyse_<model>_<tag>.json`. The parts by place ask
+whether the model converts or looks the later frame up in the next token
+(`EVAL_PROTOCOL.md` §11, 2026-12-13): the last token has no next token. A
+file written from 2026-12-13 on holds each row's place; for an older file
+`--davis` rebuilds it from the frame counts and refuses if they do not fit
+the rows. Which tokens
+count as moving is decided over all test videos, as in the original run,
+so a subset counts exactly the tokens the whole set counted for its
+videos. The map is not refitted. Made for one question: the frame rate of
+DAVIS is documented (24 fps) only for its 2016 sequences
+(`EVAL_PROTOCOL.md` §11, 2026-12-13). The mean distances are not in the
+saved file and are missing from this report.
+
+### 9.17 Signed spacing (`data.interval_p_reverse`, arm `w16`)
+
+**Why.** Given a clip played backward with its true, decreasing times
+(condition C of 9.16), `w14` stops converting and returns the displacement
+of the pair it is shown: slope 0.86 against 0.24 for the same frames under
+an increasing clock (`EVAL_PROTOCOL.md` §11a). No training clip had
+decreasing times. Proposition 1 holds for a clock of either sign, so a
+code in units of time should describe the scene as filmed in both cases.
+
+**What it does.** A free clip is, with probability `interval_p_reverse`,
+shown backward: the frames of an ordinary free clip in reverse order, with
+the times those frames really have, which decrease. Kind `reversed`. A
+token of such a clip shows the frames (a, a − pair) with the interval
+−pair; neighbouring tokens are a negative spacing apart. Its canonical
+frame keeps its meaning: the frame `canonical_interval_s` after a, the
+frame the token shows first, in the video as filmed. The teacher is given
+the pair (a, that frame) as always, told +0.25 s. So the target of every
+token, forward or backward, is the motion of the scene over the 0.25 s
+that follow its first frame.
+
+What the student must do: a backward pair at interval −D shows the
+displacement −v·D. Dividing by the signed interval gives v. A model that
+ignores the sign would describe a scene moving the other way.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `data.interval_p_reverse` | `0.0` | share of the free clips shown backward |
+
+- Off (the default) draws nothing extra from the random stream: clips,
+  times and the stream are those of every earlier run, bit for bit (the
+  fingerprints of commit `3ac5419` are a test).
+- Reference clips and static pairs are never reversed. With the default
+  shares, `0.5` gives 25% reference, 25% static, 25% free, 25% reversed.
+- Needs `interval_sampling: varied` and a model that takes frame times;
+  refused, not ignored, without them. Refused together with
+  `interval_p_clock`.
+- Every (frame, time) the model receives is true. This is the difference
+  from `w15`, which reported times the frames did not have.
+- A reversed training clip is the input the sign test calls condition C
+  (checked by a test against `clocksign.py`).
+- The run log `canonical_r0.csv` gains a column `encoder_reversed`, the
+  encoder term on reversed clips; only in a run with the option on.
+  `timing_r0.csv` gains `pair_interval_abs_s`, `token_spacing_abs_s` and
+  `share_reversed`: with clips in both directions the signed means of the
+  first two columns cancel.
+- `scripts/check_timed_loader.py` checks reversed clips too: wherever a
+  clip holds a frame 0.25 s after a token's first frame, it must equal
+  that token's canonical frame. It fails if no reversed clip could be
+  checked (raise `--batches`).
+- Room in the video: the canonical frame of the token latest in the video
+  lies `pair + canonical step` frames after that token's first frame as
+  filmed, so a reversed clip needs `pair` more frames at the end than a
+  forward one. A video too short for the draw falls back to a reference
+  clip, as before.
+
+**Arm.** `w16-warm-canonical-signed` is `w14` with
+`data.interval_p_reverse: 0.5`. It is run as a continuation of the
+epoch-60 weights of `w14` to epoch 90, beside the unchanged continuation
+(`EVAL_PROTOCOL.md` §11, 2026-12-13, has the lines and the prediction):
+
+    # on the training machine, in a tree that has this code
+    L=/runs/pretrain_3/ladder; P=w14-warm-canonical-instant-e60; N=w16-warm-canonical-signed-e90
+    python scripts/make_ladder_configs.py --local /somewhere/local-e90 --folder-root $L \
+        --data /path/train.csv --pretrained /path/vjepa2_1_vitb_dist_vitG_384.pt --epochs 90
+    grep -n "^folder\|  epochs:\|interval_p_reverse" /somewhere/local-e90/$N.yaml   # $L/$N, 90, 0.5
+    mkdir -p $L/$N && cp $L/$P/latest.pth.tar $L/$N/
+    python scripts/check_timed_loader.py /somewhere/local-e90/$N.yaml --batches 12   # LOADER OK
+    python -m app.main --fname /somewhere/local-e90/$N.yaml --devices cuda:0
+
+The config comes from the generator, never from editing a copy of the
+`w14` file: a file written by this code already holds
+`interval_p_reverse: 0.0`, and a second key added above it loses when the
+file is read (found by the review of 2026-12-13; the first recipe here
+did that). A run is `w16` only if its log line "interval sampling:" shows
+`'p_reverse': 0.5`, `canonical_r0.csv` has the column `encoder_reversed`
+and `timing_r0.csv` shows `share_reversed` near 0.25. Copy only
+`latest.pth.tar` into the new folder: the logs of a `w14` folder have
+other columns.
+
+Scoring: `clocksign` (condition C is the test), `realvideo` (R1 and R2
+must not get worse), tracking and the rendered velocity test.
+
+**Limits.** Not run yet. `0.5` is not tuned. The sign of the interval
+inside a token always equals the sign of the spacing between tokens, so
+the model can learn the direction from the spacing alone, and the test
+(condition C) cannot tell which it reads (`EVAL_PROTOCOL.md` §11). A
+reversed token never shows the 0.25 s it must describe, so its loss stays
+above a forward token's. A video too short for a backward draw falls back
+to a reference clip a little more often than for a forward one (8% of
+backward draws at 50 frames, none from 55 frames up). Only the sign is trained:
+the sizes of the intervals are those of the free clips. A reversed clip's
+first token is the latest in the video, so nothing in the clip shows what
+follows it, as nothing shows what follows the last token of a forward
+clip.
+

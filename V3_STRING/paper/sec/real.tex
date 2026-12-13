@@ -1,0 +1,232 @@
+% Real video: tests R1, R2, V0, S1 and S2 of EVAL_PROTOCOL.md.
+% Every number below is measured (EVAL_PROTOCOL.md section 11a, runs of
+% 2026-12-11 and 2026-12-12). Pass lines and predictions were written before
+% each run (EVAL_PROTOCOL.md sections 4, 5 and 11).
+% Open: the run from 18,000 to 27,000 updates, the compression control (C0),
+% forward against backward probes (S3), human point tracks (R3).
+
+\section{Real video}
+\label{sec:real}
+
+The speed test of Section~\ref{sec:measure} uses rendered translations and a
+fitted readout of speed. Here we ask the same question on real video, with
+no labels and no readout of speed. The conversion and clock tests, their
+pass lines and our predictions were written before any model was scored.
+The continuation, the reversal test and the sign test were added
+afterwards, each with its prediction written before its own run. We report
+every result against that text, including the predictions that failed. The
+record is our own dated file; it is not deposited with a third party.
+
+\paragraph{Reading a feature as an interval.}
+For a token that starts at $\tau_i$, the frozen teacher $g$ gives a set of
+reference features, one for each pair of frames that starts at the same
+frame,
+\begin{equation}
+  r_i(\Delta) \;=\; g\big(V(\cdot, \tau_i),\; V(\cdot, \tau_i + \Delta)\big),
+  \quad \Delta \in \tfrac{1}{24}\{1, 2, 3, 4, 6, 8, 12\}\,\text{s}.
+  \label{eq:candidates}
+\end{equation}
+The student is shown a clip of 8 tokens, $1/4$\,s apart, whose two frames
+are $\delta \in \{1/24, 1/12, 1/6, 1/4\}$\,s apart, with its true times. One
+linear map $M$ per model takes its features to the teacher's. $M$ is a
+ridge regression fitted only on clips with $\delta = \delta^\star$, where
+student and teacher see the same pair, so $M$ contains no conversion
+between intervals. The \emph{reading} of a token is the reference nearest
+to its mapped feature,
+\begin{equation}
+  \hat\Delta_i \;=\; \arg\min_{\Delta}\,
+  \big\lVert M f_\theta(\mathbf{x}, \mathbf{t})_i - r_i(\Delta) \big\rVert_2^2 .
+  \label{eq:reading}
+\end{equation}
+A displacement code reads the pair it was shown, $\hat\Delta = \delta$. A
+code of motion per fixed interval reads $\delta^\star$ whatever $\delta$
+is. The \emph{conversion slope} is the slope of $\log_2\hat\Delta$ against
+$\log_2\delta$: 1 for displacement, 0 for speed.
+
+\paragraph{Clock test.}
+The same frames are given with every time multiplied by $c \in \{0.5, 0.75,
+1, 1.5, 2\}$. A model that follows its clock is describing a video $c$ times
+slower, and $0.25$\,s of that video is $0.25/c$\,s of the real one, which is
+among the references. The \emph{clock slope} is the slope of
+$\log_2\hat\Delta$ against $-\log_2 c$, taken within each $\delta$: 1 if the
+model follows the clock, 0 if it follows the content. It is computed over
+the 11 pairs $(\delta, c)$ whose claimed times lie on the grid that training
+used. In training the clock was always true, so this test lies outside
+training.
+
+\paragraph{Protocol.}
+Video is DAVIS-2017~\cite{ponttuset2017davis}, distributed as image
+files; training used none of it. We take its frame rate to be 24 frames
+per second, the rate stated for DAVIS-2016~\cite{perazzi2016davis}, whose
+sequences make up 50 of the 90 used here; the rate of the other 40 is not
+documented (Section~\ref{sec:limits}). Frames are resized to 256 pixels and
+clips start every 12 frames. $M$ is fitted on the train split and every
+number is from the val split (54 and 24 videos long enough for the longest
+clip; the six val videos left out are short, and several of them show
+fast motion, so the sample leans toward slower video). Only tokens that
+move are scored: those whose references at $1/24$\,s and $1/2$\,s differ by
+more than the median (62{,}592 of 125{,}184 tokens); this selection is also
+made by the teacher. Intervals are 95\% bootstrap intervals over videos
+(1{,}000 draws); they carry no variance from training. A model is scored
+only if at least half of its moving test tokens read $\delta^\star$ when
+shown $\delta = \delta^\star$ under the true clock, where chance is one in
+seven; every model scored from 9{,}000 updates on reaches 81 to 92\% (the
+value was not recorded for the two earliest rows of
+Table~\ref{tab:real}). Spread readings pull the conversion slope toward 0,
+the passing direction, which is why the line has a second part. The lines
+written before the first run were: for \method{}, a conversion slope of at
+most 0.20 with a median reading of $\delta^\star$ at every $\delta$, and a
+clock slope between 0.80 and 1.20; for the released model and for canonical
+targets without time, a conversion slope of at least 0.60. The conversion
+slope was to count only together with the median and the clock slope. The
+thresholds were chosen without a measured ceiling: for a pair shorter than
+$\delta^\star$ the target contains a frame the token does not show, so on
+real motion part of the answer is a forecast, and we have not measured how
+well it can be made.
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lrcc@{}}
+    \toprule
+    Model & Updates & Conversion $\downarrow$ & Clock $\uparrow$ \\
+    \midrule
+    Released ViT-B              & --      & .86 [.82, .90] & -- \\
+    Canonical targets, no time  & 9{,}000 & .71 [.67, .76] & -- \\
+    Varied intervals, time      & 9{,}000 & .81 [.76, .84] & .07 [.06, .07] \\
+    \midrule
+    \method{}                   & 3{,}000  & .80 [.76, .82] & .12 [.11, .13] \\
+                                & 6{,}000  & .39 [.37, .42] & .42 [.40, .44] \\
+                                & 9{,}000  & .24 [.22, .27] & .52 [.49, .54] \\
+                                & 12{,}000 & .19 [.17, .21] & .57 [.54, .59] \\
+                                & 15{,}000 & .16 [.14, .18] & .60 [.58, .63] \\
+                                & 18{,}000 & .14 [.12, .15] & .64 [.61, .66] \\
+    \midrule
+    Line for \method{}          &          & $\le$ .20      & .80 to 1.20 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Real video (DAVIS-2017 val). Conversion slope: 1 if a feature
+  describes the frame pair it was shown, 0 if it describes a fixed
+  $0.25$\,s. Clock slope: 1 if the feature follows a false clock, 0 if it
+  follows the content. Brackets are 95\% intervals over videos. The line
+  for the conversion slope also requires a median reading of $0.25$\,s at
+  every interval, which no row from 9{,}000 updates on meets (it was not
+  recorded for the first two). The rows of \method{} are one run and its
+  continuation; the scored encoder is a moving average that trails the
+  count of updates by about 1{,}300.}
+  \label{tab:real}
+\end{table}
+
+\paragraph{The slope moves most of the way; both lines are missed.}
+The released model reads the pair it is shown (79 to 83\% of moving tokens
+at every $\delta$; conversion slope 0.86). After 9{,}000 updates \method{}
+has a conversion slope of 0.24 and a clock slope of 0.52
+(Table~\ref{tab:real}). The direction is the predicted one and far from
+every control, and \method{} is the only model that moves with the clock:
+the timed model without canonical targets has a clock slope of 0.07, where
+we had predicted about 0.68. The size falls short of both lines. The conversion slope is 0.04 above its
+line, the median reading is $1/6$\,s and not $1/4$\,s at the three
+intervals that need a conversion, and the clock slope is about half of
+what following the clock gives. Two further runs with other seeds give 0.25
+and 0.52 each, so the shortfall belongs to the recipe and not to one run.
+Both controls pass their line. Canonical targets without time sit 0.15
+below the released model: a small part of the conversion can be guessed
+from the content alone, which Proposition~\ref{prop:frames} does not
+exclude for real video. Over all 15 pairs $(\delta, c)$, including the
+four with times between frames, the clock slope of \method{} is 0.54.
+
+\paragraph{Time without the target shows nothing here.}
+The model with varied intervals and supplied time reaches a slope of 0.30
+to 0.37 on the rendered test and stays at 0.81 here. The rendered test fits
+a readout of speed, which can use time information lying anywhere in the
+feature. The reading of Eq.~\eqref{eq:reading} sees only the part of the
+feature that lines up with the teacher's. The same holds for every timed
+model, \method{} included: a low slope on the rendered test shows that a
+readout can discount the interval, not that the feature itself is in fixed
+units. The reading on real video is the stricter of the two tests.
+
+\paragraph{The readings are spread.}
+Where a conversion is needed, 17 to 20\% of the moving tokens of \method{}
+read exactly $\delta^\star$ after 9{,}000 updates, against a chance of 14\%
+and against 88\% where none is needed. The readings form one broad group,
+not a mix of converted and unconverted tokens. In squared distance, the
+feature of a $1/6$\,s pair lies between the references: 82 from the
+reference of the pair shown and 119 from that of the $0.25$\,s pair, where
+a pair seen directly is at 58. For a $1/24$\,s pair the feature is equally
+far (129 to 137) from every reference up to $0.25$\,s: it has left the
+pair shown without arriving anywhere. The shortfall grows with the pair
+shown. Measured in octaves of reading, the model makes 0.61 to 0.87 of
+the conversion required at $1/24$\,s and 0.22 to 0.32 at $1/6$\,s, where
+57\% of the tokens still read the pair shown; the response to the clock
+falls the same way. The shortfall does not shrink on slower tokens,
+within a motion measure that spans only a factor of two. One reading is
+that the answer cannot be pinned down from the clip and a squared-error
+loss returns an average of plausible answers; the other is that training
+was too short. The continuation below supports the second in part and
+does not exclude the first.
+
+\paragraph{Longer training.}
+The conversion is learned gradually (Table~\ref{tab:real}). The learning
+rate is constant after warm-up, so the slowing gain is the model's and not
+the schedule's. Continued to 18{,}000 updates with nothing changed, the
+conversion slope is 0.14 and the clock slope 0.64 (0.66 over all 15
+pairs), a little better than the 0.15 to 0.20 and 0.55 to 0.60 we
+predicted before the run. The slope part of the conversion line is met
+from 12{,}000 updates (0.19, interval 0.17 to 0.21). The median part is
+not: the median reading is $1/6$\,s at two of the four intervals, and 24 to
+29\% of the moving tokens read exactly $\delta^\star$ where a conversion is
+needed. The clock line is not met, so by the rule written in advance the
+conversion line is not met either. Both numbers were still moving when
+the run ended. Tracking at 18{,}000 updates is 68.4 with one frame per
+token and 68.2 with neighbours, the latter 0.9 below the released model
+and the closest any result comes to the one point we allowed. The
+rendered test is where it was (slope $-0.10$ to $0.00$ on pan, $-0.15$ to
+$0.09$ on object; 0.46 octaves from $1/4$\,s to $1/24$\,s, against 0.43):
+it was already at a speed code after 9{,}000 updates and does not
+separate the two models. Real video does.
+
+\paragraph{Reversed video.}
+We add to the references of Eq.~\eqref{eq:candidates} the seven pairs that
+run back in time from the token's first frame, and play each video
+backward with an increasing clock. For the model this is an ordinary
+video. The conversion slope changes by at most 0.01 for all four models
+($+0.01$ $[-0.01, +0.02]$ for \method{}, 0.24 both ways), as predicted. The
+conversion does not rest on anything that differs between the two
+directions of real video. As a check that the reading can see the order of
+a token's two frames, we compare each mapped feature with the teacher's
+feature of the same two frames in the order shown and in the other order:
+it is nearer the order shown for 96 to 98\% of the moving tokens at
+$\delta^\star$, for every model.
+
+\paragraph{The sign of the clock.}
+Proposition~\ref{prop:frames} at $c = -1$ says that a clip of velocity
+$\mathbf{v}$ played backward, with its true decreasing times, has the
+frames of a forward clip of velocity $-\mathbf{v}$ with increasing times.
+The frames alone do not say which; the clock does. If speed is
+displacement divided by a signed interval, a code in units of time
+describes the scene as filmed in both cases. We take that as the right
+answer for a backward clip with its true times: the teacher's feature of
+the token's first-shown frame and the frame $\delta^\star$ later in the
+video as filmed. This is a choice of definition, not a consequence of the
+proposition. No training clip had decreasing times. We compare the same
+backward frames under an increasing clock and under their true decreasing
+clock, at 9{,}000 updates, on one run of each model (56{,}446 moving
+tokens). We predicted that the two timed models would use the size of the
+clock and ignore its sign, so that nothing would change. For the timed
+model without canonical targets this holds (every difference is below 4
+points). For \method{} it does not. Under a decreasing clock it stops
+converting: the conversion slope, over the seven references that run
+ahead in the order shown, is 0.86 $[0.83, 0.88]$, against 0.24 for the
+same frames under an increasing clock and 0.88 for the released model on
+those frames. 74\% of the moving tokens shown a $1/24$\,s pair read that
+pair, against 8\%, and under 2\% read the reference defined above. The
+feature is not damaged: at $1/24$\,s its squared distance to the teacher's
+feature of the pair shown falls from 138 to 63 (at $1/4$\,s it goes from
+58 to 65). The conversion is therefore switched on by the clock, and not
+by a decreasing one; the model then returns the displacement code it
+started from. We think the cause is that a negative interval lies outside
+every value the interval input was trained on, and have not tested it.
+Other clocks outside training, such as increasing ones beyond the trained
+range, were not run. The claim of this paper holds for increasing clocks
+within the trained range.

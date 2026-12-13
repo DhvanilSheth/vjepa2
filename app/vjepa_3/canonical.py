@@ -143,13 +143,18 @@ class CanonicalHead(nn.Linear):
             self.bias.zero_()
 
 
+N_KINDS = 4
+
+
 def clip_kinds(frame_times, native, tubelet_size):
-    """0 reference, 1 static pair, 2 free, per clip, from what the loader
-    sends: frame times [B, T] and the native flag [B]."""
+    """0 reference, 1 static pair, 2 free, 3 reversed (a free clip shown
+    backward: the interval inside its tokens is negative), per clip, from
+    what the loader sends: frame times [B, T] and the native flag [B]."""
     first = frame_times.reshape(len(frame_times), -1, tubelet_size)[:, 0]
-    static = (first[:, -1] - first[:, 0]) == 0
+    interval = first[:, -1] - first[:, 0]
     kinds = torch.full((len(frame_times),), 2, dtype=torch.long, device=frame_times.device)
-    kinds[static] = 1
+    kinds[interval < 0] = 3
+    kinds[interval == 0] = 1
     kinds[native] = 0
     return kinds
 
@@ -164,14 +169,14 @@ def canonical_encoder_loss(mapped, targets, masks, embed_dim, kinds=None):
         one evaluation reads.
     masks: [clip group][mask] index tensors [B, K] of the visible tokens.
     kinds: [clip group] long [B] from `clip_kinds`, to report the loss per
-        kind of clip.
+        kind of clip (reference, static, free, reversed).
 
     Returns (loss, per kind): the mean squared difference over clips, tokens
     and features, averaged over masks; and its mean over the clips of each
     kind (None for a kind with no clip, or when `kinds` is not given).
     """
     total, terms = 0.0, 0
-    sums, counts = [0.0, 0.0, 0.0], [0, 0, 0]
+    sums, counts = [0.0] * N_KINDS, [0] * N_KINDS
     for g, (group, target, group_masks) in enumerate(zip(mapped, targets, masks)):
         target = target[:, :, -embed_dim:].float()
         for out, mask in zip(group, group_masks):
@@ -179,7 +184,7 @@ def canonical_encoder_loss(mapped, targets, masks, embed_dim, kinds=None):
             total = total + per_clip.mean()
             terms += 1
             if kinds is not None:
-                for kind in range(3):
+                for kind in range(N_KINDS):
                     chosen = kinds[g] == kind
                     sums[kind] += float(per_clip.detach()[chosen].sum())
                     counts[kind] += int(chosen.sum())

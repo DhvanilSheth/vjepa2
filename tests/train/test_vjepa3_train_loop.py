@@ -684,9 +684,9 @@ class TestClockRescaling(_CanonicalRuns, TrainLoopCase):
         seen = []
         real = train.timing_summary
 
-        def watch(frame_times, tubelet_size):
+        def watch(frame_times, tubelet_size, **kwargs):
             seen.append(frame_times.detach().cpu().clone())
-            return real(frame_times, tubelet_size)
+            return real(frame_times, tubelet_size, **kwargs)
 
         train.timing_summary = watch
         self.addCleanup(setattr, train, "timing_summary", real)
@@ -769,6 +769,133 @@ class TestClockRescaling(_CanonicalRuns, TrainLoopCase):
             self.assertTrue(states_equal({k: teacher[k] for k in bare(released)}, bare(released)))
         self.assertFalse(states_equal(bare(resumed["latest"]["encoder"]), bare(saved["encoder"])))
         # the original run's folder is untouched
+        again = torch.load(self.root / "w14" / "latest.pth.tar", map_location="cpu", weights_only=False)
+        self.assertEqual(again["epoch"], 1)
+
+
+class TestSignedSpacing(_CanonicalRuns, TrainLoopCase):
+    """`data.interval_p_reverse` through the real loop (arm w16), and the way
+    it is run: as the continuation of a finished run under more epochs."""
+
+    SIGNED = {"interval_sampling": "varied", "interval_p_reverse": 0.5}
+    W14 = dict(_CanonicalRuns.BOTH, canonical_instant=True, anchor_weight=1.0)
+    _times = TestClockRescaling._times
+
+    @staticmethod
+    def _backward(seen):
+        """bool per clip: the interval inside its first token is negative."""
+        times = torch.cat(seen)
+        return (times[:, 1] - times[:, 0]) < 0
+
+    def test_the_arm_trains_on_clips_shown_backward(self):
+        seen = self._times()
+        run = self._run("w16", data=self.SIGNED, model=self.TIMED, loss=self.W14, ipe=6)
+        self.assertEqual(run["steps"], 6)
+        settings = run["init_timed_data_kwargs"]["interval_settings"]
+        self.assertEqual((settings["p_reverse"], settings["p_clock"], settings["canonical_s"]), (0.5, 0.0, 0.25))
+        rows = self._log("w16")
+        self.assertIn("encoder_reversed", rows[0])
+        for row in rows:
+            self.assertTrue(0.0 < float(row["loss_pred"]) < 10.0)
+            self.assertTrue(0.0 < float(row["loss_encoder"]) < 10.0)
+        for model in MODELS:
+            state = run["latest"][model]
+            self.assertTrue(all(v.isfinite().all() for v in state.values() if v.is_floating_point()))
+        # some clips were shown backward, with whole-frame times that decrease
+        backward = self._backward(seen)
+        self.assertTrue(bool(backward.any()) and not bool(backward.all()))
+        times = torch.cat(seen)
+        self.assertTrue(bool((times[backward][:, 2::2] < times[backward][:, 0:-2:2]).all()))
+        frames = times * 24.0
+        self.assertFalse(bool(((frames - frames.round()).abs() > 1e-3).any()))
+        # ... and their loss is logged apart, on the steps that had one
+        logged = [float(row["encoder_reversed"]) for row in rows]
+        self.assertTrue(any(value == value and value > 0 for value in logged))
+        # the timing log says how many, and gives sizes that do not cancel
+        with open(self.root / "w16" / "timing_r0.csv") as f:
+            timing = list(csv.DictReader(f))
+        self.assertEqual(len(timing), len(seen))
+        for row, times in zip(timing, seen):
+            share = float(self._backward([times]).float().mean())
+            self.assertAlmostEqual(float(row["share_reversed"]), share, places=3)
+            pair = (times[:, 1::2] - times[:, 0::2]).abs().mean()
+            self.assertAlmostEqual(float(row["pair_interval_abs_s"]), float(pair), places=3)
+            self.assertGreaterEqual(float(row["token_spacing_abs_s"]), abs(float(row["token_spacing_s"])) - 1e-4)
+        self.assertTrue(any(0.0 < float(row["share_reversed"]) < 1.0 for row in timing))
+
+    def test_off_shows_no_clip_backward_and_keeps_the_log_s_columns(self):
+        seen = self._times()
+        self._run("w14", data=self.VARIED, model=self.TIMED, loss=self.W14, ipe=6)
+        self.assertFalse(bool(self._backward(seen).any()))
+        self.assertTrue(bool((torch.cat(seen) >= 0).all()))
+        self.assertEqual(
+            list(self._log("w14")[0]),
+            ["epoch", "itr", "loss_pred", "loss_encoder", "encoder_reference", "encoder_static", "encoder_free"],
+        )
+        with open(self.root / "w14" / "timing_r0.csv") as f:
+            self.assertEqual(
+                list(csv.DictReader(f).fieldnames),
+                ["epoch", "itr", "pair_interval_s", "token_spacing_s", "share_static"],
+            )
+
+    def test_it_needs_a_model_that_takes_times(self):
+        with self.assertRaisesRegex(ValueError, "interval_p_reverse needs"):
+            run_train(
+                self.cfg(
+                    "refused",
+                    epochs=1,
+                    ipe=1,
+                    data=self.SIGNED,
+                    loss=self.W14,
+                    meta={"pretrained_encoder": self._released()},
+                )
+            )
+
+    def test_a_finished_run_is_continued_with_clips_shown_backward(self):
+        """w14's folder, copied, then run under w16's settings and more
+        epochs: the student and head come from w14's last checkpoint, the
+        teacher is the released encoder, and only the new epochs are run."""
+        import shutil
+
+        import app.vjepa_3.train as train
+
+        released = torch.load(self._released(), weights_only=True)["ema_encoder"]
+        first = self._run("w14", data=self.VARIED, model=self.TIMED, loss=self.W14, ipe=3)
+        shutil.copytree(self.root / "w14", self.root / "w16-e3")
+        saved = torch.load(self.root / "w16-e3" / "latest.pth.tar", map_location="cpu", weights_only=False)
+        self.assertEqual(saved["epoch"], 1)
+
+        teachers = []
+        real = train.canonical_features
+
+        def watch(encoder, *args, **kwargs):
+            teachers.append({k: v.clone() for k, v in bare(encoder.state_dict()).items()})
+            return real(encoder, *args, **kwargs)
+
+        train.canonical_features = watch
+        self.addCleanup(setattr, train, "canonical_features", real)
+        seen = self._times()
+        cfg = self.cfg(
+            "w16-e3",
+            epochs=3,
+            ipe=3,
+            data=self.SIGNED,
+            model=self.TIMED,
+            loss=self.W14,
+            meta={"pretrained_encoder": self._released(), "load_checkpoint": True},
+        )
+        resumed = run_train(cfg)
+        self.assertEqual(resumed["steps"], 6, "epochs 2 and 3 only")
+        self.assertEqual(resumed["latest"]["epoch"], 3)
+        self.assertTrue(states_equal(bare(resumed["init_encoder"]), bare(saved["encoder"])))
+        self.assertTrue(states_equal(bare(saved["encoder"]), bare(first["latest"]["encoder"])))
+        head = self.HEAD.replace("module.", "")
+        self.assertTrue(torch.equal(resumed["init_predictor"][head], saved["predictor"][self.HEAD]))
+        self.assertEqual(len(teachers), 6)
+        for teacher in teachers:
+            self.assertTrue(states_equal({k: teacher[k] for k in bare(released)}, bare(released)))
+        self.assertFalse(states_equal(bare(resumed["latest"]["encoder"]), bare(saved["encoder"])))
+        self.assertTrue(bool(self._backward(seen[-6:]).any()))
         again = torch.load(self.root / "w14" / "latest.pth.tar", map_location="cpu", weights_only=False)
         self.assertEqual(again["epoch"], 1)
 

@@ -311,6 +311,7 @@ class TestAnalysis(unittest.TestCase):
             "cells": cells,
             "video": video,
             "videos": [f"v{i}" for i in range(4)],
+            "position": np.tile(np.arange(10) % realvideo.N_TOKENS, 4).astype(np.int8),
             "motion": np.tile(np.arange(10.0), 4) if motion is None else motion,
             "choice": choice,
             "margin": np.full(choice.shape, 0.5, dtype=np.float16),
@@ -384,6 +385,242 @@ class TestAnalysis(unittest.TestCase):
         self.assertEqual(text.count("off the frame grid"), 4 + 1)
 
 
+class TestSubsetOfVideos(TestAnalysis):
+    """`analyse(only=...)` and what a saved per-token file gives back
+    (`from_arrays`, subcommand `reanalyse`): the same tokens as the whole
+    set counts, restricted to the videos named."""
+
+    def _mixed(self):
+        # videos 0 and 1 read as a speed code, 2 and 3 as a displacement code
+        return self._data(lambda cell, v: cell["expected"] if v < 2 else cell["pair"])
+
+    def test_a_subset_gives_its_own_slopes(self):
+        data = self._mixed()
+        whole = realvideo.analyse(data, n_boot=20)
+        speed = realvideo.analyse(data, n_boot=20, only=["v0", "v1"])
+        shown = realvideo.analyse(data, n_boot=20, only=["v2", "v3"])
+        self.assertAlmostEqual(speed["r1"]["value"], 0.0)
+        self.assertAlmostEqual(speed["r2"]["value"], 1.0)
+        self.assertAlmostEqual(shown["r1"]["value"], 1.0)
+        self.assertAlmostEqual(shown["r2"]["value"], 0.0)
+        self.assertTrue(0.2 < whole["r1"]["value"] < 0.8)
+        self.assertEqual(set(speed["tokens_per_video"]), {"v0", "v1"})
+        self.assertEqual((speed["tokens"], speed["moving_tokens"]), (20, 10))
+        self.assertEqual(speed["moving_tokens"] + shown["moving_tokens"], whole["moving_tokens"])
+
+    def test_naming_every_video_is_the_whole_set(self):
+        data = self._mixed()
+        whole = realvideo.analyse(data, n_boot=20)
+        named = realvideo.analyse(data, n_boot=20, only=["v0", "v1", "v2", "v3"])
+        self.assertEqual(json.dumps(whole, sort_keys=True), json.dumps(named, sort_keys=True))
+
+    def test_which_tokens_move_is_decided_over_all_videos(self):
+        # video 0 moves little: by the rule of the whole set none of its tokens counts
+        motion = np.concatenate([np.zeros(10), np.tile(np.arange(1.0, 11.0), 3)])
+        data = self._data(lambda cell, v: cell["expected"], motion=motion)
+        whole = realvideo.analyse(data, n_boot=20)
+        part = realvideo.analyse(data, n_boot=20, only=["v0", "v1"])
+        self.assertEqual(whole["tokens_per_video"]["v0"], 0)
+        self.assertEqual(part["tokens_per_video"], {k: whole["tokens_per_video"][k] for k in ("v0", "v1")})
+        self.assertEqual(part["tokens"], 20)
+
+    def test_unknown_names_and_empty_subsets_are_refused(self):
+        data = self._mixed()
+        with self.assertRaisesRegex(ValueError, "not among the test videos"):
+            realvideo.analyse(data, n_boot=20, only=["v0", "nope"])
+        with self.assertRaisesRegex(ValueError, "no token left"):
+            realvideo.analyse(data, n_boot=20, only=[])
+
+    def test_a_saved_file_gives_the_report_back(self):
+        data = self._mixed()
+        arrays = realvideo.raw_arrays(data)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x_tokens.npz"
+            np.savez_compressed(path, **arrays)
+            with np.load(path, allow_pickle=False) as saved:
+                back = realvideo.from_arrays({key: saved[key] for key in saved.files})
+        self.assertEqual(back["cells"], data["cells"])
+        first, again = realvideo.analyse(data, n_boot=20), realvideo.analyse(back, n_boot=20)
+        for key in ("r1", "r2", "r2_all_cells", "tokens", "moving_tokens", "valid", "tokens_per_video"):
+            self.assertEqual(first[key], again[key], key)
+        for a, b in zip(first["cells"], again["cells"]):
+            self.assertEqual(a["histogram"], b["histogram"])
+            self.assertEqual(a["median_frames"], b["median_frames"])
+        # an untimed model's file has the true-clock cells only
+        untimed = dict(data, cells=realvideo.settings(False))
+        keep = [i for i, cell in enumerate(data["cells"]) if cell["dial"] == 1.0]
+        untimed["choice"], untimed["margin"] = data["choice"][:, keep], data["margin"][:, keep]
+        untimed["distance"] = data["distance"][keep]
+        back = realvideo.from_arrays(realvideo.raw_arrays(untimed))
+        self.assertEqual(back["cells"], realvideo.settings(False))
+        self.assertIsNone(realvideo.analyse(back, n_boot=20)["r2"])
+
+    def test_a_file_from_other_settings_is_refused(self):
+        arrays = realvideo.raw_arrays(self._mixed())
+        with self.assertRaisesRegex(ValueError, "does not run"):
+            realvideo.from_arrays(dict(arrays, dial=arrays["dial"] * 7))
+        with self.assertRaisesRegex(ValueError, "other candidate pairs"):
+            realvideo.from_arrays(dict(arrays, candidate_frames=arrays["candidate_frames"] + 1))
+
+    def test_rows_are_counted_under_the_rule_of_the_whole_set(self):
+        # tokens at an even place read as a speed code, the others as a displacement code
+        data = self._data(lambda cell, v: cell["expected"])
+        even = data["position"] % 2 == 0
+        shown = np.array([realvideo.CANDIDATE_FRAMES.index(cell["pair"]) for cell in data["cells"]])
+        data["choice"][~even] = shown
+        whole = realvideo.analyse(data, n_boot=20)
+        a = realvideo.analyse(data, n_boot=20, rows=even)
+        b = realvideo.analyse(data, n_boot=20, rows=~even)
+        self.assertAlmostEqual(a["r1"]["value"], 0.0)
+        self.assertAlmostEqual(b["r1"]["value"], 1.0)
+        self.assertAlmostEqual(a["r2"]["value"], 1.0)
+        self.assertEqual(a["tokens"] + b["tokens"], whole["tokens"])
+        self.assertEqual(a["moving_tokens"] + b["moving_tokens"], whole["moving_tokens"])
+        both = realvideo.analyse(data, n_boot=20, rows=even, only=["v0"])
+        self.assertEqual(both["tokens"], int(even[:10].sum()))
+        with self.assertRaisesRegex(ValueError, "one entry per scored token"):
+            realvideo.analyse(data, n_boot=20, rows=even[:5])
+        with self.assertRaisesRegex(ValueError, "no token left"):
+            realvideo.analyse(data, n_boot=20, rows=np.zeros(40, dtype=bool))
+
+    def test_the_place_of_a_row_is_kept_and_can_be_rebuilt_from_frame_counts(self):
+        lengths = {"test0": 49, "test1": 55, "test2": 61, "test3": 75, "test4": 100}
+        data = realvideo.collect(
+            displacement_student,
+            teacher,
+            [f"fit{i}" for i in range(6)],
+            list(lengths),
+            lambda name: _world(lengths.get(name, 60), sum(map(ord, name))),
+            False,
+        )
+        position = data["position"]
+        self.assertEqual(position.shape, data["motion"].shape)
+        self.assertEqual((int(position.min()), int(position.max())), (0, realvideo.N_TOKENS - 1))
+        # a clip of 49 frames: the last token's longest candidate pair does not exist
+        self.assertEqual(int(position[data["video"] == 0].max()), realvideo.N_TOKENS - 2)
+        rebuilt = realvideo.token_positions(data["video"], data["videos"], lengths)
+        np.testing.assert_array_equal(rebuilt, position)
+        # by hand, for one video: clips start every CLIP_STEP frames
+        n = lengths["test3"]
+        expected = []
+        for start in range(0, n - (7 * realvideo.TOKEN_STRIDE + 6), realvideo.CLIP_STEP):
+            for token in range(realvideo.N_TOKENS):
+                if start + token * realvideo.TOKEN_STRIDE + 12 <= n - 1:
+                    expected.append(token)
+        rows = position[data["video"] == data["videos"].index("test3")]
+        self.assertEqual(rows.reshape(len(expected), -1)[:, 0].tolist(), expected)
+        self.assertTrue((rows.reshape(len(expected), -1) == np.array(expected)[:, None]).all())
+        # the saved file holds it, and a file from before does not
+        back = realvideo.from_arrays(realvideo.raw_arrays(data))
+        np.testing.assert_array_equal(back["position"], position)
+        old = {key: value for key, value in realvideo.raw_arrays(data).items() if key != "position"}
+        self.assertIsNone(realvideo.from_arrays(old)["position"])
+        # frame counts that do not fit the rows are refused
+        for wrong in (dict(lengths, test3=100), dict(lengths, test4=64), dict(lengths, test0=55)):
+            with self.assertRaisesRegex(ValueError, "do not fit|patches per token"):
+                realvideo.token_positions(data["video"], data["videos"], wrong)
+        # a count that gives the same clips and tokens gives the same places
+        same = realvideo.token_positions(data["video"], data["videos"], dict(lengths, test3=76))
+        np.testing.assert_array_equal(same, position)
+
+    def test_the_command_scores_by_place_in_the_clip(self):
+        data = self._data(lambda cell, v: cell["expected"])
+        last = data["position"] == realvideo.N_TOKENS - 1
+        shown = np.array([realvideo.CANDIDATE_FRAMES.index(cell["pair"]) for cell in data["cells"]])
+        data["choice"][last] = shown  # only the last token reads the pair it was shown
+        # moving: the first token, places 5 and 6, and the last token of every video
+        data["motion"] = np.where(data["position"] == 0, 10.0, data["position"] + 1.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            np.savez_compressed(root / "g0_realvideo_m_latest_tokens.npz", **realvideo.raw_arrays(data))
+            argv = ["reanalyse", "--tokens", str(root / "g0_realvideo_m_latest_tokens.npz"), "--out", str(root / "o")]
+            report = run.main(argv + ["--tag", "place"])
+            self.assertEqual(list(report["parts"]), ["all", "first token", "middle tokens", "last token"])
+            self.assertEqual(report["settings"]["places_from"], "the file")
+            self.assertAlmostEqual(report["parts"]["last token"]["r1"]["value"], 1.0)
+            self.assertAlmostEqual(report["parts"]["first token"]["r1"]["value"], 0.0)
+            self.assertAlmostEqual(report["parts"]["middle tokens"]["r1"]["value"], 0.0)
+            counted = sum(report["parts"][name]["moving_tokens"] for name, _ in realvideo.PLACES)
+            self.assertEqual(counted, report["parts"]["all"]["moving_tokens"])
+            self.assertTrue((root / "o" / "g0_reanalyse_m_latest_place.json").exists())
+            # a part with no moving token is left out, not scored
+            still = dict(data, motion=np.where(last, 0.0, data["position"] + 1.0))
+            np.savez_compressed(root / "g0_realvideo_still_latest_tokens.npz", **realvideo.raw_arrays(still))
+            argv[2] = str(root / "g0_realvideo_still_latest_tokens.npz")
+            self.assertNotIn("last token", run.main(argv + ["--tag", "place"])["parts"])
+            # a file from before the place was saved: no parts by place without --davis
+            old = {k: v for k, v in realvideo.raw_arrays(data).items() if k != "position"}
+            np.savez_compressed(root / "g0_realvideo_old_latest_tokens.npz", **old)
+            argv[2] = str(root / "g0_realvideo_old_latest_tokens.npz")
+            report = run.main(argv + ["--tag", "place"])
+            self.assertEqual(list(report["parts"]), ["all"])
+            self.assertIsNone(report["settings"]["places_from"])
+
+    def test_the_command_rebuilds_the_place_from_the_frames_on_disk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            davis = root / "DAVIS"
+            splits = {"train": [f"fit{i}" for i in range(6)], "val": ["test0", "test1"]}
+            _write_panning_davis(davis, splits, n_frames=62)
+
+            def load_encoder(args, resolution, frames_per_clip=16):
+                return _TubeletMean(), {"patch_size": 16, "tubelet_size": 2}, "run_latest", torch.device("cpu")
+
+            argv = [
+                "realvideo", "--run", str(root / "run"), "--teacher", "/x/vjepa2_1_vitb_dist_vitG_384.pt",
+                "--davis", str(davis), "--out", str(root / "out"), "--size", "32", "--batch-size", "5",
+            ]  # fmt: skip
+            with mock.patch.object(run, "load_encoder", load_encoder):
+                run.main(argv)
+            path = root / "out" / "g0_realvideo_run_latest_tokens.npz"
+            with np.load(path) as saved:
+                tokens = {name: saved[name] for name in saved.files}
+            del tokens["position"]
+            np.savez_compressed(root / "g0_realvideo_old_latest_tokens.npz", **tokens)
+            new = run.main(["reanalyse", "--tokens", str(path), "--tag", "place", "--out", str(root / "o")])
+            old = run.main(
+                [
+                    "reanalyse", "--tokens", str(root / "g0_realvideo_old_latest_tokens.npz"), "--davis", str(davis),
+                    "--tag", "place", "--out", str(root / "o"),
+                ]  # fmt: skip
+            )
+            self.assertEqual(old["settings"]["places_from"], "frame counts")
+            self.assertEqual(list(old["parts"]), list(new["parts"]))
+            for name in new["parts"]:
+                self.assertEqual(old["parts"][name]["r1"], new["parts"][name]["r1"], name)
+                self.assertEqual(old["parts"][name]["moving_tokens"], new["parts"][name]["moving_tokens"], name)
+
+    def test_video_names_from_a_list_file(self):
+        self.assertEqual(realvideo.video_names(["bear", " bmx-bumps ", "", "bear"]), ["bear", "bmx-bumps"])
+        lines = [
+            "/JPEGImages/480p/bear/00000.jpg /Annotations/480p/bear/00000.png",
+            "/JPEGImages/480p/bear/00001.jpg /Annotations/480p/bear/00001.png",
+            "/JPEGImages/480p/car-turn/00000.jpg /Annotations/480p/car-turn/00000.png",
+        ]
+        self.assertEqual(realvideo.video_names(lines), ["bear", "car-turn"])
+
+    def test_the_command_scores_the_listed_videos_and_the_rest(self):
+        data = self._mixed()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            np.savez_compressed(root / "g0_realvideo_m_latest_tokens.npz", **realvideo.raw_arrays(data))
+            (root / "val.txt").write_text("v0\nv1\nnot-a-test-video\n")
+            report = run.main(
+                [
+                    "reanalyse", "--tokens", str(root / "g0_realvideo_m_latest_tokens.npz"),
+                    "--videos-file", str(root / "val.txt"), "--tag", "davis2016", "--out", str(root / "out"),
+                ]  # fmt: skip
+            )
+            self.assertEqual((report["listed"], report["not_listed"]), (["v0", "v1"], ["v2", "v3"]))
+            self.assertAlmostEqual(report["parts"]["listed"]["r1"]["value"], 0.0)
+            self.assertAlmostEqual(report["parts"]["not listed"]["r1"]["value"], 1.0)
+            self.assertEqual(report["parts"]["all"]["moving_tokens"], 20)
+            written = json.loads((root / "out" / "g0_reanalyse_m_latest_davis2016.json").read_text())
+            self.assertEqual(written["parts"]["listed"]["r1"], report["parts"]["listed"]["r1"])
+            names = sorted(p.name for p in (root / "out").iterdir())
+            self.assertEqual(names, ["g0_reanalyse_m_latest_davis2016.json"])
+
+
 def _write_panning_davis(root, splits, n_frames=50, h=64, w=96, speed=2):
     """A DAVIS-layout folder whose videos are a smooth texture panning at
     `speed` px per frame, so that every patch moves in every frame.
@@ -446,6 +683,7 @@ class TestCommandLine(unittest.TestCase):
                 tokens = {name: saved[name] for name in saved.files}
             self.assertEqual(tokens["videos"].tolist(), ["test0", "test1", "test2"])
             self.assertEqual(tokens["choice"].shape, (len(tokens["motion"]), 4))
+            self.assertEqual(tokens["position"].shape, tokens["motion"].shape)
             self.assertEqual(tokens["pair"].tolist(), [1, 2, 4, 6])
             moving = tokens["motion"] > np.median(tokens["motion"])
             self.assertEqual(int(moving.sum()), written["moving_tokens"])

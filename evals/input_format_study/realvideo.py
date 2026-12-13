@@ -283,10 +283,11 @@ def collect(student, teacher, fit_videos, test_videos, load, timed, device="cpu"
     load(video) -> frames [n, 3, H, W] on `device`
     timed: the student takes frame times.
 
-    Returns {"cells", "map", "video", "videos", "motion", "choice" [tokens,
-    cells], "margin" [tokens, cells], "distance" [cells, K], "used",
-    "skipped"}: one row per scored patch token of the test videos; "video"
-    indexes "videos", the test videos that gave a token.
+    Returns {"cells", "map", "video", "videos", "position", "motion",
+    "choice" [tokens, cells], "margin" [tokens, cells], "distance" [cells,
+    K], "used", "skipped"}: one row per scored patch token of the test
+    videos; "video" indexes "videos", the test videos that gave a token;
+    "position" is the row's token in its clip, 0 to N_TOKENS - 1.
     """
     cells = settings(timed)
     weight, bias, chosen, fit_used, fit_skipped = fit_canonical_map(
@@ -294,7 +295,7 @@ def collect(student, teacher, fit_videos, test_videos, load, timed, device="cpu"
     )
     used, skipped = {"fit": fit_used, "test": 0}, {"fit": fit_skipped, "test": []}
 
-    video_ids, motion, choice, margins, names = [], [], [], [], []
+    video_ids, positions, motion, choice, margins, names = [], [], [], [], [], []
     distance = torch.zeros(len(cells), len(CANDIDATE_FRAMES), dtype=torch.float64, device=device)
     for number, video in enumerate(test_videos):
         frames = load(video)
@@ -311,6 +312,7 @@ def collect(student, teacher, fit_videos, test_videos, load, timed, device="cpu"
             candidates = candidates.permute(0, 2, 1, 3).flatten(0, 1).float()  # [t * P, K, D]
             motion.append((candidates[:, 0] - candidates[:, -1]).norm(dim=1).cpu())
             video_ids.append(torch.full((len(candidates),), len(names) - 1, dtype=torch.long))
+            positions.append(np.repeat(np.flatnonzero(keep), len(candidates) // int(keep.sum())))
             keep_t = torch.from_numpy(keep).to(device)
             picks, clear = [], []
             for c, cell in enumerate(cells):
@@ -332,6 +334,7 @@ def collect(student, teacher, fit_videos, test_videos, load, timed, device="cpu"
         "map": chosen,
         "video": torch.cat(video_ids).numpy(),
         "videos": names,
+        "position": np.concatenate(positions).astype(np.int8),
         "motion": torch.cat(motion).numpy(),
         "choice": choice,
         "margin": torch.cat(margins).numpy().astype(np.float16),
@@ -391,8 +394,14 @@ def _median_candidate(histogram):
     return int(CANDIDATE_FRAMES[int(np.searchsorted(np.cumsum(histogram), total / 2.0))])
 
 
-def analyse(data, n_boot=1000, seed=0):
+def analyse(data, n_boot=1000, seed=0, only=None, rows=None):
     """Slopes of R1 and R2 and, per cell, what was read.
+
+    only: names of test videos; when given, only their tokens are counted.
+    Which tokens move is still decided over all scored tokens, so a subset
+    counts exactly the tokens the whole set counted for those videos.
+    rows: bool [tokens]; when given, only those rows are counted, under the
+    same rule.
 
     Only tokens that move are counted: those whose teacher features of the
     shortest and the longest candidate pair differ by more than the median
@@ -408,7 +417,23 @@ def analyse(data, n_boot=1000, seed=0):
     """
     cells = data["cells"]
     moving = data["motion"] > np.median(data["motion"])
-    videos = np.unique(data["video"])
+    counted = np.ones(len(moving), dtype=bool) if rows is None else np.asarray(rows, dtype=bool).copy()
+    if counted.shape != moving.shape:
+        raise ValueError("rows must hold one entry per scored token")
+    if not counted.any():
+        raise ValueError("no token left: the rows chosen are empty")
+    if rows is not None:
+        moving = moving & counted
+    if only is not None:
+        names = np.array([str(name) for name in data["videos"]])
+        unknown = sorted(set(only) - set(names.tolist()))
+        if unknown:
+            raise ValueError(f"not among the test videos that gave a token: {unknown}")
+        counted = counted & np.isin(names[data["video"].astype(np.int64)], sorted(set(only)))
+        if not counted.any():
+            raise ValueError("no token left: name at least one test video")
+        moving = moving & counted
+    videos = np.unique(data["video"][counted])
     k = len(CANDIDATE_FRAMES)
     per_video = np.zeros((len(videos), len(cells), k), dtype=np.int64)
     for v, video in enumerate(videos):
@@ -440,7 +465,7 @@ def analyse(data, n_boot=1000, seed=0):
     true_time = dial == 1.0
     fitted = next(row for row in table if row["pair"] == CANONICAL_FRAMES and row["dial"] == 1.0)
     report = {
-        "tokens": int(len(moving)),
+        "tokens": int(counted.sum()),
         "moving_tokens": int(moving.sum()),
         "valid": bool(fitted["share_expected"] is not None and fitted["share_expected"] >= VALID_SHARE),
         "share_at_fitted_cell": fitted["share_expected"],
@@ -467,6 +492,7 @@ def raw_arrays(data):
     return {
         "video": data["video"].astype(np.int16),
         "videos": np.array(data["videos"]),
+        "position": data["position"].astype(np.int8),
         "motion": data["motion"].astype(np.float32),
         "choice": data["choice"],
         "margin": data["margin"],
@@ -474,6 +500,88 @@ def raw_arrays(data):
         "dial": np.array([cell["dial"] for cell in data["cells"]], dtype=np.float32),
         "candidate_frames": np.array(CANDIDATE_FRAMES, dtype=np.int16),
     }
+
+
+def from_arrays(arrays):
+    """The reverse of `raw_arrays`: what `analyse` needs, from a saved
+    `_tokens.npz`.  The mean distances were not saved and come back as NaN.
+    "position" is None for a file written before it was saved; see
+    `token_positions`."""
+    known = {(cell["pair"], cell["dial"]): cell for cell in settings(True)}
+    cells = []
+    for pair, dial in zip(arrays["pair"].tolist(), arrays["dial"].tolist()):
+        key = (int(pair), float(dial))
+        if key not in known:
+            raise ValueError(f"the file holds a cell this code does not run: pair {pair}, dial {dial}")
+        cells.append(known[key])
+    if tuple(int(k) for k in arrays["candidate_frames"]) != CANDIDATE_FRAMES:
+        raise ValueError("the file was written with other candidate pairs")
+    return {
+        "cells": cells,
+        "video": np.asarray(arrays["video"]),
+        "videos": [str(name) for name in arrays["videos"]],
+        "position": np.asarray(arrays["position"]) if "position" in arrays else None,
+        "motion": np.asarray(arrays["motion"]),
+        "choice": np.asarray(arrays["choice"]),
+        "margin": np.asarray(arrays["margin"]),
+        "distance": np.full((len(cells), len(CANDIDATE_FRAMES)), np.nan),
+    }
+
+
+def token_positions(video, videos, lengths):
+    """The "position" of every row of a saved file that lacks it, rebuilt
+    from the number of frames of each test video (`lengths`: name -> frames).
+    The rows of a video are its clips in order, each clip its scored tokens
+    in order, each token its patches; refused when the row counts do not fit
+    that."""
+    video = np.asarray(video).astype(np.int64)
+    out = np.full(len(video), -1, dtype=np.int8)
+    patches = None
+    for v, name in enumerate(videos):
+        rows = np.flatnonzero(video == v)
+        n_frames = int(lengths[str(name)])
+        kept = [np.flatnonzero(scored_tokens(start, n_frames)) for start in clip_starts(n_frames)]
+        tokens = np.concatenate([k for k in kept if len(k)] or [np.zeros(0, dtype=np.int64)])
+        if not len(rows) or not len(tokens) or len(rows) % len(tokens):
+            raise ValueError(f"{name}: {len(rows)} rows do not fit a video of {n_frames} frames")
+        if not np.array_equal(rows, np.arange(rows[0], rows[0] + len(rows))):
+            raise ValueError(f"{name}: its rows are not in one block")
+        per_token = len(rows) // len(tokens)
+        patches = per_token if patches is None else patches
+        if per_token != patches:
+            raise ValueError(f"{name}: {per_token} patches per token, {patches} in the videos before it")
+        out[rows] = np.repeat(tokens, per_token)
+    if (out < 0).any():
+        raise ValueError("some rows belong to no named video")
+    return out
+
+
+# Where a token sits in its clip.  The last token is the only one with no
+# later token in the clip, so the frame 0.25 s after its first frame, the
+# second half of its target, is not among the frames the student was shown
+# (for a pair shorter than 0.25 s).  For every other token that frame is the
+# first frame of the next token.
+PLACES = (
+    ("first token", lambda position: position == 0),
+    ("middle tokens", lambda position: (position > 0) & (position < N_TOKENS - 1)),
+    ("last token", lambda position: position == N_TOKENS - 1),
+)
+
+
+def video_names(lines):
+    """Video names from the lines of a list file: one name per line (DAVIS
+    `ImageSets/2016/val.txt`), or paths that hold the name as the folder of a
+    frame (`/JPEGImages/480p/bear/00000.jpg ...`)."""
+    names = []
+    for line in lines:
+        parts = line.split()
+        if not parts:
+            continue
+        pieces = [piece for piece in parts[0].strip("/").split("/") if piece]
+        name = pieces[-2] if len(pieces) > 1 and "." in pieces[-1] else pieces[-1]
+        if name not in names:
+            names.append(name)
+    return names
 
 
 def format_table(report):

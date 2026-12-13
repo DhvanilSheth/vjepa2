@@ -1,4 +1,5 @@
-% Introduction. Numbers: PROGRESS.md sections 3.1 and 5.2 (one run per arm).
+% Introduction. Numbers: PROGRESS.md sections 3.1 and 5.2 (one run per arm);
+% real video: EVAL_PROTOCOL.md section 11a.
 
 \section{Introduction}
 \label{sec:intro}
@@ -8,32 +9,37 @@ fast things move. Speed is a statement about time: pixels per second, not
 pixels per frame. Self-supervised video encoders such as
 V-JEPA~\cite{bardes2024vjepa,assran2025vjepa2,murlabadia2026vjepa2_1} are
 trained on an ordered list of frames and are never told how far apart in
-time the frames are. We ask what such an encoder can know about speed, and
-how to give it the rest.
+time the frames are. In their training this costs nothing, because clips
+are sampled at one fixed rate (4 frames per second for V-JEPA~2 and 2.1).
+It matters whenever the encoder meets video at another rate. We ask what
+such an encoder can know about speed, and how to give it the rest.
 
 The answer to the first question is a short argument
 (Section~\ref{sec:identify}). The same frames are produced by an object
 moving at $\mathbf{v}$ filmed at one frame rate and by an object moving at
 $\mathbf{v}/c$ filmed $c$ times slower, so an encoder that sees only frames
-can encode how far things moved between frames, their displacement, and
-cannot encode their speed. The argument gives a test: fit a readout of
+can encode how far things moved between frames, their displacement. Their
+speed it can only guess, from what is usual for the content. The argument
+gives a test: fit a readout of
 speed at one frame interval, apply it at another, and measure how its error
 grows. The released V-JEPA~2.1 ViT-B behaves as a displacement code under
 this test.
 
 Telling the encoder the time of each frame is necessary and, we find, not
-sufficient. A second argument shows why: predicting the hidden part of a
-clip from the visible part needs only ratios of time differences, so the
-masked-prediction loss is satisfied by a model that still encodes
-displacement. In practice a timed model moves less than half of the way to
-a speed code.
+sufficient. A second argument says why it need not be: for motion at
+constant velocity, predicting the hidden part of a clip from the visible
+part needs only ratios of time differences, so the masked-prediction loss
+can be met by a model that still encodes displacement. In practice a timed
+model moves a little more than half of the way to a speed code on the
+rendered test (slope 0.30 to 0.37) and shows no conversion in our
+real-video test.
 
-\method{} changes the target so that absolute time is required
+\method{} changes the target so that the scale of time is required
 (Section~\ref{sec:canonical}). Whatever interval separates the frames the
 student sees, its target is the feature a frozen copy of the released
 encoder gives to the two frames a fixed $0.25$\,s apart. The student must
 convert the displacement it sees into the displacement over that fixed
-interval, and it can only do so by using the interval in seconds. A token
+interval, and it can only do so by using its times in seconds. A token
 made of one frame fed twice shows no motion and keeps a single-frame
 target, which is what preserves per-frame features.
 
@@ -43,8 +49,26 @@ to $0.80$ to between $-0.14$ and $0.10$, a readout fitted at $1/4$\,s and
 used at $1/24$\,s is off by 0.43 octaves and not 1.89, and the error at the
 fitted interval is unchanged. The same targets without supplied time leave
 the slope where it was, as the first argument requires. Label-propagation
-tracking on DAVIS-2017 is kept (68.4 against 68.9
-$\mathcal{J}\&\mathcal{F}$) and is not improved.
+tracking on DAVIS-2017 stays within one point of the released model (68.4
+against 68.9 $\mathcal{J}\&\mathcal{F}$) and is not improved. The rendered
+test is narrow: translations of still images, at frame intervals that
+training used.
+
+On real video the result is partial, and we report it against lines
+written before the test was first run (Section~\ref{sec:real}). We read each
+feature as an interval, by finding which pair of frames, as encoded by the
+frozen teacher, it is nearest to. The released model describes the pair it
+was shown: the slope of its reading against the interval shown is 0.86.
+For \method{} the slope is 0.24 after 9{,}000 updates and 0.14 after
+18{,}000, and, told a false clock, it follows it about halfway (0.52, then
+0.64). Both lines we set are missed: the readings are spread, with at most
+29\% of tokens at exactly $0.25$\,s where a conversion is needed, and the
+clock slope is below 0.80. Both numbers were still improving when training
+stopped. The conversion is the same on video played backward. It stops
+when the clock itself runs backward, which no training clip showed. The
+references of this test come from the teacher that also supplies the
+training target, so it measures agreement with the teacher and not yet
+with the motion itself (Section~\ref{sec:limits}).
 
 \begin{figure*}[t]
   \centering
@@ -65,11 +89,15 @@ Our contributions are:
   \item an identifiability argument and a test that separate a code of
     speed from a code of displacement, and the measurement that a released
     video encoder holds the latter;
-  \item an argument and an experiment showing that supplying time does not
-    by itself change this under masked prediction;
+  \item an argument and an experiment showing that supplying time changes
+    this only in part under masked prediction;
   \item canonical-interval targets, taken at one fixed interval from a
     frozen teacher, with a single-frame
-    target for tokens that show no motion, which give a speed code at no
-    measured cost to tracking, together with the control that fails as
-    predicted.
+    target for tokens that show no motion, which give a speed code on
+    rendered motion with tracking within one point of the released model,
+    together with the control that fails as predicted;
+  \item a test of the same property on real video that needs no labels and
+    no readout of speed, with an intervention on the clock, and its
+    result against lines written in advance: the conversion on real video
+    is partial, grows with training, and holds for increasing clocks only.
 \end{itemize}
