@@ -31,7 +31,7 @@ Video encoders trained by masked prediction see an ordered list of frames
 and are not told the time between them. Frames fix how far things move
 between them and not how fast: the same frames come from a faster scene
 filmed at a higher rate. An encoder given only frames can therefore encode
-displacement, and speed only as a guess from the content. We give a test
+displacement, not speed. We give a test
 that separates the two: a readout of speed fitted at one frame interval is
 applied at another. The released V-JEPA~2.1 ViT-B behaves as a
 displacement code under this test (slope 0.71 to 0.80, where 1 is
@@ -40,21 +40,21 @@ part of the way (slope 0.30 to 0.37), because prediction inside a clip
 needs little more than ratios of time differences. \method{} makes
 the target the feature that a frozen copy of the released encoder gives to
 two frames a fixed 0.25\,s apart, whatever interval the student sees. With
-time supplied the slope is $-0.14$ to $0.10$ and the error at the fitted
-interval is unchanged; without time the slope stays at 0.70 to 0.83, as the
-argument predicts. A token that shows one frame twice keeps a single-frame
-target, and with it tracking on DAVIS-2017 is kept (68.4 against 68.9
-$\mathcal{J}\&\mathcal{F}$). On real video we read the feature without a
+time supplied the slope is $-0.14$ to $0.10$; without time it stays at
+0.70 to 0.83, as the argument predicts. Tracking on DAVIS-2017 is kept
+(68.4 against 68.9 $\mathcal{J}\&\mathcal{F}$). On real video we read the feature without a
 speed readout, against lines written before the test was run. The released
 encoder describes the frame pair it is shown (slope 0.86). For \method{}
-the slope falls to 0.24, and to 0.14 after twice the training, and it
-follows a false clock about halfway (0.52, then 0.64); both lines we set
-are missed. Scoring tokens by their place in the clip shows where the
-effect comes from. Tokens whose clip holds the frame 0.25\,s later, in
-the next token, reach 0.10. A token with no later token stays at 0.5
-from 9{,}000 to 18{,}000 updates: most of the effect is a frame found
-by its time, not a rescaling of what the token shows. The effect stops when the clock
-runs backward. The real-video test uses the training teacher as its
+the slope falls to 0.24, and to 0.09 after three times the training,
+where it levels off, and it follows a false clock part of the way (0.52,
+then 0.69); both lines we set are missed. In a clip the frame 0.25\,s later is often among the other
+frames, and a token that has it reaches 0.06 where one that does not stays
+near 0.5. We therefore feed tokens alone, two frames and their times. On
+rendered motion the slope is unchanged ($-0.17$ to $0.09$): the encoder
+rescales what one token shows. On real video a lone token gives 0.47 to
+0.58, against 0.99 to 1.00 for every control. About half of the way is
+rescaling; the rest comes from other frames, placed by their times.
+The effect stops when the clock runs backward. The real-video test uses the training teacher as its
 reference. The
 method fine-tunes a released encoder; training from random weights
 remains open.

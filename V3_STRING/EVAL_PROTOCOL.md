@@ -648,6 +648,19 @@ Written before the run:
 The run also serves as the unchanged arm against which `w16`, if agreed,
 is compared from the same epoch-60 weights.
 
+Added 2026-12-13 after the run finished and before any of it was scored
+(the tests did not exist when the run started):
+
+- By place at epochs 70, 80, 90: see §11a, by place (last token R1 0.46
+  to 0.50 and R2 0.24 to 0.28; middle tokens R1 0.07 to 0.09 and R2 0.69
+  to 0.74 at epoch 90).
+- Each token fed alone, epoch 90: **R1 0.44 to 0.50, R2 0.22 to 0.27**.
+  It fell by 0.08 from epoch 30 to 60; less than that is expected again.
+  Above 0.50 means rescaling stopped improving; below 0.44 that it is
+  not slowing.
+- Rendered speed test at epoch 90, 16 frames: slopes inside −0.16 to
+  0.10 on both families, as at epochs 30 and 60.
+
 ### 2026-12-13, `w16` (signed spacing): agreed and built, before any run
 
 Agreed by the project owner on 2026-12-13 ("proceed with that too"), after
@@ -754,6 +767,27 @@ fixed here, before any run.
   perfectly, and the C line (slope ≤ 0.20 among forward readings) is
   harder than the same line in A. This does not change the lines; it is
   how a near miss is to be read.
+
+
+### 2026-12-13, before launching `w16`, after its control was scored
+
+Launched overnight on 2026-12-13, after the unchanged continuation was
+scored (§11a: R1 0.09, R2 0.69, each token alone 0.47 and 0.25, tracking
+68.5 / 68.7 / 68.7). Nothing in the design or the lines above changes.
+Added, before the run:
+
+- **Scored as well:** each token fed alone at epoch 90, and R1 and R2 by
+  place at epochs 70, 80, 90. Prediction: alone R1 0.47 to 0.53 and R2
+  0.22 to 0.27, that is no better than the control, because forward free
+  clips fall from 50% to 25% of the clips.
+- **Stop rule.** The run is unattended and the GPU would otherwise be
+  idle, so the rule is not applied during the night: the run goes to
+  epoch 90. The direction share in C at epoch 70 is reported, and if it
+  is below 20% at every δ the run is described as having met its stop
+  rule.
+- The R1 prediction (0.12 to 0.15) was written when the control was
+  expected at 0.10 to 0.12; the control is 0.09. The prediction stands
+  as written.
 
 ### 2026-12-13, two assumptions of the real-video tests found unverified
 
@@ -1288,6 +1322,254 @@ epoch 90.
   median reading of 0.25 s at two of four pairs at epoch 60; R2 0.64).
 - Not established by this: that DAVIS-2016 is 24 fps. That rests on a
   secondary source (open item: Perazzi et al. 2016).
+
+### Tokens fed alone (T1) and the rendered test on two frames (T3), 2026-12-13 (commit `0202f2c`)
+
+Run on the server while the epoch-90 run was training. Files:
+`$L/realvideo/g0_realvideo_<run>_alone.json` (and `_tokens.npz`),
+`$L/velocity_frames2/g0_velocity_<run>_frames2.json`,
+`$L/realvideo/reanalyse/g0_reanalyse_<run>_places.json`,
+`$L/realvideo/g0_realvideo_<run>_stride8.json`.
+
+**T1. Real video, each token fed alone.** The 62,592 moving tokens of the
+default run (125,184 scored), same candidates and cells; M fitted on
+tokens fed alone.
+
+| Model | Updates | Gate | R1 alone | R2 alone | For comparison, in a clip: R1 all / last token | R2 all / last token |
+|---|---|---|---|---|---|---|
+| Meta | – | 100% | 1.00 [1.00, 1.00] | – | 0.86 / 0.88 | – |
+| `w12` | 9,000 | 100% | 0.99 [0.98, 1.00] | – | 0.71 / 0.82 | – |
+| `w9` | 9,000 | 100% | 0.99 [0.98, 0.99] | 0.00 [0.00, 0.00] | 0.81 / 0.83 | 0.07 / 0.04 |
+| `w14` | 9,000 | 99% | 0.58 [0.54, 0.61] | 0.23 [0.21, 0.24] | 0.24 / 0.51 | 0.52 / 0.27 |
+| `w14-e60` | 18,000 | 99% | 0.50 [0.47, 0.54] | 0.24 [0.22, 0.26] | 0.14 / 0.48 | 0.64 / 0.26 |
+
+Against the predictions of §11 (T1):
+
+- Instrument check, Meta alone reads the pair shown exactly: **holds**
+  (1.00 [1.00, 1.00], gate 100%).
+- `w14` R1 between 0.45 and 0.75: **holds** (0.58, 0.50). R2 between 0.10
+  and 0.30: **holds** (0.23, 0.24). Gate passes: **holds** (99%).
+- `w14` the same at both epochs within 0.05: **wrong**, it fell by 0.08.
+  Rescaling did improve a little with training; the statement of the
+  by-place entry that longer training bought only lookup is too strong
+  ("mostly").
+- `w12` and `w9` between 0.85 and 1.00: **holds** (0.99, 0.99).
+- The same at the three places within 0.05: **holds** (first, middle,
+  last: 0.60, 0.57, 0.57 at epoch 30 and 0.54, 0.50, 0.50 at epoch 60;
+  R2 0.22 to 0.24 everywhere). Meta is 1.00 and `w12`, `w9` are 0.99 at
+  every place.
+- Decision rule: `w14` alone is between 0.30 and 0.80. **Partial
+  rescaling, reported with this number as its measure.**
+
+What it shows.
+
+- A token by itself moves about half of the way from the pair it shows to
+  a fixed 0.25 s (0.50 to 0.58), and a quarter of the way after a false
+  clock. Nothing else is in the input, so this is rescaling of what the
+  token shows.
+- It needs both ingredients. Canonical targets without time: 0.99. Time
+  without canonical targets: 0.99, and R2 0.00. So `w12`'s in-clip
+  0.71 was entirely the other frames (nothing is guessed from content),
+  and `w9` does nothing with a clock when it has one token.
+- The lone token agrees with the last token of a clip (0.58 and 0.50
+  against 0.51 and 0.48; R2 0.23 and 0.24 against 0.27 and 0.26). The
+  last token's earlier neighbours add little.
+- The in-clip result (0.24, 0.14) is therefore about half rescaling and
+  half a frame found in another token. The word "conversion" stands for
+  the half that survives alone; the pre-registered lines are still
+  missed, further than before when judged on a lone token.
+- Limit: two frames is shorter than any clip the student trained on. The
+  gate (99%) and the agreement with the last token of a full clip argue
+  against a large cost; T2 keeps the clip length and has not been run.
+
+**T3. Rendered speed test on clips of two frames.** Slope of the transfer
+error for a readout fitted at 1/24, 1/12, 1/6, 1/4 s; pan, then object.
+
+| Model | Updates | Slope, pan | Slope, object | In a 16-frame clip | Error at the fitted interval, octaves |
+|---|---|---|---|---|---|
+| Meta | – | 0.72, 0.74, 0.76, 0.72 | 0.66, 0.72, 0.73, 0.66 | 0.71 to 0.80 | 0.43 to 0.57 |
+| `w9` | 9,000 | 0.74, 0.63, 0.59, 0.58 | 0.64, 0.61, 0.57, 0.52 | 0.30 to 0.37 | 0.40 to 0.61 |
+| `w14` | 9,000 | −0.04, −0.07, −0.07, −0.01 | −0.17, −0.12, −0.08, 0.03 | −0.16 to 0.10 (three seeds) | 0.34 to 0.46 |
+| `w14-e60` | 18,000 | 0.01, −0.02, −0.03, 0.04 | −0.12, −0.09, −0.04, 0.09 | – | 0.33 to 0.46 |
+
+Fitted at 1/4 s and used at 1/24 s: Meta 1.92 (pan) and 1.86 (object);
+`w14` 0.41 and 0.46; `w14-e60` 0.38 and 0.48. Always answering the mean is
+off by 1.50.
+
+Against the predictions of §11 (T3):
+
+- Meta between 0.70 and 1.00 on both families: **holds on pan, misses on
+  object by 0.04** (0.66 at two fitted intervals).
+- `w14` between 0.20 and 0.60: **wrong**. It is −0.17 to 0.09, the same as
+  in a 16-frame clip.
+- Decision rule: `w14` is at most 0.15 on both families. **On rendered
+  translation the encoder rescales what one token shows; the rendered
+  claim stands without other frames.**
+- `w9` (no prediction written): 0.52 to 0.74 on two frames against 0.30 to
+  0.37 in a 16-frame clip. Most of what supplied time alone buys on the
+  rendered test needs the other frames of the clip; on a single token it
+  is between 0.02 above and 0.17 below Meta.
+
+**T4. Places inside the clips that have a last token** (48 of 63 clips;
+5,773 moving first tokens, 36,861 moving middle tokens; `reanalyse`, no
+GPU, all sixteen files).
+
+- Prediction, middle tokens inside those clips within 0.03 of the middle
+  tokens over all clips, for every model, R1 and R2: **holds**. The
+  largest difference is 0.01 (for example `w14` epoch 60: R1 0.10 and
+  0.10, R2 0.68 and 0.67; epoch 30: 0.21 and 0.21, 0.54 and 0.54; Meta
+  0.86 and 0.86). First tokens: within 0.02.
+- With T1 by place this closes the limit noted for the by-place result:
+  the gap between the last token and the others is not an effect of
+  which clips, or which frames of the videos, the last token is scored
+  on. Inside the same clips it is 0.30 (epoch 30) and 0.38 (epoch 60),
+  and with every token fed alone it is 0.00.
+
+**T2. Tokens 1/3 s apart (`--stride 8`).** 16 test videos and 44 fit
+videos are long enough (24 and 54 in the default layout); 38,272 moving
+tokens of 76,544.
+
+| Model | Updates | Gate | R1 | R2 | Default layout, all 24 videos: R1, R2 |
+|---|---|---|---|---|---|
+| Meta | – | 84% | 0.86 [0.80, 0.90] | – | 0.86 |
+| `w12` | 9,000 | 87% | 0.60 [0.54, 0.65] | – | 0.71 |
+| `w14` | 9,000 | 91% | 0.30 [0.28, 0.33] | 0.42 [0.39, 0.44] | 0.24, 0.52 |
+| `w14-e60` | 18,000 | 94% | 0.17 [0.15, 0.19] | 0.53 [0.50, 0.57] | 0.14, 0.64 |
+
+- Prediction, Meta within 0.05 of 0.86: **holds** (0.86).
+- Prediction, `w14` at epoch 60 between 0.20 and 0.40: **wrong by 0.03**
+  (0.17).
+- The slope alone could not be read: `w12`, which has no time, also
+  falls in this layout (0.60), because a slope falls whenever readings
+  are pulled toward the next token's frame, here 1/3 s after the token's
+  first frame. So the readings per cell were read off the result files,
+  and the default layout was scored on the same 16 videos
+  (`reanalyse --videos-file long16.txt`).
+
+| Same 16 videos | Meta | `w12` | `w14` | `w14-e60` |
+|---|---|---|---|---|
+| R1, default layout (frame present) | 0.86 | 0.71 | 0.25 | 0.14 |
+| R1, tokens 1/3 s apart (frame absent) | 0.86 | 0.60 | 0.30 | 0.17 |
+| R1, each token alone (all 24 videos) | 1.00 | 0.99 | 0.58 | 0.50 |
+
+Share of moving tokens reading 1, 2, 3, 4, 6, 8, 12 frames, true clock
+(6 frames is 0.25 s; 8 frames is where the next token starts at stride
+8). Default and alone over all 24 videos, stride 8 over 16.
+
+| `w14-e60` | pair 1 | pair 2 | pair 4 |
+|---|---|---|---|
+| default | 7, 11, 13, 17, **29**, 19, 5 | 3, 13, 16, 19, **24**, 20, 5 | 1, 3, 10, 51, **24**, 9, 3 |
+| stride 8 | 9, 13, 14, 16, **18**, 23, 6 | 4, 18, 20, 20, **17**, 15, 5 | 1, 3, 10, 60, **18**, 6, 2 |
+| alone | 26, 28, 19, 13, **7**, 5, 2 | 6, 34, 26, 18, **9**, 5, 2 | 1, 3, 9, 67, **14**, 4, 1 |
+
+`w14` at epoch 30: default 20, 18, 19 at 0.25 s; stride 8 14, 13, 15;
+alone 6, 6, 10. `w12` at pair 1: default 52, 23, 11, 7, 4, 2, 1; stride 8
+40, 23, 14, 11, 7, 5, 1; alone 98, 2, 0, 0, 0, 0, 0. Meta is the same in
+default and stride 8 (79% at the pair shown) and exact alone.
+
+- By the rule written (below 0.20: interpolates a frame about as well as
+  it finds one): **yes by the slope** (0.17 against 0.14 on the same
+  videos, 0.30 against 0.25), **less so by the exact reading**: the share
+  at 0.25 s falls from 29, 24, 24% to 18, 17, 18%, and for the shortest
+  pair the commonest reading becomes 0.33 s, the next token's frame as it
+  stands.
+- So most of what a clip adds to a lone token (0.50 to 0.14) does not
+  need the exact frame; a frame two frames later does nearly as well.
+  With the last token (only earlier frames: 0.48, no better than alone)
+  this says the model interpolates between frames it can place in time
+  around the wanted moment and does not extrapolate past the frames it
+  has. "Lookup" was too narrow a word: it is use of the neighbouring
+  frames, placed by their times.
+- `w12` without time is also moved by the neighbouring frames (0.71,
+  0.60) but its readings do not gather at 0.25 s (4% and 7% at pair 1):
+  other frames blur its reading, and time is what turns them into an
+  estimate.
+- The clip length is kept here, so the fall from alone (0.50) to in-clip
+  (0.14 to 0.17) is not a cost of the two-frame clip being short.
+- Limits: 16 videos, the longer ones (fast, short videos are left out);
+  the 24-video numbers for default and alone in the table of shares are
+  not on the same sample as stride 8.
+
+Read together: rescaling from one token is complete on rendered rigid
+translation and about half on real video. The difference between the two
+is not explained. Candidates, untested: on real motion the target for a
+short pair is partly a forecast (acceleration, occlusion, things entering
+the frame); the rendered readout is fitted and may use any part of the
+feature, while the real-video reading sees only the part that lines up
+with the teacher's.
+
+### `w14` from epoch 60 to epoch 90, scored 2026-12-13 (commit `0202f2c`)
+
+`w14-warm-canonical-instant-e90`, checkpoints `e69`, `e79`, `e89`
+(21,000, 24,000, 27,000 updates). Files in `$L/realvideo/` and
+`$L/realvideo/reanalyse/`; tracking and the rendered speed test in the
+run's `g1/`.
+
+| Epoch | R1 | R2 | R2, all 15 cells | Gate | Median reading at pairs of 1, 2, 4, 6 frames, s | Share at 0.25 s, % |
+|---|---|---|---|---|---|---|
+| 70 | 0.12 [0.10, 0.14] | 0.66 [0.63, 0.69] | 0.68 | 93% | 0.25, 0.25, 0.167, 0.25 | 31, 26, 25, 93 |
+| 80 | 0.10 [0.09, 0.12] | 0.68 [0.65, 0.70] | 0.70 | 93% | 0.25, 0.25, 0.167, 0.25 | 33, 27, 26, 93 |
+| 90 | 0.09 [0.08, 0.11] | 0.69 [0.66, 0.72] | 0.72 | 94% | 0.25, 0.25, 0.167, 0.25 | 34, 28, 27, 94 |
+
+By place (first, middle, last token; inside the clips that have a last
+token every value is within 0.01):
+
+| Epoch | R1 | R2 |
+|---|---|---|
+| 70 | 0.06, 0.08, 0.47 | 0.74, 0.70, 0.26 |
+| 80 | 0.04, 0.07, 0.46 | 0.76, 0.72, 0.27 |
+| 90 | 0.03, 0.06, 0.46 | 0.79, 0.73, 0.27 |
+
+Each token fed alone, epoch 90: gate 99%, **R1 0.47 [0.43, 0.51], R2
+0.25 [0.22, 0.27]** (epoch 30: 0.58, 0.23; epoch 60: 0.50, 0.24).
+
+Rendered speed test at epoch 90, pan (16 frames): slope −0.08, −0.09,
+−0.08, +0.01 for a readout fitted at 1/24, 1/12, 1/6, 1/4 s; error at
+the fitted interval 0.36, 0.33, 0.32, 0.32 octaves; fitted at 1/4 s and
+used at 1/24 s: 0.48 (epoch 60: slope −0.10 to 0.00, 0.46). The
+prediction (inside −0.16 to 0.10) **holds on pan**. The object family
+was still being computed when the log was read.
+
+Tracking at epoch 90, J&F: F0 68.5, F3 68.7, F5 68.7 (Meta 68.9, 69.1,
+69.3; epoch 30: 68.4, 68.3, 68.7; epoch 60: F0 68.4, F3 68.2). Small,
+medium, large objects at F0: 46.1, 70.9, 78.6.
+
+Against what was written before the run and before the scoring:
+
+- Stop rule at epoch 70 (R1 not below 0.14 and R2 not above 0.64): not
+  met (0.12, 0.66).
+- R1 at epoch 90 between 0.10 and 0.12: **wrong by 0.01** (0.09).
+- R2 at epoch 90 between 0.70 and 0.76: **wrong by 0.01** (0.69). By the
+  rule written (below 0.70) this is **read as flattening**. The margin
+  is inside the interval of the estimate, so the rule alone would be a
+  thin basis; the gains agree with it. Per ten epochs from epoch 30:
+  R2 +0.05, +0.03, +0.04, +0.02, +0.02, +0.01; R1 −0.05, −0.03, −0.02,
+  −0.02, −0.02, −0.01.
+- Neither line met at epoch 90: **holds**. R2 is 0.69. For R1 the slope
+  passes and the median reading is 0.167 s for the pair of 4 frames
+  (47% of the moving tokens read the pair shown there), as predicted.
+- By place at epoch 90: last token R1 0.46 to 0.50 **holds** (0.46), R2
+  0.24 to 0.28 **holds** (0.27); middle tokens R1 0.07 to 0.09 **wrong
+  by 0.01** (0.06), R2 0.69 to 0.74 **holds** (0.73).
+- Each token alone at epoch 90, R1 0.44 to 0.50 and R2 0.22 to 0.27:
+  **holds** (0.47, 0.25).
+- Tracking within 1 point of Meta in every format: **holds** (−0.4,
+  −0.4, −0.6). F3, which was at −0.9 at epoch 60, is at −0.4.
+
+What it shows.
+
+- The curve is flattening near epoch 90, as the project owner guessed.
+  Over the last 9,000 updates R1 moved by −0.05 and R2 by +0.05, against
+  −0.10 and +0.12 over the 9,000 before. R2 is 0.11 short of its line and
+  gained 0.01 in the last 3,000 updates.
+- What still moves is the part that uses other frames: middle tokens
+  0.10 to 0.06 and R2 0.67 to 0.73 from epoch 60 to 90. What a token
+  carries by itself has nearly stopped: alone 0.58, 0.50, 0.47; last
+  token 0.51, 0.48, 0.46; and the clock slope of a lone token has not
+  moved since epoch 30 (0.23, 0.24, 0.25; last token 0.27, 0.26, 0.27).
+- Tracking does not fall with more training.
+- Our reading, not a measurement: more training of this recipe will not
+  reach either line. The run is one seed from epoch 30 on.
 
 ## 12. Order and cost
 

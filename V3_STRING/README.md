@@ -1456,6 +1456,10 @@ other columns.
 
 Scoring: `clocksign` (condition C is the test), `realvideo` (R1 and R2
 must not get worse), tracking and the rendered velocity test.
+`scripts/overnight_continuation.sh <run>` does the training and all of
+this scoring unattended (after the config is written and the starting
+weights are copied), waiting first for any study command still on the
+GPU; it writes `overnight-<run>.log`, ending with `OVERNIGHT DONE`.
 
 **Limits.** Not run yet. `0.5` is not tuned. The sign of the interval
 inside a token always equals the sign of the spacing between tokens, so

@@ -59,18 +59,24 @@ written before the test was first run (Section~\ref{sec:real}). We read each
 feature as an interval, by finding which pair of frames, as encoded by the
 frozen teacher, it is nearest to. The released model describes the pair it
 was shown: the slope of its reading against the interval shown is 0.86.
-For \method{} the slope is 0.24 after 9{,}000 updates and 0.14 after
-18{,}000, and, told a false clock, it follows it about halfway (0.52, then
-0.64). Both lines we set are missed: the readings are spread, with at most
-29\% of tokens at exactly $0.25$\,s off a shorter pair, and the clock
+For \method{} the slope is 0.24 after 9{,}000 updates and 0.09 after
+27{,}000, where it levels off, and, told a false clock, it follows it
+part of the way (0.52, then 0.69). Both lines we set are missed: the
+readings are spread, with at most 34\% of tokens at exactly $0.25$\,s off a shorter pair, and the clock
 slope is below 0.80. Scoring tokens by their place in the clip then shows
-that most of the effect is not the rescaling we designed for. A token
+that part of the effect is not the rescaling we designed for. A token
 whose clip holds the frame $0.25$\,s later, as the first frame of the
-next token, reaches a slope of 0.10; a token with no later token stays at
-0.5, and longer training improves only the former. The model has mostly
-learned to find a frame by its time. That needs the scale of time, which
-the untimed control lacks, but it is a weaker thing than a feature in
-units of time. The effect is the same on video played backward. It stops
+next token, reaches a slope of 0.06; a token with no later token stays
+near 0.5. We therefore also feed every token alone, as two frames and
+their two times, so that no frame can be looked up. On rendered motion
+nothing changes (slope $-0.17$ to $0.09$, against 0.66 to 0.76 for the
+released model). On real video the slope is 0.58 after 9{,}000 updates
+and 0.47 after 27{,}000, against 0.99 to 1.00 for the released model and
+for both controls. About half of the way to a fixed interval is thus a
+rescaling of what the token itself shows, and it needs both the time and
+the canonical target. The rest comes from the frames of other tokens,
+which the model places by their times; frames near the wanted moment are
+enough. The effect is the same on video played backward. It stops
 when the clock itself runs backward, which no training clip showed. The
 references of this test come from the teacher that also supplies the
 training target, so it measures agreement with the teacher and not yet
@@ -105,6 +111,7 @@ Our contributions are:
   \item a test of the same property on real video that needs no labels and
     no readout of speed, with an intervention on the clock, and its
     result against lines written in advance: the effect on real video
-    is partial, comes mostly from the frames of neighbouring tokens and
-    not from rescaling, and holds for increasing clocks only.
+    is partial, about half of it survives when a token is fed alone, the
+    rest comes from the frames of neighbouring tokens, and it holds for
+    increasing clocks only.
 \end{itemize}

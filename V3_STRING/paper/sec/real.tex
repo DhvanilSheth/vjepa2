@@ -9,6 +9,10 @@
 % frame, not a rescaling of the token's own pair. The slope of the reading
 % against the interval shown was called the "conversion slope" before this;
 % it is now the "interval slope", as the protocol required for this outcome.
+% 2026-12-13, later: tokens fed alone (T1) and the rendered test on two
+% frames (T3), protocol section 11a. Half of the way is rescaling.
+% Tokens fed alone by place, and the places inside the clips that have a
+% last token (T4): same section.
 
 \section{Real video}
 \label{sec:real}
@@ -49,7 +53,8 @@ is. The \emph{interval slope} is the slope of $\log_2\hat\Delta$ against
 $\log_2\delta$: 1 if the feature describes the pair shown, 0 if it
 describes a fixed $0.25$\,s. The slope does not say how the feature got
 there: by rescaling the displacement the token shows, or by using a frame
-of another token. The paragraph on place in the clip separates the two.
+of another token. Scoring by place in the clip, and feeding tokens alone,
+separate the two.
 
 \paragraph{Clock test.}
 The same frames are given with every time multiplied by $c \in \{0.5, 0.75,
@@ -111,6 +116,9 @@ well it can be made.
                                 & 12{,}000 & .19 [.17, .21] & .57 [.54, .59] \\
                                 & 15{,}000 & .16 [.14, .18] & .60 [.58, .63] \\
                                 & 18{,}000 & .14 [.12, .15] & .64 [.61, .66] \\
+                                & 21{,}000 & .12 [.10, .14] & .66 [.63, .69] \\
+                                & 24{,}000 & .10 [.09, .12] & .68 [.65, .70] \\
+                                & 27{,}000 & .09 [.08, .11] & .69 [.66, .72] \\
     \midrule
     Line for \method{}          &          & $\le$ .20      & .80 to 1.20 \\
     \bottomrule
@@ -171,28 +179,50 @@ falls the same way. The shortfall does not shrink on slower tokens,
 within a motion measure that spans only a factor of two. One reading is
 that the answer cannot be pinned down from the clip and a squared-error
 loss returns an average of plausible answers; the other is that training
-was too short. The continuation below supports the second in part and
-does not exclude the first.
+was too short. The continuation below supports the second only in part:
+the slopes improve and then level off short of the lines.
 
 \paragraph{Longer training.}
-The change is learned gradually (Table~\ref{tab:real}). The learning
+The change is learned gradually (Table~\ref{tab:real},
+Figure~\ref{fig:training}). The learning
 rate is constant after warm-up, so the slowing gain is the model's and not
-the schedule's. Continued to 18{,}000 updates with nothing changed, the
-interval slope is 0.14 and the clock slope 0.64 (0.66 over all 15
-pairs), a little better than the 0.15 to 0.20 and 0.55 to 0.60 we
-predicted before the run. The slope part of the interval line is met
-from 12{,}000 updates (0.19, interval 0.17 to 0.21). The median part is
-not: the median reading is $1/6$\,s at two of the four intervals, and 24 to
-29\% of the moving tokens read exactly $\delta^\star$ off a shorter
-pair. The clock line is not met, so by the rule written in advance the
-interval line is not met either. Both numbers were still moving when
-the run ended. Tracking at 18{,}000 updates is 68.4 with one frame per
-token and 68.2 with neighbours, the latter 0.9 below the released model
-and the closest any result comes to the one point we allowed. The
+the schedule's. We continued the run with nothing changed, to 18{,}000
+and then to 27{,}000 updates, and wrote a prediction before each. At
+18{,}000 updates the interval slope is 0.14 and the clock slope 0.64, a
+little better than the 0.15 to 0.20 and 0.55 to 0.60 predicted. At
+27{,}000 they are 0.09 and 0.69 (0.72 over all 15 pairs), each 0.01
+outside the 0.10 to 0.12 and 0.70 to 0.76 predicted. The gain is
+levelling off: over each 3{,}000 updates from 9{,}000 on the clock slope
+gains 0.05, 0.03, 0.04, 0.02, 0.02 and 0.01. The slope part of the
+interval line is met from 12{,}000 updates (0.19, interval 0.17 to
+0.21). The median part is not: at 27{,}000 updates the median reading for
+the pair $1/6$\,s apart is still $1/6$\,s, with 47\% of the moving tokens
+reading the pair shown, and 27 to 34\% of the moving tokens read exactly
+$\delta^\star$ off a shorter pair. The clock line is not met, so by the
+rule written in advance the interval line is not met either. We do not
+expect more training of this recipe to reach them. Tracking at 27{,}000
+updates is 68.5 with one frame per token and 68.7 with neighbours, 0.4
+below the released model in both; at 18{,}000 it was 68.4 and 68.2, the
+latter 0.9 below and the closest any result comes to the one point we
+allowed. At 18{,}000 updates the
 rendered test is where it was (slope $-0.10$ to $0.00$ on pan, $-0.15$ to
-$0.09$ on object; 0.46 octaves from $1/4$\,s to $1/24$\,s, against 0.43):
+$0.09$ on object; 0.46 octaves from $1/4$\,s to $1/24$\,s, against 0.43;
+on pan at 27{,}000 updates $-0.09$ to $0.01$ and 0.48):
 it was already at a speed code after 9{,}000 updates and does not
 separate the two models. Real video does.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig/training.pdf}
+  \caption{The two real-video slopes of \method{} over training (one run
+  and its continuations; the band is the 95\% interval over videos).
+  All moving tokens of a clip keep improving and level off short of the
+  lines we set. The last token of a clip, which has no later frame in its
+  clip, and a token fed alone, which has no other frame at all, agree
+  with each other and stop about halfway (Tables~\ref{tab:place}
+  and~\ref{tab:alone}).}
+  \label{fig:training}
+\end{figure}
 
 \begin{table}[t]
   \centering
@@ -214,6 +244,9 @@ separate the two models. Real video does.
                                & 12{,}000 & .15 & .15 & .49 & .62 & .60 & .26 \\
                                & 15{,}000 & .11 & .13 & .49 & .67 & .64 & .26 \\
                                & 18{,}000 & .08 & .10 & .48 & .70 & .67 & .26 \\
+                               & 21{,}000 & .06 & .08 & .47 & .74 & .70 & .26 \\
+                               & 24{,}000 & .04 & .07 & .46 & .76 & .72 & .27 \\
+                               & 27{,}000 & .03 & .06 & .46 & .79 & .73 & .27 \\
     \bottomrule
   \end{tabular}
   \caption{The slopes of Table~\ref{tab:real} by the place of a token in
@@ -224,7 +257,7 @@ separate the two models. Real video does.
   \label{tab:place}
 \end{table}
 
-\paragraph{Most of the effect is the next token's frame.}
+\paragraph{Part of the effect is the next token's frame.}
 The target of a token can be met in two ways
 (Section~\ref{sec:canonical}): by rescaling the displacement its own pair
 shows, or by finding the frame $\delta^\star$ later among the other frames
@@ -240,42 +273,110 @@ ones, and the released model shows no effect of place (0.86, 0.86, 0.88).
 The clock slope of the last token is half that of the others (0.27
 against 0.54).
 
-Training from 9{,}000 to 18{,}000 updates changes nothing for the last
-token (interval slope 0.51, 0.49, 0.49, 0.48; clock slope 0.27, 0.26,
-0.26, 0.26) while the other tokens go from 0.21 to 0.10. All of the gain
+Training from 9{,}000 to 27{,}000 updates changes little for the last
+token (interval slope 0.51 to 0.46; clock slope 0.27, 0.26 and 0.27 at
+9{,}000, 18{,}000 and 27{,}000) while the other tokens go from 0.21 to
+0.06. Most of the gain
 from longer training is in tokens that have the later frame in their
 clip. At 18{,}000 updates a quarter to a third of those tokens read
 exactly $\delta^\star$ off a shorter pair, against at most 11\% of the
 last tokens (at most 4\% for the released model).
 
-Most of what Table~\ref{tab:real} shows for \method{} is therefore a
-feature assembled from a neighbouring token's frame, found by its time. It
-is not a rescaling of the displacement the token shows. Both routes use
+Part of what Table~\ref{tab:real} shows for \method{} is therefore a
+feature assembled from a neighbouring token's frame, found by its time,
+and not a rescaling of the displacement the token shows. Both routes use
 the scale of time, and the timed model without canonical targets shows
 neither. The control with canonical targets and no time reads differently
 in this light: it is at 0.70 on tokens with a later neighbour and at 0.82
 on the last token, against 0.86 to 0.88 for the released model. We read
 this as a model without time taking the next token's frame, which in the
-test clip is the right one; we did not test that reading apart. What the
-control guesses from content alone is then at most 0.06.
+test clip is the right one; we did not test that reading apart.
 
-What is left for a token with no later neighbour is real but bounded. Its
-interval slope falls from 0.84 at 3{,}000 updates to 0.51 at 9{,}000 and
-stays there. At 18{,}000 updates, shown a $1/24$\,s pair, 24\% of last
-tokens read that pair (81\% for the released model) and the median
-reading is $1/12$\,s. This
-is an upper bound on rescaling, not a measurement of it: the last token
-still has earlier tokens $0.25$\,s apart, from which the motion over
-$0.25$\,s can be extrapolated. A clip of one token, or tokens spaced so
-that no frame lies $0.25$\,s after another, would measure it; we have not
-run either. Training did not rely on the frame being there: of the tokens
-of freely sampled training clips that need a frame other than their own,
-33\% have it in their clip, 10\% more have a frame within two frames on
-either side, and 57\% have neither. The test clip offers it to seven
-tokens of eight. The last token is scored in 48 of the 63 test clips and the
-other places in all of them; differences between subsets of videos are
-at most 0.11 elsewhere in this section, against a gap of 0.30 to 0.38
-here.
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lrcc@{}}
+    \toprule
+    Model & Updates & Interval $\downarrow$ & Clock $\uparrow$ \\
+    \midrule
+    Released ViT-B             & --       & 1.00 [1.00, 1.00] & -- \\
+    Canonical targets, no time & 9{,}000  & 0.99 [0.98, 1.00] & -- \\
+    Varied intervals, time     & 9{,}000  & 0.99 [0.98, 0.99] & 0.00 [0.00, 0.00] \\
+    \midrule
+    \method{}                  & 9{,}000  & 0.58 [0.54, 0.61] & 0.23 [0.21, 0.24] \\
+                               & 18{,}000 & 0.50 [0.47, 0.54] & 0.24 [0.22, 0.26] \\
+                               & 27{,}000 & 0.47 [0.43, 0.51] & 0.25 [0.22, 0.27] \\
+    \bottomrule
+  \end{tabular}
+  \caption{The tokens of Table~\ref{tab:real}, each fed alone as a clip of
+  its two frames and their two times. No other frame is available. The
+  released model is then the teacher itself and must read the pair shown
+  (slope 1), which checks the instrument.}
+  \label{tab:alone}
+\end{table}
+
+\paragraph{A token fed alone: half of the way is rescaling.}
+The last token still has earlier tokens $0.25$\,s apart, from which the
+motion over $0.25$\,s can be extrapolated. To leave nothing to use, we
+feed every scored token by itself: a clip of its two frames, with their
+two times (Table~\ref{tab:alone}). The tokens, the references and the rule
+for moving tokens are those of Table~\ref{tab:real}; $M$ is fitted on
+tokens fed alone. The released model is then the teacher's own
+computation and reads the pair shown exactly. Both controls stay there:
+0.99 for canonical targets without time, and 0.99 with a clock slope of
+0.00 for time without canonical targets. For \method{} the interval slope
+is 0.58, 0.50 and 0.47 after 9{,}000, 18{,}000 and 27{,}000 updates, and
+the clock slope is 0.23, 0.24 and 0.25. We had predicted 0.45 to 0.75
+for the first two and no change with training, and 0.44 to 0.50 for the
+third; the ranges held and ``no change'' did not. The values agree with
+the last token of a clip (0.51, 0.48 and 0.46), and they do not depend on
+the place a token had in its clip (first, middle, last: 0.60, 0.57, 0.57
+at 9{,}000 updates and 0.54, 0.50, 0.50 at 18{,}000), so the gap of Table~\ref{tab:place} comes from the
+other frames and not from which frames the last token is scored on.
+Scored only in the 48 clips of 63 that have a last token, the middle
+tokens of Table~\ref{tab:place} change by at most 0.01.
+
+A lone token therefore moves about half of the way from the pair it
+shows to a fixed $0.25$\,s, and a quarter of the way after a false clock.
+This part is a rescaling: there is no other frame, and neither time
+alone nor the target alone produces any of it. On rendered translation
+the same model rescales fully from one token
+(Section~\ref{sec:measure}); on real video, where the target for a short
+pair is partly a forecast of motion not yet seen, it gets halfway. The
+rest of what Table~\ref{tab:real} shows comes from frames of other tokens.
+
+\paragraph{Frames near the wanted one are enough.}
+With tokens $1/3$\,s apart no frame of the clip lies $\delta^\star$ after
+a token's first frame, but the next token starts two frames later.
+Sixteen test videos are long enough for this clip. On them the interval
+slope of \method{} is 0.30 and 0.17 after 9{,}000 and 18{,}000 updates,
+against 0.25 and 0.14 in the standard clip on the same videos; the
+released model is at 0.86 in both. Most of what a clip adds to a lone
+token therefore does not need the exact frame. It does need a frame
+later than the wanted moment: the last token of a standard clip, which
+has only earlier frames, is no better than a token alone. We read this
+as interpolation between frames the model can place in time, without
+extrapolation past them. The readings are less exact than with the frame
+present. At 18{,}000 updates and a $1/24$\,s pair, 18\% of tokens read
+$\delta^\star$ (29\% in the standard clip) and 23\% read $1/3$\,s, where
+the next token starts. The control with canonical targets and no time
+also moves in this clip (0.60, against 0.71 in the standard clip), but
+its readings do not gather at $\delta^\star$ (7\% at a $1/24$\,s pair):
+frames of other tokens blur its reading, and time is what turns them into
+an estimate.
+
+Training did not rely on the frame being there. Of the tokens of freely
+sampled training clips that need a frame other than their own, 33\% have
+it in their clip, 10\% more have a frame within two frames on either
+side, and 57\% have neither. The test clip offers it to seven tokens of
+eight, so the slopes of Table~\ref{tab:real} overstate what a token
+carries by itself. Two cautions apply to Table~\ref{tab:alone}. A clip of
+two frames is shorter than any the student was trained on; at the
+interval where $M$ is fitted 99\% of its moving tokens read $0.25$\,s, so
+the readings can be used, but the short clip may still cost something.
+And the comparison is with the teacher's own description of the pair,
+as everywhere in this section.
 
 \paragraph{The frame rate of DAVIS.}
 On the 17 test videos that come from DAVIS-2016, where 24 frames per

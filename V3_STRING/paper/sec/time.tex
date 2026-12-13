@@ -117,8 +117,8 @@ $\mathbf{v}\delta^\star/c$. A minimiser has to use its times in seconds.
 It can do so in two ways: by rescaling the displacement its own pair
 shows by $\delta^\star/\delta_i$, or by finding, among the other frames of
 the clip, one that lies $\delta^\star$ after the token's first frame. Both
-need the scale of time; only the first is a conversion. On real video the
-second turns out to dominate (Section~\ref{sec:real}). An untimed student can do
+need the scale of time; only the first is a conversion. On real video
+both are at work, in about equal parts (Section~\ref{sec:real}). An untimed student can do
 neither (its best output is the mean of $y_i$ over the intervals that are
 consistent with its frames), which gives a control that must fail on
 motion without a time scale of its own. The canonical pair is not a clip
@@ -264,8 +264,10 @@ of it (0.73 to 0.75). The slope moves a little more than half of the way
 and does not reach 0. Proposition~\ref{prop:scale} predicts neither
 number: in its idealised case nothing need move, and training video is
 not that case. Before the run we expected this model to stay nearer 1
-than 0, and it did not. On real video the same model shows no effect
-(Section~\ref{sec:real}).
+than 0, and it did not. Most of this needs the other frames of the clip:
+on clips of two frames the same model's slope is 0.52 to 0.74, against
+0.66 to 0.76 for the released model on such clips. On real video the
+same model shows no effect (Section~\ref{sec:real}).
 
 \paragraph{Canonical targets give a speed code on rendered motion, and only with time.}
 With the targets of Eq.~\eqref{eq:canonical} and time supplied, the slope is
@@ -285,6 +287,22 @@ for every fitted interval on pan ($-0.14$ to $-0.01$) and for one on
 object, an over-correction that we have not explained. The test intervals
 are among those training drew; intervals outside them, and motion other
 than translation, were not tested.
+
+\paragraph{One token is enough on rendered motion.}
+The clips of this test are sampled at one interval, so at two of the four
+intervals the frame $\delta^\star$ after a token's first frame is another
+frame of the clip, and the model could use that frame and not rescale
+(Section~\ref{sec:real} shows that on real video it does). We repeat the
+test on clips of two frames, a single token in time, with the readout
+fitted and tested on such clips. Before the run we expected the slope of
+the last row to rise to between 0.2 and 0.6. It does not: it is $-0.07$ to
+$-0.01$ on pan and $-0.17$ to $0.03$ on object after 9{,}000 updates
+($-0.03$ to $0.04$ and $-0.12$ to $0.09$ after 18{,}000), with an error at
+the fitted interval of 0.34 to 0.46 octaves and of 0.41 to 0.46 from
+$1/4$\,s to $1/24$\,s. The released model on the same clips has a slope of
+0.72 to 0.76 on pan and 0.66 to 0.73 on object, and errors of 0.43 to 0.57
+and 1.86 to 1.92. On rendered translation the encoder therefore rescales
+what one token shows; it does not need another frame.
 
 \paragraph{Tracking.}
 Label propagation matches tokens by the similarity of their features across

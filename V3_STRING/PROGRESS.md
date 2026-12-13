@@ -46,18 +46,31 @@ keeps a one-frame target.
 | The target without time fails, as predicted | `w12`: rendered; R1 | 0.70 to 0.83; 0.71 | 1 run |
 | `w14` is a speed code on rendered motion | rendered speed test | −0.16 to 0.10 over three seeds | 3 seeds |
 | `w14` keeps per-frame features | tracking, three formats | mean 0.5 to 0.7 below Meta; line (1.0) passes | 3 seeds |
+| `w14` is a speed code on rendered motion from one token alone | rendered speed test on two-frame clips | −0.17 to 0.09 (Meta 0.66 to 0.76; `w9` 0.52 to 0.74) | 1 run, two epochs |
+| On real video a token alone is rescaled about halfway, and only with time and the canonical target together | R1 with each token fed alone | `w14` 0.58 (epoch 30), 0.50 (epoch 60), 0.47 (epoch 90); Meta 1.00, `w12` 0.99, `w9` 0.99 | 1 run per model |
 | The effect is the same on video played backward | V0 | slope differs by at most 0.01 | 1 run per model |
 | The real-video result does not rest on the undocumented frame rate | R1, R2 on the 17 DAVIS-2016 test videos | every slope within 0.03 of all 24 videos | all 11 scored models |
 
 **What is partial or failed (pre-registered lines).**
 
-| Test | Line | `w14` at epoch 30 (three seeds) | At epoch 60 (one run) | Verdict |
-|---|---|---|---|---|
-| R1, conversion on real video | slope ≤ 0.20 and median reading 0.25 s at every pair | 0.24, 0.25, 0.25; median 0.167 s at three of four pairs | 0.14; median 0.167 s at two of four | fails (slope part passes from epoch 40) |
-| R2, follows a false clock | 0.80 to 1.20 | 0.52, 0.52, 0.52 | 0.64 | fails |
-| S2, decreasing clock | predicted: no change | conversion stops: slope 0.86 against 0.24 | not scored | prediction wrong; claim holds for increasing clocks only |
+| Test | Line | `w14` at epoch 30 (three seeds) | At epoch 60 (one run) | At epoch 90 (same run) | Verdict |
+|---|---|---|---|---|---|
+| R1, conversion on real video | slope ≤ 0.20 and median reading 0.25 s at every pair | 0.24, 0.25, 0.25; median 0.167 s at three of four pairs | 0.14; median 0.167 s at two of four | 0.09; median 0.167 s at one of four | fails (slope part passes from epoch 40) |
+| R2, follows a false clock | 0.80 to 1.20 | 0.52, 0.52, 0.52 | 0.64 | 0.69 | fails; flattening (gain per ten epochs +0.05, +0.03, +0.04, +0.02, +0.02, +0.01) |
+| S2, decreasing clock | predicted: no change | conversion stops: slope 0.86 against 0.24 | not scored | not scored | prediction wrong; claim holds for increasing clocks only |
 
 Tracking and the rendered test at epoch 60 are unchanged from epoch 30.
+Tracking at epoch 90 is 68.5 / 68.7 / 68.7 (Meta 68.9 / 69.1 / 69.3),
+inside the one point allowed. The rendered test at epoch 90, pan: slope
+−0.09 to 0.01, unchanged; the object family was still being computed
+when the log was read.
+
+**The curve is flattening at epoch 90** (scored 2026-12-13; protocol
+§11a). R1 0.12, 0.10, 0.09 and R2 0.66, 0.68, 0.69 at epochs 70, 80,
+90. What still moves is the part that uses other frames; what a token
+carries by itself has nearly stopped (alone 0.58, 0.50, 0.47; clock
+slope alone 0.23, 0.24, 0.25). More training of this recipe is not
+expected to reach either line (our reading).
 
 **What the real-video effect is (found 2026-12-13, no GPU).** Scored by
 the place of a token in its clip, most of it is not a conversion. In the
@@ -68,7 +81,8 @@ first frame of the next token, for every token but the last.
 |---|---|---|---|
 | R1 at epoch 30 (three seeds) | 0.21, 0.22, 0.21 | 0.21, 0.22, 0.22 | 0.51, 0.52, 0.52 |
 | R1 at epoch 60 | 0.08 | 0.10 | 0.48 |
-| R2 at epoch 30 / 60 | 0.57 / 0.70 | 0.54 / 0.67 | 0.27 / 0.26 |
+| R1 at epoch 90 | 0.03 | 0.06 | 0.46 |
+| R2 at epoch 30 / 60 / 90 | 0.57 / 0.70 / 0.79 | 0.54 / 0.67 / 0.73 | 0.27 / 0.26 / 0.27 |
 
 Meta shows no effect of place (0.86, 0.86, 0.88). The last token has not
 moved since epoch 30: all the gain from longer training is in tokens that
@@ -80,15 +94,42 @@ can still extrapolate from earlier tokens). `w12`'s "0.15 below Meta" is
 mostly the same thing (0.70 with a later token, 0.82 without). Protocol
 §11a; paper Table 3 and `sec/real.tex`.
 
+**How much of it is rescaling (run 2026-12-13, GPU).** Each token fed
+alone, two frames and their two times, so that there is nothing to look
+up:
+
+| | Meta | `w12` | `w9` | `w14` epoch 30 | `w14` epoch 60 | `w14` epoch 90 |
+|---|---|---|---|---|---|---|
+| Real video, R1 alone | 1.00 | 0.99 | 0.99 | 0.58 | 0.50 | 0.47 |
+| Real video, R2 alone | – | – | 0.00 | 0.23 | 0.24 | 0.25 |
+| Rendered slope, two frames | 0.66 to 0.76 | – | 0.52 to 0.74 | −0.17 to 0.03 | −0.12 to 0.09 | not run |
+
+So: on rendered translation `w14` rescales fully from one token (our
+prediction of 0.2 to 0.6 was wrong, in its favour). On real video a lone
+token gets about halfway, which no control does at all, and which matches
+the last token of a clip. The in-clip numbers (0.24, 0.14) are about half
+rescaling and half a frame found in another token. "Conversion" stands
+for the half that survives alone. `w9`'s rendered 0.30 to 0.37 mostly
+needed the other frames. Why real video stops halfway is not explained.
+
+What the clip adds to a lone token (0.50 to 0.14) does not need the
+exact frame: with tokens 1/3 s apart, so that no frame lies 0.25 s after
+a token's first, the slope is 0.17 (0.14 with the frame, same 16
+videos). It needs a frame after the wanted moment: the last token, with
+only earlier frames, is no better than a token alone. So the model
+interpolates between frames it can place in time and does not
+extrapolate. Inside the same clips the by-place gap is unchanged, and
+fed alone every place reads the same.
+
 **Where the paper stands with a reviewer (2026-12-13).** An independent
 hostile review of the draft recommended rejection, 2 of 6. Its reasons,
 in its order, with what was done:
 
 | # | Objection | State |
 |---|---|---|
-| 1 | The real-video claim fails our own lines, the run is unfinished, and no ceiling says whether the lines can be reached | true; e90 running; floor test not built |
+| 1 | The real-video claim fails our own lines, the run is unfinished, and no ceiling says whether the lines can be reached | true; e90 done 2026-12-13 (R1 0.09, R2 0.69, flattening, lines still missed); floor test not built |
 | 2 | R1 is the training loss on held-out video, with the teacher as reference and as the judge of which tokens move | true; now said in the paper; only R3 answers it |
-| 3 | The model may look the later frame up in the next token instead of converting | **answered 2026-12-13: it mostly does.** Last token R1 0.48 to 0.52 against 0.10 to 0.22 for the others; reported in the paper as the main real-video finding; a test with no frame to look up is not built |
+| 3 | The model may look the later frame up in the next token instead of converting | **answered 2026-12-13: it does both.** Fed alone, a token reaches R1 0.50 to 0.58 (controls 0.99 to 1.00), so about half is rescaling; the rest of the in-clip effect is the other frames. On rendered motion a lone token is rescaled fully. Reported in the paper |
 | 4 | The rendered headline is narrow: untimed rows cannot pass by Prop. 1, intervals are trained ones, translation only, slope not calibrated | true; now said; B and an oracle calibration not built |
 | 5 | Title, abstract and conclusion claimed more than shown | fixed in the text (below) |
 | 6 | "Pre-registered" is our own editable file; later tests were written after the first results | wording fixed; the failed `w9` clock prediction (0.68 against 0.07) now reported |
@@ -112,8 +153,8 @@ The Pulse of Motion).
 |---|---|---|---|---|
 | 1 | R1 and R2 by place in the clip (conversion or lookup) | no | minutes, no GPU | **done 2026-12-13: mostly lookup** |
 | 2 | R1 on the DAVIS-2016 videos alone (documented frame rate) | no | minutes, no GPU | **done 2026-12-13: within 0.03** |
-| 2a | R1 and R2 with each token fed alone (no other frame to use): how much is rescaling | no | minutes per model, GPU | **yes** (`realvideo --alone`), not run |
-| 2a′ | The rendered speed test on two-frame clips: does the rendered headline need other frames | no | minutes per model, GPU | **yes** (`velocity --frames 2`), not run |
+| 2a | R1 and R2 with each token fed alone (no other frame to use): how much is rescaling | no | minutes per model, GPU | **done 2026-12-13: about half (0.50 to 0.58)** |
+| 2a′ | The rendered speed test on two-frame clips: does the rendered headline need other frames | no | minutes per model, GPU | **done 2026-12-13: no (−0.17 to 0.09)** |
 | 2a″ | R1 with tokens 1/3 s apart: can the frame be interpolated | no | minutes per model, GPU | **yes** (`realvideo --stride 8`), not run |
 | 2b | A training arm in which the canonical frame is never another frame of the clip | yes | about 5 h | no; after the count below, less promising: training already withheld the frame for two thirds of the tokens |
 | 3 | R3: TAP-Vid-DAVIS point tracks, readout fitted at one interval and used at others | no | about 1 h per model; 1.7 GB download | no |
@@ -136,9 +177,9 @@ times are used in no claim. In the paper (`sec/time.tex`, Compute).
 **Not shown.**
 
 - Tracking is kept, not improved: no run beats Meta on it.
-- That the encoder rescales the motion a token shows. On real video most
-  of the effect is a frame found in a neighbouring token by its time; a
-  token with no later neighbour stops at R1 0.5.
+- That the encoder rescales real motion fully. A token fed alone gets
+  halfway (R1 0.50); the rest of the in-clip effect is a frame found in a
+  neighbouring token by its time.
 - No task is shown to benefit from a code of speed.
 - The real-video test uses the teacher's features as its reference. A
   test against labels neither we nor the teacher made (R3) is not built.
@@ -146,11 +187,21 @@ times are used in no claim. In the paper (`sec/time.tex`, Compute).
 - `w12` and `w9` are one run each. Only ViT-B has been trained.
 - Training from random weights, without Meta's teacher, is untried.
 
-**Running now** (started 2026-12-13). `w14-warm-canonical-instant-e90`:
-the epoch-60 run continued unchanged to epoch 90. Prediction on record: R1
-0.10 to 0.12, R2 0.70 to 0.76, neither line met. By place (written
-2026-12-13 before scoring): last token R1 0.46 to 0.50 and R2 0.24 to
-0.28, unchanged; middle tokens R1 0.07 to 0.09, R2 0.69 to 0.74.
+**Finished and scored 2026-12-13.** `w14-warm-canonical-instant-e90`:
+the epoch-60 run continued unchanged to epoch 90. R1 0.09 (predicted
+0.10 to 0.12), R2 0.69 (predicted 0.70 to 0.76; under 0.70 was to be
+read as flattening), neither line met as predicted. By place: last token
+R1 0.46, R2 0.27 (predicted 0.46 to 0.50, 0.24 to 0.28); middle tokens
+R1 0.06, R2 0.73 (predicted 0.07 to 0.09, 0.69 to 0.74). Alone: R1 0.47,
+R2 0.25 (predicted 0.44 to 0.50, 0.22 to 0.27). Tracking within 0.6 of
+Meta.
+
+**Running overnight from 2026-12-13.** `w16-warm-canonical-signed-e90`:
+the epoch-60 weights continued to epoch 90 with half of the free clips
+shown backward (protocol §11). Control: the run above. Scored
+automatically after training (sign test, R1 and R2, by place, alone,
+tracking, rendered test). A run counts as `w16` only if its log shows
+`'p_reverse': 0.5`.
 
 **Tests, by state.**
 
@@ -163,10 +214,10 @@ the epoch-60 run continued unchanged to epoch 90. Prediction on record: R1
 | S3, forward against backward probes | does the method add or remove a direction cue | built, not run | two downloads (AoT-CF, COCOCHAOS) |
 | R1, R2 by place in the clip | does the model convert, or look the frame up in the next token | **run 2026-12-13 on all 11 models: mostly lookup** (above; protocol §11a) | – |
 | R1 on DAVIS-2016 videos only | does the result rest on the 24 fps assumption | **run 2026-12-13: no; every slope within 0.03** | – |
-| T1: R1, R2 with each token fed alone | how much of the effect is rescaling of what the token shows | built 2026-12-13 (`realvideo --alone`), prediction written (protocol §11), not run | a push; GPU, minutes per model |
-| T2: R1 with tokens 1/3 s apart | can the model interpolate a frame it is not shown | built (`--stride 8`), not run | the same; 16 of 30 val videos are long enough |
-| T3: rendered speed test on two frames | does the rendered headline hold for one token | built (`velocity --frames 2`), not run | the same |
-| T4: places inside the clips that have a last token | is the by-place gap an effect of which clips are scored | built (`reanalyse`), not run | no GPU |
+| T1: R1, R2 with each token fed alone | how much of the effect is rescaling of what the token shows | **run 2026-12-13: about half** (above; protocol §11a). The same at every place in the clip (0.60, 0.57, 0.57; 0.54, 0.50, 0.50) | – |
+| T2: R1 with tokens 1/3 s apart | can the model interpolate a frame it is not shown | **run 2026-12-13: mostly yes.** `w14` 0.30 and 0.17 against 0.25 and 0.14 with the frame present, same 16 videos (Meta 0.86 both; `w12` 0.60 against 0.71). Exact readings of 0.25 s fall from 24 to 29% to 17 to 18% | – |
+| T3: rendered speed test on two frames | does the rendered headline hold for one token | **run 2026-12-13: yes** | – |
+| T4: places inside the clips that have a last token | is the by-place gap an effect of which clips are scored | **run 2026-12-13: no; middle tokens within 0.01 inside the same clips** | – |
 | T5: how often training offered the frame | did training let the model look the frame up | **run locally 2026-12-13: for 33% of the tokens of free clips that need one; 10% more can interpolate; 57% cannot** | – |
 | R3, human point tracks | the same claim against labels the teacher did not make | not built | one download (TAP-Vid-DAVIS, 1.7 GB, a pickle: needs a restricted loader); readout |
 | Floor test (linear readout from Meta's features to the 0.25 s target) | how much of the shortfall is information the clip does not hold | proposed, not built | agreement |
@@ -200,8 +251,9 @@ passes:
   baseline; frames fed twice; ceiling unknown; sample leans to slow
   video).
 
-Open in the paper: a figure of R1 and R2 over training (after epoch 90);
-a figure of the method; the hit rate as a column of Table 2; the results
+Done 2026-12-13: the figure of R1 and R2 over training
+(`paper/fig/training.pdf`, made by `make_fig_training.py`). Open in the
+paper: a figure of the method; the hit rate as a column of Table 2; the results
 of the tests above as they come; Perazzi et al. 2016 to be opened to
 confirm it states 24 fps; ECCV 2026 volume and pages for two entries.
 
