@@ -1331,7 +1331,49 @@ so a subset counts exactly the tokens the whole set counted for its
 videos. The map is not refitted. Made for one question: the frame rate of
 DAVIS is documented (24 fps) only for its 2016 sequences
 (`EVAL_PROTOCOL.md` §11, 2026-12-13). The mean distances are not in the
-saved file and are missing from this report.
+saved file and are missing from this report. From 2026-12-13 the first
+and the middle tokens are also scored inside the clips that have a last
+token (the last token is scored in fewer clips than the others); a file
+without clip numbers needs `--davis` for that.
+
+**Taking the frame away (`--alone`, `--stride`, `velocity --frames 2`).**
+The parts by place showed that most of the real-video effect is the next
+token's frame (`EVAL_PROTOCOL.md` §11a, 2026-12-13). Three runs measure
+what is left when that frame is not there. All need the GPU, minutes per
+model, and write beside the default result, never over it:
+
+    # each token fed by itself: two frames and their two times
+    python -m evals.input_format_study.run realvideo --run $RUN --teacher $T \
+        --davis $DAVIS --out $OUT --alone          # ..._alone.json
+    # tokens 1/3 s apart: no frame 0.25 s after a token's first, frames around it
+    python -m evals.input_format_study.run realvideo --run $RUN --teacher $T \
+        --davis $DAVIS --out $OUT --stride 8       # ..._stride8.json
+    # the rendered speed test on clips of two frames
+    python -m evals.input_format_study.run velocity --run $RUN \
+        --davis $DAVIS --out $OUT --frames 2       # ..._frames2.json
+
+`--alone` scores the same tokens as the default run, with the same
+candidates and cells, so the two files compare token by token; the map M
+is fitted on tokens fed alone. The released model fed alone must read the
+pair it was shown exactly (slope 1.00, 100%): student and teacher are then
+the same computation, which checks the instrument. `--stride 8` needs
+videos of 63 frames (16 of the 30 DAVIS val videos) and has no cell at
+dial 2; `--tokens-per-clip 6` with it fits the videos the default layout
+fits but feeds 12 frames. A stride below 6 (tokens would overlap) or above
+12 (never drawn in training) is refused. A two-frame clip is shorter than
+any clip the student was trained on; the teacher was always fed such
+clips. The gate (share reading 0.25 s at the fitted cell) says whether
+the readings can be used.
+
+**How often training offered the frame (`scripts/count_frames_in_clip.py`).**
+Draws clips with the sampler of a config, reads no video, and counts the
+tokens whose canonical frame is another frame of their clip:
+
+    python scripts/count_frames_in_clip.py configs/train_3/ladder/w14-warm-canonical-instant.yaml
+
+For `w14` at 24 fps: 33% of the tokens of free clips that need another
+frame have it in the clip, 10% more have a frame within two frames on
+either side, 57% have neither. Masking is not modelled.
 
 ### 9.17 Signed spacing (`data.interval_p_reverse`, arm `w16`)
 

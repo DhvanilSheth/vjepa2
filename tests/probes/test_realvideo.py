@@ -621,6 +621,250 @@ class TestSubsetOfVideos(TestAnalysis):
             self.assertEqual(names, ["g0_reanalyse_m_latest_davis2016.json"])
 
 
+def lookup_student(clip, times):
+    """Does not rescale: for every token it reports the change from its first
+    frame to the frame it finds, by the times it is told, 0.25 s later among
+    the frames it was given.  Where there is none, it reports the change of
+    its own pair."""
+    gray = clip.mean(dim=1)  # [B, T, H, W]
+    out = []
+    for b in range(len(clip)):
+        for i in range(0, clip.shape[2], 2):
+            found = ((times[b] - (times[b, i] + 0.25)).abs() < 1e-4).nonzero()
+            j = int(found[0]) if len(found) else i + 1
+            out.append(F.avg_pool2d((gray[b, j] - gray[b, i])[None], PATCH).flatten())
+    return torch.stack(out).reshape(len(clip), -1)[..., None] * DIRECTION
+
+
+STRIDE8 = realvideo.Layout(stride=8)
+ALONE = realvideo.Layout(alone=True)
+
+
+def _collect_layout(student, timed, layout, lengths=None):
+    lengths = lengths or {"test0": 63, "test1": 67, "test2": 75, "test3": 100}
+    return realvideo.collect(
+        student,
+        teacher,
+        [f"fit{i}" for i in range(6)],
+        list(lengths),
+        lambda name: _world(lengths.get(name, 70), sum(map(ord, name))),
+        timed,
+        layout=layout,
+    )
+
+
+class TestLayouts(unittest.TestCase):
+    """EVAL_PROTOCOL.md section 11, 2026-12-13: tokens fed alone, and tokens
+    1/3 s apart, take away the frame a student could look up."""
+
+    def test_names_and_refusals(self):
+        self.assertEqual(realvideo.DEFAULT, realvideo.Layout(8, 6, False))
+        self.assertEqual(realvideo.DEFAULT.name, "")
+        self.assertEqual(ALONE.name, "alone")
+        self.assertEqual(STRIDE8.name, "stride8")
+        self.assertEqual(realvideo.Layout(6, 8, True).name, "alone_stride8_tokens6")
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            realvideo.check_layout(realvideo.Layout(stride=5))
+        with self.assertRaisesRegex(ValueError, "training drew"):
+            realvideo.check_layout(realvideo.Layout(stride=13))
+        with self.assertRaisesRegex(ValueError, "at least one"):
+            realvideo.check_layout(realvideo.Layout(n_tokens=0))
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            _collect_layout(displacement_student, False, realvideo.Layout(stride=4))
+
+    def test_frames_of_a_clip_with_tokens_eight_frames_apart(self):
+        self.assertEqual(realvideo.clip_starts(62, STRIDE8), [])
+        self.assertEqual(realvideo.clip_starts(63, STRIDE8), [0])  # 7 x 8 + 6 = frame 62 is the last one used
+        self.assertEqual(realvideo.clip_starts(75, STRIDE8), [0, 12])
+        frames = realvideo.student_frames(12, 4, STRIDE8)
+        self.assertEqual(frames[:6].tolist(), [12, 16, 20, 24, 28, 32])
+        self.assertEqual(len(frames), 16)
+        self.assertEqual(realvideo.scored_tokens(0, 63, STRIDE8).tolist(), [True] * 7 + [False])
+        self.assertTrue(realvideo.scored_tokens(0, 69, STRIDE8).all())
+        # the default layout is what it was
+        self.assertEqual(realvideo.clip_starts(61), realvideo.clip_starts(61, realvideo.DEFAULT))
+        self.assertEqual(realvideo.clip_starts(61, ALONE), [0, 12])
+        short = realvideo.Layout(n_tokens=6, stride=8)
+        self.assertEqual(realvideo.clip_starts(47, short), [0])
+        self.assertEqual(len(realvideo.student_frames(0, 1, short)), 12)
+
+    def test_where_the_frame_a_quarter_second_later_is_shown(self):
+        for pair in (1, 2, 4):
+            # in the clip of the protocol it is the first frame of the next token
+            self.assertEqual(realvideo.wanted_frame_shown(pair).tolist(), [True] * 7 + [False])
+            self.assertFalse(realvideo.wanted_frame_shown(pair, STRIDE8).any())
+            self.assertFalse(realvideo.wanted_frame_shown(pair, ALONE).any())
+            self.assertFalse(realvideo.wanted_frame_shown(pair, realvideo.Layout(stride=12)).any())
+        # a token that shows 0.25 s itself needs no other frame
+        self.assertFalse(realvideo.wanted_frame_shown(6).any())
+        # by hand, for the layouts that take the frame away
+        for layout in (STRIDE8, realvideo.Layout(6, 8), realvideo.Layout(stride=7)):
+            for pair in (1, 2, 4):
+                shown = set(realvideo.student_frames(0, pair, layout).tolist())
+                firsts = layout.stride * np.arange(layout.n_tokens)
+                self.assertFalse(shown & set((firsts + realvideo.CANONICAL_FRAMES).tolist()), (layout, pair))
+
+    def test_cells_of_a_layout(self):
+        self.assertEqual(realvideo.settings(True, ALONE), realvideo.settings(True))
+        self.assertEqual(realvideo.settings(False, STRIDE8), realvideo.settings(False))
+        cells = realvideo.settings(True, STRIDE8)
+        self.assertFalse([cell for cell in cells if cell["dial"] == 2.0])  # tokens 16 frames apart: never drawn
+        for cell in cells:
+            self.assertLessEqual(cell["dial"] * 8, 12 + 1e-9)
+            self.assertIn(cell["expected"], realvideo.CANDIDATE_FRAMES)
+        on_grid = {(cell["pair"], cell["dial"]) for cell in cells if cell["on_grid"]}
+        self.assertIn((4, 0.75), on_grid)  # pair 3 frames, spacing 6 frames
+        self.assertNotIn((2, 0.75), on_grid)
+        self.assertEqual({dial for _, dial in on_grid}, {0.5, 0.75, 1.0, 1.5})
+        # enough cells off the true clock, in more than one pair, for a slope
+        self.assertGreaterEqual(len([c for c in cells if c["on_grid"] and c["dial"] != 1.0]), 4)
+
+    def test_tokens_fed_alone_are_two_frames_with_their_own_clock(self):
+        seen = []
+
+        def student(clip, times):
+            seen.append((tuple(clip.shape), times.clone()))
+            return speed_student(clip, times)
+
+        lengths = {"test0": 49, "test1": 55, "test2": 61, "test3": 75}
+        data = _collect_layout(student, True, ALONE, lengths)
+        cells = realvideo.settings(True)
+        self.assertEqual(data["cells"], cells)
+        self.assertEqual(data["layout"], ALONE)
+        for shape, times in seen:
+            self.assertEqual(shape, (8, 3, 2, 32, 32))
+            self.assertEqual(tuple(times.shape), (8, 2))
+            self.assertTrue((times[:, 0] == 0).all())
+            self.assertTrue((times[:, 1] == times[0, 1]).all())
+        claimed = sorted({round(float(times[0, 1]) * realvideo.FPS, 4) for _, times in seen})
+        self.assertEqual(claimed, sorted({round(cell["pair"] * cell["dial"], 4) for cell in cells}))
+        # the rows are those of the clip layout: same tokens, same candidates
+        clip = _collect_layout(speed_student, True, realvideo.DEFAULT, lengths)
+        for key in ("video", "position", "clip", "motion"):
+            np.testing.assert_array_equal(data[key], clip[key], key)
+        self.assertEqual(data["videos"], clip["videos"])
+        report = realvideo.analyse(data, n_boot=20)
+        self.assertTrue(report["valid"])
+        self.assertAlmostEqual(report["r1"]["value"], 0.0)  # a speed code needs no other frame
+        self.assertAlmostEqual(report["r2"]["value"], 1.0)
+        untimed = _collect_layout(displacement_student, False, ALONE, lengths)
+        self.assertAlmostEqual(realvideo.analyse(untimed, n_boot=20)["r1"]["value"], 1.0)
+
+    def test_an_untimed_student_fed_alone_gets_no_times(self):
+        seen = []
+
+        def student(clip, times):
+            seen.append(times)
+            return displacement_student(clip, times)
+
+        _collect_layout(student, False, ALONE)
+        self.assertTrue(seen and all(times is None for times in seen))
+
+    def test_the_teacher_itself_fed_alone_reads_the_pair_shown_exactly(self):
+        # the released model as its own student: the instrument's check
+        data = _collect_layout(lambda clip, times: teacher(clip), False, ALONE)
+        report = realvideo.analyse(data, n_boot=20)
+        self.assertAlmostEqual(report["r1"]["value"], 1.0)
+        for cell in report["cells"]:
+            self.assertEqual(cell["share_shown"], 1.0)
+
+    def test_a_student_that_looks_the_frame_up_is_told_from_one_that_rescales(self):
+        lengths = {"test0": 55, "test1": 61, "test2": 75, "test3": 100}
+        by_place = {name: choose for name, choose in realvideo.PLACES}
+
+        def r1(data, rows=None):
+            return realvideo.analyse(data, n_boot=20, rows=rows)["r1"]["value"]
+
+        clip = _collect_layout(lookup_student, True, realvideo.DEFAULT, lengths)
+        self.assertTrue(realvideo.analyse(clip, n_boot=20)["valid"])
+        self.assertAlmostEqual(r1(clip, by_place["first token"](clip["position"])), 0.0)
+        self.assertAlmostEqual(r1(clip, by_place["middle tokens"](clip["position"])), 0.0)
+        self.assertAlmostEqual(r1(clip, by_place["last token"](clip["position"])), 1.0)
+        self.assertLess(r1(clip), 0.3)  # over all tokens it passes for a speed code
+        # with nothing to look up it is a displacement code, at every place
+        alone = _collect_layout(lookup_student, True, ALONE, lengths)
+        self.assertAlmostEqual(r1(alone), 1.0)
+        for name, choose in realvideo.PLACES:
+            self.assertAlmostEqual(r1(alone, choose(alone["position"])), 1.0, msg=name)
+        apart = _collect_layout(lookup_student, True, STRIDE8, {"test0": 63, "test1": 75, "test2": 100})
+        self.assertTrue(realvideo.analyse(apart, n_boot=20)["valid"])
+        self.assertAlmostEqual(r1(apart), 1.0)
+        # one that rescales reads 0.25 s in every layout
+        for layout in (realvideo.DEFAULT, ALONE, STRIDE8):
+            data = _collect_layout(speed_student, True, layout)
+            self.assertAlmostEqual(r1(data), 0.0, msg=layout.name)
+            self.assertAlmostEqual(realvideo.analyse(data, n_boot=20)["r2"]["value"], 1.0, msg=layout.name)
+
+    def test_the_file_keeps_the_layout_and_the_clip_of_a_row(self):
+        lengths = {"test0": 63, "test1": 67, "test2": 75, "test3": 100}
+        data = _collect_layout(speed_student, True, STRIDE8, lengths)
+        back = realvideo.from_arrays(realvideo.raw_arrays(data))
+        self.assertEqual(back["layout"], STRIDE8)
+        self.assertEqual(back["cells"], realvideo.settings(True, STRIDE8))
+        np.testing.assert_array_equal(back["clip"], data["clip"])
+        self.assertEqual(realvideo.analyse(back, n_boot=20)["r1"], realvideo.analyse(data, n_boot=20)["r1"])
+        # clips are numbered over the test set, in order, and a clip is one video's
+        clips = data["clip"]
+        self.assertEqual(clips.min(), 0)
+        self.assertTrue((np.diff(clips) >= 0).all() and (np.diff(clips) <= 1).all())
+        for number in np.unique(clips):
+            self.assertEqual(len(np.unique(data["video"][clips == number])), 1)
+            places = data["position"][clips == number]
+            self.assertTrue((np.diff(places) >= 0).all() and places[0] == 0)
+        self.assertEqual(len(np.unique(clips)), sum(len(realvideo.clip_starts(n, STRIDE8)) for n in lengths.values()))
+        # rebuilt from the frame counts, in the file's layout
+        position, clip = realvideo.token_layout(data["video"], data["videos"], lengths, STRIDE8)
+        np.testing.assert_array_equal(position, data["position"])
+        np.testing.assert_array_equal(clip, data["clip"])
+        with self.assertRaisesRegex(ValueError, "do not fit|patches per token"):
+            realvideo.token_layout(data["video"], data["videos"], lengths)  # not the default layout's rows
+        # a file from before layouts: the default one, and no clip numbers
+        arrays = realvideo.raw_arrays(_collect(displacement_student, timed=False))
+        old = {key: value for key, value in arrays.items() if key not in ("layout", "clip")}
+        back = realvideo.from_arrays(old)
+        self.assertEqual(back["layout"], realvideo.DEFAULT)
+        self.assertIsNone(back["clip"])
+        # the cells of one layout are not accepted as another's
+        wrong = dict(realvideo.raw_arrays(_collect_layout(speed_student, True, realvideo.DEFAULT)))
+        wrong["layout"] = np.array([8, 8, 0], dtype=np.int16)
+        with self.assertRaisesRegex(ValueError, "does not run"):
+            realvideo.from_arrays(wrong)
+
+    def test_places_inside_the_clips_that_have_a_last_token(self):
+        lengths = {"test0": 49, "test1": 55, "test2": 61, "test3": 100}
+        data = _collect_layout(lookup_student, True, realvideo.DEFAULT, lengths)
+        full = realvideo.in_clips_with_a_last_token(data["position"], data["clip"])
+        # 49 frames: one clip, no last token; 61 frames: two clips, the first has one
+        self.assertFalse(full[data["video"] == 0].any())
+        self.assertTrue(full[data["video"] == 1].all())
+        second = data["video"] == 2
+        self.assertEqual(sorted(np.unique(data["clip"][second & full]).tolist()), [int(data["clip"][second].min())])
+        for number in np.unique(data["clip"]):
+            rows = data["clip"] == number
+            self.assertEqual(bool(full[rows].all()), bool((data["position"][rows] == 7).any()))
+            self.assertIn(int(full[rows].sum()), (0, int(rows.sum())))
+        self.assertEqual(realvideo.places(2), ())
+        self.assertEqual([name for name, _ in realvideo.places(3)], ["first token", "middle tokens", "last token"])
+        self.assertEqual(realvideo.places(3)[1][1](np.arange(3)).tolist(), [False, True, False])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            np.savez_compressed(root / "g0_realvideo_m_latest_tokens.npz", **realvideo.raw_arrays(data))
+            report = run.main(
+                ["reanalyse", "--tokens", str(root / "g0_realvideo_m_latest_tokens.npz"), "--tag", "p",
+                 "--out", str(root / "o")]  # fmt: skip
+            )
+        names = ["all", "first token", "middle tokens", "last token"]
+        names += ["first token, clips with a last token", "middle tokens, clips with a last token"]
+        self.assertEqual(list(report["parts"]), names)
+        self.assertEqual(report["settings"]["layout"], {"n_tokens": 8, "stride": 6, "alone": False})
+        inside, middle = report["parts"][names[5]], report["parts"]["middle tokens"]
+        self.assertLess(inside["tokens"], middle["tokens"])
+        self.assertEqual(inside["tokens"], int((full & (data["position"] > 0) & (data["position"] < 7)).sum()))
+        self.assertEqual(inside["tokens"], 6 * report["parts"]["last token"]["tokens"])
+        self.assertAlmostEqual(inside["r1"]["value"], 0.0)
+        self.assertAlmostEqual(report["parts"]["last token"]["r1"]["value"], 1.0)
+
+
 def _write_panning_davis(root, splits, n_frames=50, h=64, w=96, speed=2):
     """A DAVIS-layout folder whose videos are a smooth texture panning at
     `speed` px per frame, so that every patch moves in every frame.
@@ -694,6 +938,107 @@ class TestCommandLine(unittest.TestCase):
                 run.main(argv + ["--max-videos", "5"])
             self.assertTrue((root / "out" / "g0_realvideo_run_latest_first5.json").exists())
             self.assertEqual(json.loads((root / "out" / "g0_realvideo_run_latest.json").read_text()), written)
+
+    def test_realvideo_in_another_layout_is_written_beside_the_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            davis = root / "DAVIS"
+            splits = {"train": [f"fit{i}" for i in range(6)], "val": [f"test{i}" for i in range(2)]}
+            _write_panning_davis(davis, splits, n_frames=70)
+            shapes = []
+
+            class Encoder(_TubeletMean):
+                def forward(self, clip):
+                    shapes.append(tuple(clip.shape[:3]))
+                    return super().forward(clip)
+
+            def load_encoder(args, resolution, frames_per_clip=16):
+                encoder = Encoder() if args.run else _TubeletMean()
+                return encoder, {"patch_size": 16, "tubelet_size": 2}, "run_latest", torch.device("cpu")
+
+            argv = [
+                "realvideo", "--run", str(root / "run"), "--teacher", "/x/vjepa2_1_vitb_dist_vitG_384.pt",
+                "--davis", str(davis), "--out", str(root / "out"), "--size", "32", "--batch-size", "5",
+            ]  # fmt: skip
+            with mock.patch.object(run, "load_encoder", load_encoder):
+                default = run.main(argv)
+                self.assertEqual(set(shapes), {(1, 3, 16)})
+                shapes.clear()
+                alone = run.main(argv + ["--alone"])
+                self.assertEqual(set(shapes), {(8, 3, 2)})
+                apart = run.main(argv + ["--stride", "8"])
+                short = run.main(argv + ["--stride", "8", "--tokens-per-clip", "6", "--tag", "x"])
+                for bad in (["--stride", "5"], ["--stride", "13"], ["--tokens-per-clip", "0"]):
+                    with self.assertRaises(SystemExit):
+                        run.main(argv + bad)
+            names = sorted(p.name for p in (root / "out").iterdir() if p.suffix == ".json")
+            expected = ["", "_alone", "_stride8", "_x_stride8_tokens6"]
+            self.assertEqual(names, [f"g0_realvideo_run_latest{suffix}.json" for suffix in expected])
+            self.assertTrue((root / "out" / "g0_realvideo_run_latest_alone_tokens.npz").exists())
+            self.assertFalse(default["settings"]["tokens_fed_alone"])
+            self.assertTrue(alone["settings"]["tokens_fed_alone"])
+            self.assertEqual(alone["tokens"], default["tokens"])  # the same tokens, fed another way
+            self.assertEqual(alone["moving_tokens"], default["moving_tokens"])
+            self.assertEqual(alone["r1"]["value"], 1.0)  # student and teacher are one encoder: exact
+            self.assertEqual(apart["settings"]["token_stride_frames"], 8)
+            self.assertEqual(short["settings"]["tokens_per_clip"], 6)
+            self.assertGreater(apart["r1"]["value"], 0.9)
+            # the saved file of a layout is reanalysed in that layout
+            report = run.main(
+                ["reanalyse", "--tokens", str(root / "out" / "g0_realvideo_run_latest_stride8_tokens.npz"),
+                 "--tag", "p", "--out", str(root / "o")]  # fmt: skip
+            )
+            self.assertEqual(report["settings"]["layout"], {"n_tokens": 8, "stride": 8, "alone": False})
+            self.assertEqual(report["parts"]["all"]["r1"], apart["r1"])
+            self.assertTrue((root / "o" / "g0_reanalyse_run_latest_stride8_p.json").exists())
+            # ... also when its places have to be rebuilt from the frames on disk
+            path = root / "out" / "g0_realvideo_run_latest_x_stride8_tokens6_tokens.npz"
+            with np.load(path) as saved:
+                tokens = {name: saved[name] for name in saved.files if name not in ("position", "clip")}
+            np.savez_compressed(root / "g0_realvideo_old_latest_tokens.npz", **tokens)
+            new = run.main(["reanalyse", "--tokens", str(path), "--tag", "p", "--out", str(root / "o")])
+            old = run.main(
+                ["reanalyse", "--tokens", str(root / "g0_realvideo_old_latest_tokens.npz"), "--davis", str(davis),
+                 "--tag", "p", "--out", str(root / "o")]  # fmt: skip
+            )
+            self.assertIn("last token", new["parts"])  # the sixth token of six
+            self.assertIn("middle tokens, clips with a last token", new["parts"])
+            self.assertEqual(new["parts"]["last token"]["tokens"], new["parts"]["first token"]["tokens"])
+            self.assertEqual(list(old["parts"]), list(new["parts"]))
+            for name in new["parts"]:
+                self.assertEqual(old["parts"][name]["tokens"], new["parts"][name]["tokens"], name)
+                self.assertEqual(old["parts"][name]["r1"], new["parts"][name]["r1"], name)
+
+    def test_the_rendered_speed_test_on_two_frames_is_written_beside_the_one_on_sixteen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            davis = root / "DAVIS"
+            _write_panning_davis(davis, {"train": [f"fit{i}" for i in range(6)], "val": ["t0"]}, n_frames=4)
+            shapes = []
+
+            class Encoder(_TubeletMean):
+                def forward(self, clip):
+                    shapes.append(clip.shape[2])
+                    return super().forward(clip)
+
+            def load_encoder(args, resolution, frames_per_clip=16):
+                return Encoder(), {"patch_size": 16, "tubelet_size": 2}, "run_latest", torch.device("cpu")
+
+            argv = [
+                "velocity", "--run", str(root / "run"), "--davis", str(davis), "--out", str(root / "out"),
+                "--size", "32", "--scenes", "12", "--families", "pan", "--static", "1", "--batch-size", "4",
+            ]  # fmt: skip
+            with mock.patch.object(run, "load_encoder", load_encoder):
+                run.main(argv)
+                whole = (root / "out" / "g0_velocity_run_latest.json").read_text()
+                self.assertEqual(set(shapes), {16})
+                shapes.clear()
+                report = run.main(argv + ["--frames", "2"])
+            self.assertEqual(set(shapes), {2})  # one token in time: nothing else to use
+            self.assertEqual(report["settings"]["frames"], 2)
+            names = sorted(p.name for p in (root / "out").iterdir())
+            self.assertEqual(names, ["g0_velocity_run_latest.json", "g0_velocity_run_latest_frames2.json"])
+            self.assertEqual((root / "out" / "g0_velocity_run_latest.json").read_text(), whole)
 
     def test_teacher_must_be_untimed_and_of_the_same_geometry(self):
         class Timed(_TubeletMean):

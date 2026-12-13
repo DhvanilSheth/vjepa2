@@ -56,6 +56,11 @@ Model input: 256 px, 8 tokens of 2 frames, as in training.
 
 ## 4. R1: conversion on real video, no labels, no speed readout
 
+*Note of 2026-12-13: scoring by place in the clip (§11a) showed that most
+of what R1 measures is the next token's frame, not a conversion. R1 is
+read as "the feature uses the scale of time"; the paper calls its slope
+the interval slope.*
+
 Question: on real video, does the feature of a pair δ apart (with its time)
 describe the motion over 0.25 s?
 
@@ -842,6 +847,109 @@ conversion. R1 as scored cannot tell them apart.
   backward (the previous token's frames), which this does not test; a
   clip of one token, or tokens 1/3 s apart, would, and needs the GPU.
 
+### 2026-12-13, after the result by place: tests with the frame taken away
+
+Built the same day, after the result by place (§11a) and before any of
+them was run. Checked by tests only (19 new: 12 in
+`tests/probes/test_realvideo.py`, 7 in
+`tests/scripts/test_count_frames_in_clip.py`; full suite 742 passed, 4
+skipped). 20 deliberate breaks of the new code: 16 caught at first, the
+other 4 after tests were added. No independent review yet.
+
+**T1. Tokens fed alone (`realvideo --alone`).** The tokens of the default
+run, each fed by itself: two frames and their two times, the second being
+the claimed pair. Same tokens, same candidates, same cells, same
+moving-token rule; M is fitted on tokens fed alone. Nothing else is in the
+input, so what moves the reading away from the pair shown is rescaling,
+or a guess from content.
+
+- Instrument check: Meta fed alone is the teacher's own computation, so
+  it must read the pair shown exactly (R1 1.00, 100% at the pair shown).
+  Anything else is a defect.
+- Stand-ins (in the tests): a student that only looks the frame up by its
+  time reads R1 0 in the clip (1 on the last token) and 1 alone; a
+  student that rescales reads 0 in every layout.
+- Prediction (mine, written before the run). `w14` at epochs 30 and 60:
+  R1 between 0.45 and 0.75, the same at both epochs within 0.05, and the
+  same at the three places within 0.05. R2 between 0.10 and 0.30. The
+  gate passes. `w12` and `w9`: R1 between 0.85 and 1.00. Reason: the last
+  token, which still has earlier tokens, is at 0.48 to 0.52; alone can
+  only be the same or worse, and a clip of two frames is shorter than
+  anything the student was trained on.
+- What each outcome means. R1 of `w14` alone at most 0.30: the encoder
+  rescales what a token shows, and the by-place gap came from something
+  else about the last place; the claim "units of time" stands on this
+  test. Between 0.30 and 0.80: partial rescaling, reported with this
+  number as its measure. Above 0.80, or gate failed: no rescaling is
+  shown on real video; the real-video claim is "finds frames by their
+  time" only.
+- Limit: a two-frame clip is out of the student's training distribution
+  in length. A failure here may be that, not the absence of rescaling;
+  the gate and `w12`/`w9` (which should stay near 1 either way) bound it.
+
+**T2. Tokens 1/3 s apart (`realvideo --stride 8`).** No frame shown lies
+0.25 s after a token's first frame for the pairs below 0.25 s, but the
+token's own second frame lies before it and the next token's first frame
+two frames after it. Cells: dial 2 is dropped (spacing 16 frames, never
+drawn); dial 0.75 on a pair of 4 becomes an on-grid cell. Needs videos of
+63 frames: 16 of the 30 val videos, so a different sample.
+
+- Prediction: `w14` at epoch 60, R1 between 0.20 and 0.40 (between the
+  middle tokens' 0.10 and the last token's 0.48); Meta within 0.05 of
+  0.86.
+- Meaning: below 0.20, the model interpolates a frame by its time about
+  as well as it finds one; above 0.40, it needs the exact frame.
+- Limit: under a dial the frame wanted moves; at dial 0.75 it is the
+  next token's first frame again, at dial 0.5 another token's second
+  frame for a pair of 4. R2 in this layout is not free of lookup.
+
+**T3. The rendered speed test on two frames (`velocity --frames 2`).**
+The rendered clips are sampled at one interval, so there too the frame
+0.25 s after a token's first frame is in the clip (at 1/24 s it is the
+first frame of the token three on; at 1/12 s the second frame of the
+next). The headline of the rendered test has therefore the same open
+question. With `--frames 2` a clip is one token in time; the readout is
+fitted and tested on such clips.
+
+- Prediction: Meta's slope between 0.70 and 1.00 on both families. `w14`
+  between 0.20 and 0.60 (in a 16-frame clip: −0.16 to 0.10).
+- Meaning: `w14` at most 0.15 on both families: on rendered translation
+  the encoder rescales what one token shows; the rendered claim stands
+  without other frames. Above 0.50: the rendered claim also rests on the
+  other frames of the clip. Between: partial.
+
+**T4. Places inside the same clips (`reanalyse`, no GPU).** The last
+token is scored in 48 of 63 clips. The first and the middle tokens are
+now also scored inside those 48.
+
+- Prediction: for every model the middle tokens inside those clips are
+  within 0.03 of the middle tokens over all clips (R1 and R2).
+
+**T5. How often training offered the frame
+(`scripts/count_frames_in_clip.py`, run locally, no video read).** `w14`'s
+sampler, 50,000 clips, 24 fps, a 300-frame video (the same within 0.5
+point for a second seed and a 150-frame video). Tokens whose own pair is
+not 0.25 s and not one frame:
+
+| Clips | Tokens | Canonical frame is another frame of the clip | Not shown, a frame within 2 frames on each side | Neither |
+|---|---|---|---|---|
+| free (half of all clips) | 184,248 | 32.7% | 10.5% | 56.9% |
+| by pair of 1, 2, 3, 4, 5 frames | | 40%, 45%, 26%, 12%, 13% | 6%, 9%, 24%, 17%, 0% | 53%, 46%, 50%, 71%, 87% |
+| reference (a quarter) | 37,809 | 0% | 0% | 100% |
+
+- No prediction was written; this is a count.
+- The test clip offers the frame to 7 tokens of 8; training offered it
+  to a third. For more than half of the tokens training could only be
+  met by rescaling (or by a forecast), and what the model does there is
+  what the last token shows: about halfway. So the shortfall is not that
+  training let the model off; taking the frame out of training clips
+  (proposed above as an arm) would remove a third of the cases and is
+  less likely to help than thought. Reading, not tested.
+- In reference clips 3 tokens of 8 show 7 frames, not 6 (2.1 spreads 16
+  frames over 96), and so count as needing another frame.
+- Limits: masking is not modelled; real video lengths and frame rates
+  vary.
+
 ### 2026-12-13, what the two independent reviews found in the records
 
 An audit of every number in the paper (about 367) against this file and
@@ -1040,6 +1148,146 @@ for the paper.
   explained.** Whether another job shared the GPU is not known. These two
   times are used in no cost claim and no cause is stated.
 - Peak memory is not in these files.
+
+### R1 and R2 by place in the clip and on the DAVIS-2016 videos, 2026-12-13 (commit `d6483c5`, no GPU)
+
+`reanalyse` on the eleven saved `_tokens.npz` files, places rebuilt from
+the frame counts (`--davis`), list `ImageSets/2016/val.txt`. Nothing was
+recomputed on the GPU: same features, same map M, same moving-token rule.
+Output: `$L/realvideo/reanalyse/g0_reanalyse_<run>_parts.json`.
+
+Tokens: 62,592 moving of 125,184 scored (24 videos, 63 clips). First
+token 7,763 of 16,128; middle tokens 48,552 of 96,768; last token 6,277
+of 12,288 (48 of the 63 clips, in 17 videos). DAVIS-2016 videos (17):
+48,515 of 91,136; the other 7: 14,077 of 34,048. The gate (share reading
+0.25 s at the fitted cell) passes in every part of every model (72 to
+95%).
+
+**By place.** R1, then R2, with intervals over videos.
+
+| Model | Updates | R1 first | R1 middle | R1 last | R2 first | R2 middle | R2 last |
+|---|---|---|---|---|---|---|---|
+| Meta | – | 0.86 [0.80, 0.90] | 0.86 [0.82, 0.89] | 0.88 [0.82, 0.92] | – | – | – |
+| `w12` | 9,000 | 0.71 [0.66, 0.77] | 0.70 [0.66, 0.74] | 0.82 [0.79, 0.86] | – | – | – |
+| `w9` | 9,000 | 0.80 [0.74, 0.84] | 0.80 [0.76, 0.84] | 0.83 [0.77, 0.87] | 0.07 [0.06, 0.07] | 0.07 [0.06, 0.08] | 0.04 [0.04, 0.05] |
+| `w14` | 3,000 | 0.78 [0.73, 0.81] | 0.79 [0.76, 0.82] | 0.84 [0.80, 0.88] | 0.13 [0.12, 0.14] | 0.12 [0.12, 0.13] | 0.07 [0.06, 0.08] |
+| `w14` | 6,000 | 0.37 [0.34, 0.40] | 0.37 [0.34, 0.40] | 0.59 [0.57, 0.61] | 0.45 [0.43, 0.47] | 0.44 [0.41, 0.46] | 0.25 [0.22, 0.28] |
+| `w14` | 9,000 | 0.21 [0.19, 0.24] | 0.21 [0.19, 0.24] | 0.51 [0.48, 0.53] | 0.57 [0.54, 0.59] | 0.54 [0.52, 0.56] | 0.27 [0.24, 0.29] |
+| `w14` seed 1239 | 9,000 | 0.22 [0.19, 0.25] | 0.22 [0.19, 0.24] | 0.52 [0.49, 0.54] | 0.57 [0.54, 0.60] | 0.54 [0.52, 0.56] | 0.27 [0.24, 0.29] |
+| `w14` seed 2239 | 9,000 | 0.21 [0.19, 0.24] | 0.22 [0.19, 0.24] | 0.52 [0.49, 0.54] | 0.57 [0.54, 0.60] | 0.54 [0.52, 0.56] | 0.27 [0.24, 0.29] |
+| `w14-e60` | 12,000 | 0.15 [0.13, 0.17] | 0.15 [0.13, 0.17] | 0.49 [0.46, 0.52] | 0.62 [0.59, 0.65] | 0.60 [0.57, 0.62] | 0.26 [0.24, 0.29] |
+| `w14-e60` | 15,000 | 0.11 [0.09, 0.13] | 0.13 [0.11, 0.15] | 0.49 [0.45, 0.52] | 0.67 [0.63, 0.70] | 0.64 [0.61, 0.66] | 0.26 [0.23, 0.29] |
+| `w14-e60` | 18,000 | 0.08 [0.06, 0.10] | 0.10 [0.08, 0.12] | 0.48 [0.45, 0.52] | 0.70 [0.67, 0.74] | 0.67 [0.65, 0.70] | 0.26 [0.23, 0.28] |
+
+Against the prediction of §11 (2026-12-13):
+
+- Meta, three places within 0.03 of each other: **holds** (0.86, 0.86,
+  0.88).
+- `w14`, first token within 0.03 of the middle: **holds** (0.00 at epoch
+  30, 0.02 at epoch 60).
+- `w14`, last token above the middle by 0.03 to 0.15: **wrong**. It is
+  0.30 above at epoch 30 (all three seeds) and 0.38 above at epoch 60.
+  The reason given for expecting less (few tokens read exactly 0.25 s,
+  so lookup cannot be working) was a bad argument: a lookup that is
+  blurred moves the reading toward 0.25 s without landing on it.
+- Decision rule: last minus middle, after subtracting Meta's own 0.02, is
+  0.28 and 0.36, above 0.15. **Lookup is a large part. The word
+  "conversion" is withdrawn for R1; the claim becomes "the feature uses
+  the scale of time".** In the paper the R1 slope is now the "interval
+  slope". This file keeps the name R1.
+
+What else the table shows.
+
+- From 9,000 to 18,000 updates the last token does not move (R1 0.51,
+  0.49, 0.49, 0.48; R2 0.27, 0.26, 0.26, 0.26) while the middle tokens go
+  from 0.21 to 0.10 and from 0.54 to 0.67. Everything longer training
+  bought is in tokens that have the later frame in their clip. The
+  prediction for epoch 90 (R1 0.10 to 0.12 over all tokens) is therefore
+  a prediction about lookup.
+- Exact readings of 0.25 s off a shorter pair, at 18,000 updates: 24.5 to
+  32.9% for first and middle tokens, 7.5 to 10.7% for the last (Meta's
+  last token: 1.0 to 4.4%). The last token shown a 1/24 s pair reads that
+  pair in 24% of cases (Meta 81%) with a median reading of 1/12 s.
+- `w12` (canonical targets, no time) is at 0.70 where a later token
+  exists and at 0.82 on the last token, against Meta's 0.86 and 0.88.
+  Most of its "0.15 below Meta" is therefore also the next token's frame,
+  which a model can take without knowing times; in the test clip that
+  frame is the right one. What is left for a guess from content is at
+  most 0.06. This corrects the reading of `w12` in PROGRESS §5.3 ("some
+  conversion is guessed from content"). The mechanism is our reading; it
+  was not tested apart.
+- `w9` shows no effect of place on R1 beyond Meta's (0.83 against 0.80).
+- R2 of the last token is half that of the others at every epoch from 20
+  on: the clock is followed mostly by tokens that can find a frame.
+
+Limits.
+
+- The last-token slope (about 0.5) is an upper bound on rescaling, not a
+  measure of it. Earlier tokens 0.25 s apart remain in the clip and the
+  motion over 0.25 s can be extrapolated from them.
+- The last token is scored in 48 of 63 clips (17 videos); the other
+  places in all 63. Not crossed with place. Differences between subsets
+  of videos elsewhere in this entry are at most 0.11, against an effect
+  of 0.30 to 0.38.
+- The first token is the control for the edge of a clip. It is not a
+  perfect one: it lacks earlier context, the last token lacks later.
+- The rendered speed test has not been scored by place. For a rigid
+  translation both routes give the same answer, so its slope does not
+  say which was used.
+- The same holds in training: with token spacings of 1, 2, 3 or 6 frames
+  the frame 0.25 s after a token's first frame is another frame of the
+  clip. Counted the same day (§11, T5): for a third of the tokens of free
+  clips that need another frame.
+
+Tests this result calls for. 1 and 2 were built the same day with their
+predictions (§11, "tests with the frame taken away": T1, T2, and T3 to T5
+beside them); none of T1 to T4 has been run. 3 is not built and, after
+the count T5, less promising than it looked.
+
+1. R1 and R2 on a clip of one token (two frames and their times): no
+   other frame to use. Needs the GPU, minutes per model. Out of the
+   student's training distribution in length; the teacher already sees
+   such clips.
+2. R1 with tokens 1/3 s apart: no shown frame lies 0.25 s after a
+   token's first frame for the pairs below 0.25 s, but a frame two
+   frames later does, so interpolation remains possible.
+3. A training arm in which the canonical frame is never another frame
+   of the clip, to ask whether rescaling can be learned when lookup is
+   not available.
+
+**Prediction for the epoch-90 run by place, written before it is
+scored.** Epochs 70, 80, 90: last token R1 0.46 to 0.50 and R2 0.24 to
+0.28 (no change); middle tokens R1 0.07 to 0.09 and R2 0.69 to 0.74 at
+epoch 90.
+
+**DAVIS-2016 videos only.**
+
+| Model | Updates | R1 all | R1 2016 (17) | R1 other (7) | R2 all | R2 2016 | R2 other |
+|---|---|---|---|---|---|---|---|
+| Meta | – | 0.86 | 0.89 [0.85, 0.92] | 0.78 [0.70, 0.84] | – | – | – |
+| `w12` | 9,000 | 0.71 | 0.73 [0.68, 0.78] | 0.65 [0.58, 0.71] | – | – | – |
+| `w9` | 9,000 | 0.81 | 0.83 [0.78, 0.87] | 0.71 [0.63, 0.79] | 0.07 | 0.06 | 0.07 |
+| `w14` | 3,000 | 0.80 | 0.82 [0.79, 0.84] | 0.71 [0.65, 0.77] | 0.12 | 0.12 | 0.12 |
+| `w14` | 6,000 | 0.39 | 0.39 [0.35, 0.42] | 0.42 [0.39, 0.43] | 0.42 | 0.44 | 0.37 |
+| `w14` | 9,000 | 0.24 | 0.23 [0.20, 0.26] | 0.29 [0.26, 0.30] | 0.52 | 0.52 | 0.49 |
+| `w14` seeds 1239, 2239 | 9,000 | 0.25, 0.25 | 0.23, 0.23 | 0.29, 0.29 | 0.52, 0.52 | 0.53, 0.53 | 0.49, 0.49 |
+| `w14-e60` | 12,000 | 0.19 | 0.17 [0.15, 0.20] | 0.23 [0.21, 0.25] | 0.57 | 0.57 | 0.55 |
+| `w14-e60` | 15,000 | 0.16 | 0.15 [0.13, 0.17] | 0.21 [0.18, 0.23] | 0.60 | 0.61 | 0.59 |
+| `w14-e60` | 18,000 | 0.14 | 0.12 [0.11, 0.14] | 0.18 [0.15, 0.21] | 0.64 | 0.64 | 0.63 |
+
+- Prediction (R1 on the DAVIS-2016 test videos within 0.05 of all test
+  videos, for `w14` at epochs 30 and 60 and for Meta): **holds** (0.01,
+  0.02, 0.03). No R1 or R2 in the table moves by more than 0.03.
+- The two subsets differ from each other by more than 0.05 (Meta 0.11,
+  `w14` 0.06). By the rule written with the prediction, the other seven
+  videos differ in rate or in kind and the claim is stated on the
+  DAVIS-2016 subset. In kind is shown: models that take no time (Meta,
+  `w12`) are lower there too, and every model's gate share and margins
+  are lower. Whether they also differ in rate cannot be told from this.
+- On the DAVIS-2016 subset the lines are still missed (R1 0.12 with a
+  median reading of 0.25 s at two of four pairs at epoch 60; R2 0.64).
+- Not established by this: that DAVIS-2016 is 24 fps. That rests on a
+  secondary source (open item: Perazzi et al. 2016).
 
 ## 12. Order and cost
 

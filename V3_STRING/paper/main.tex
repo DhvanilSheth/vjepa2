@@ -48,11 +48,14 @@ $\mathcal{J}\&\mathcal{F}$). On real video we read the feature without a
 speed readout, against lines written before the test was run. The released
 encoder describes the frame pair it is shown (slope 0.86). For \method{}
 the slope falls to 0.24, and to 0.14 after twice the training, and it
-follows a false clock about halfway (0.52, then 0.64). It misses both
-lines we set: at most 29\% of tokens read exactly 0.25\,s where a
-conversion is needed, so the median reading is not 0.25\,s, and the clock
-slope is below 0.80. The conversion stops when the clock runs backward.
-The real-video test uses the training teacher as its reference. The
+follows a false clock about halfway (0.52, then 0.64); both lines we set
+are missed. Scoring tokens by their place in the clip shows where the
+effect comes from. Tokens whose clip holds the frame 0.25\,s later, in
+the next token, reach 0.10. A token with no later token stays at 0.5
+from 9{,}000 to 18{,}000 updates: most of the effect is a frame found
+by its time, not a rescaling of what the token shows. The effect stops when the clock
+runs backward. The real-video test uses the training teacher as its
+reference. The
 method fine-tunes a released encoder; training from random weights
 remains open.
 \end{abstract}

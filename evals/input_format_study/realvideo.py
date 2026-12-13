@@ -26,6 +26,20 @@ the READING: the interval of real video the student's feature describes.
                one.  Slope of log2 reading against -log2 c: 1 if it follows
                the clock, 0 if it follows the content.
 
+Other layouts (`Layout`, EVAL_PROTOCOL.md section 11, 2026-12-13).  In the
+clip above tokens start 0.25 s apart, so the frame 0.25 s after a token's
+first frame, the second half of its target, is the first frame of the next
+token: a student can find it by its time and need not rescale what its own
+pair shows.  Two layouts take that frame away:
+
+  alone       the same tokens, each fed by itself as a clip of two frames
+              with its two times.  Nothing else to use.  Rows, candidates
+              and cells are those of the clip layout, so the two files can
+              be compared token by token.
+  stride 8    tokens 1/3 s apart: no frame shown lies 0.25 s after a token's
+              first frame (for a pair below 0.25 s), but frames on either
+              side of it are shown, so it can still be interpolated.
+
 Every clip stays inside the ranges training drew (app/vjepa_3/intervals.py):
 pair 1 to 6 frames, token spacing from the pair up to 12 frames, in true and
 in claimed time.  Training times were whole frames of 24 fps video, so a cell
@@ -35,6 +49,8 @@ run and reported but marked `on_grid: False`, and R2 is judged on the on-grid
 cells only (EVAL_PROTOCOL.md section 11).  Nothing here imports a decoder or a
 model: `collect` takes the encoders as functions.
 """
+
+from typing import NamedTuple
 
 import numpy as np
 import torch
@@ -58,41 +74,91 @@ VALIDATION_EVERY = 5  # every fifth fit video chooses the ridge strength
 VALID_SHARE = 0.5  # of moving tokens reading 0.25 s where the map was fitted (chance: 1 in 7)
 
 
+class Layout(NamedTuple):
+    """How the student is shown the tokens it is scored on.
+
+    n_tokens, stride: tokens per clip and frames between their first frames.
+    alone: each token is fed by itself (two frames, times 0 and the claimed
+    pair) in place of the clip.  The tokens, their candidates and the cells
+    are those of the clip with the same n_tokens and stride."""
+
+    n_tokens: int = N_TOKENS
+    stride: int = TOKEN_STRIDE
+    alone: bool = False
+
+    @property
+    def name(self):
+        """What a result file of this layout is called; "" for the default."""
+        parts = ["alone"] if self.alone else []
+        parts += [f"stride{self.stride}"] if self.stride != TOKEN_STRIDE else []
+        parts += [f"tokens{self.n_tokens}"] if self.n_tokens != N_TOKENS else []
+        return "_".join(parts)
+
+
+DEFAULT = Layout()
+
+
+def check_layout(layout):
+    """Refuse a layout whose true-clock clip training could not have drawn."""
+    if layout.n_tokens < 1:
+        raise ValueError("a clip needs at least one token")
+    if layout.stride < max(PAIR_FRAMES):
+        raise ValueError(f"tokens {layout.stride} frames apart would overlap: the widest pair is {max(PAIR_FRAMES)}")
+    if layout.stride > TRAINED_SPACING_FRAMES:
+        raise ValueError(f"training drew token spacings up to {TRAINED_SPACING_FRAMES:g} frames")
+    return layout
+
+
 # --------------------------------------------------------------------------- #
 # which frames
 # --------------------------------------------------------------------------- #
 
 
-def clip_starts(n_frames):
+def clip_starts(n_frames, layout=DEFAULT):
     """First frames of the clips a video of `n_frames` gives: every student
     frame (up to the widest pair of the last token) must exist."""
-    last = (N_TOKENS - 1) * TOKEN_STRIDE + max(PAIR_FRAMES)
+    last = (layout.n_tokens - 1) * layout.stride + max(PAIR_FRAMES)
     return list(range(0, n_frames - last, CLIP_STEP))
 
 
-def student_frames(start, pair):
-    """[2 * N_TOKENS] frame numbers: token i is (start + i * stride, + pair)."""
-    first = start + TOKEN_STRIDE * np.arange(N_TOKENS)
+def student_frames(start, pair, layout=DEFAULT):
+    """[2 * n_tokens] frame numbers: token i is (start + i * stride, + pair)."""
+    first = start + layout.stride * np.arange(layout.n_tokens)
     return np.stack([first, first + pair], axis=1).reshape(-1)
 
 
-def scored_tokens(start, n_frames):
-    """bool [N_TOKENS]: tokens all of whose candidate pairs exist in the video."""
-    first = start + TOKEN_STRIDE * np.arange(N_TOKENS)
+def scored_tokens(start, n_frames, layout=DEFAULT):
+    """bool [n_tokens]: tokens all of whose candidate pairs exist in the video."""
+    first = start + layout.stride * np.arange(layout.n_tokens)
     return first + max(CANDIDATE_FRAMES) <= n_frames - 1
 
 
-def settings(timed):
+def wanted_frame_shown(pair, layout=DEFAULT):
+    """bool [n_tokens]: is the frame 0.25 s after a token's first frame among
+    the frames the student is shown with it, other than as the token's own
+    second frame?  Under the true clock that frame is the second half of the
+    token's target."""
+    if layout.alone:
+        return np.zeros(layout.n_tokens, dtype=bool)
+    frames = student_frames(0, pair, layout).reshape(-1, 2)
+    wanted = frames[:, 0] + CANONICAL_FRAMES
+    own = frames[:, 1] == wanted
+    return np.isin(wanted, frames) & ~own
+
+
+def settings(timed, layout=DEFAULT):
     """The (pair, dial) cells to run, in a fixed order.  A cell is kept when
     the claimed pair and the claimed token spacing are inside what training
     drew and the reading a clock-follower should give is a candidate.  An
-    encoder that takes no time gets the dial-1 cells only."""
+    encoder that takes no time gets the dial-1 cells only.  Tokens fed alone
+    get the cells of the clip they are taken from, so that the two can be
+    compared cell by cell."""
     cells = []
     for pair in PAIR_FRAMES:
         for dial in DIALS:
             if not timed and dial != 1.0:
                 continue
-            claimed_pair, claimed_spacing = dial * pair, dial * TOKEN_STRIDE
+            claimed_pair, claimed_spacing = dial * pair, dial * layout.stride
             expected = CANONICAL_FRAMES / dial
             in_range = (
                 TRAINED_PAIR_FRAMES[0] - 1e-9 <= claimed_pair <= TRAINED_PAIR_FRAMES[1] + 1e-9
@@ -226,11 +292,20 @@ def _tokens(features, n_tokens):
     return features.reshape(n_tokens, features.shape[1] // n_tokens, features.shape[2])
 
 
-def _student_tokens(student, frames, start, pair, dial, timed):
-    index = student_frames(start, pair)
+def _student_tokens(student, frames, start, pair, dial, timed, layout=DEFAULT):
+    """Student features of the tokens of one clip: [n_tokens, P, D]."""
+    index = student_frames(start, pair, layout)
+    if layout.alone:
+        pairs = index.reshape(-1, 2)
+        clip = frames[torch.as_tensor(pairs)].permute(0, 2, 1, 3, 4)  # [n_tokens, 3, 2, H, W]
+        times = torch.from_numpy(np.stack([claimed_times(two, dial) for two in pairs])) if timed else None
+        out = student(clip, times)
+        if out.ndim != 3 or len(out) != layout.n_tokens:
+            raise ValueError(f"{tuple(out.shape)} features for {layout.n_tokens} tokens fed alone")
+        return out
     clip = frames[torch.as_tensor(index)].permute(1, 0, 2, 3)[None]  # [1, 3, T, H, W]
     times = torch.from_numpy(claimed_times(index, dial))[None] if timed else None
-    return _tokens(student(clip, times), N_TOKENS)
+    return _tokens(student(clip, times), layout.n_tokens)
 
 
 def _teacher_pairs(teacher, frames, firsts, gaps):
@@ -244,7 +319,7 @@ def _teacher_pairs(teacher, frames, firsts, gaps):
     return out.reshape(len(firsts), len(gaps), out.shape[1], out.shape[2])
 
 
-def fit_canonical_map(student, teacher, fit_videos, load, timed, device="cpu", log=None):
+def fit_canonical_map(student, teacher, fit_videos, load, timed, device="cpu", log=None, layout=DEFAULT):
     """The map M from the student's feature to the teacher's, fitted where
     both see the same pair (0.25 s, true clock, frames in filmed order).
     Returns (W float32, b float32, {"strength", "validation_mse"}, videos
@@ -253,14 +328,14 @@ def fit_canonical_map(student, teacher, fit_videos, load, timed, device="cpu", l
     used, skipped = 0, []
     for number, video in enumerate(fit_videos):
         frames = load(video)
-        starts = clip_starts(len(frames))
+        starts = clip_starts(len(frames), layout)
         if not starts:
             skipped.append(video)
             continue
         used += 1
         for start in starts:
-            x = _student_tokens(student, frames, start, CANONICAL_FRAMES, 1.0, timed)
-            firsts = start + TOKEN_STRIDE * np.arange(N_TOKENS)
+            x = _student_tokens(student, frames, start, CANONICAL_FRAMES, 1.0, timed, layout)
+            firsts = start + layout.stride * np.arange(layout.n_tokens)
             y = _teacher_pairs(teacher, frames, firsts, [CANONICAL_FRAMES])[:, 0]
             if train is None:
                 train = NormalEquations(x.shape[-1], y.shape[-1], device)
@@ -275,31 +350,36 @@ def fit_canonical_map(student, teacher, fit_videos, load, timed, device="cpu", l
     return weight.float(), bias.float(), chosen, used, skipped
 
 
-def collect(student, teacher, fit_videos, test_videos, load, timed, device="cpu", log=None):
+def collect(student, teacher, fit_videos, test_videos, load, timed, device="cpu", log=None, layout=DEFAULT):
     """Run both encoders over the videos.
 
     student(clip [1, 3, 16, H, W], times [1, 16] seconds or None) -> [1, 8 * P, D]
+        with `layout.alone`: (clip [8, 3, 2, H, W], times [8, 2] or None) -> [8, P, D]
     teacher(pairs [m, 3, 2, H, W]) -> [m, P, D]
     load(video) -> frames [n, 3, H, W] on `device`
     timed: the student takes frame times.
 
-    Returns {"cells", "map", "video", "videos", "position", "motion",
-    "choice" [tokens, cells], "margin" [tokens, cells], "distance" [cells,
-    K], "used", "skipped"}: one row per scored patch token of the test
-    videos; "video" indexes "videos", the test videos that gave a token;
-    "position" is the row's token in its clip, 0 to N_TOKENS - 1.
+    Returns {"cells", "layout", "map", "video", "videos", "position", "clip",
+    "motion", "choice" [tokens, cells], "margin" [tokens, cells], "distance"
+    [cells, K], "used", "skipped"}: one row per scored patch token of the
+    test videos; "video" indexes "videos", the test videos that gave a token;
+    "position" is the row's token in its clip, 0 to n_tokens - 1, and "clip"
+    numbers the clips of the test set.  The map M is fitted in the same
+    layout the test uses.
     """
-    cells = settings(timed)
+    check_layout(layout)
+    cells = settings(timed, layout)
     weight, bias, chosen, fit_used, fit_skipped = fit_canonical_map(
-        student, teacher, fit_videos, load, timed, device, log
+        student, teacher, fit_videos, load, timed, device, log, layout
     )
     used, skipped = {"fit": fit_used, "test": 0}, {"fit": fit_skipped, "test": []}
 
-    video_ids, positions, motion, choice, margins, names = [], [], [], [], [], []
+    video_ids, positions, clip_ids, motion, choice, margins, names = [], [], [], [], [], [], []
+    n_clips = 0
     distance = torch.zeros(len(cells), len(CANDIDATE_FRAMES), dtype=torch.float64, device=device)
     for number, video in enumerate(test_videos):
         frames = load(video)
-        clips = [(s, scored_tokens(s, len(frames))) for s in clip_starts(len(frames))]
+        clips = [(s, scored_tokens(s, len(frames), layout)) for s in clip_starts(len(frames), layout)]
         clips = [(s, keep) for s, keep in clips if keep.any()]
         if not clips:
             skipped["test"].append(video)
@@ -307,16 +387,18 @@ def collect(student, teacher, fit_videos, test_videos, load, timed, device="cpu"
         used["test"] += 1
         names.append(video)
         for start, keep in clips:
-            firsts = (start + TOKEN_STRIDE * np.arange(N_TOKENS))[keep]
+            firsts = (start + layout.stride * np.arange(layout.n_tokens))[keep]
             candidates = _teacher_pairs(teacher, frames, firsts, CANDIDATE_FRAMES)  # [t, K, P, D]
             candidates = candidates.permute(0, 2, 1, 3).flatten(0, 1).float()  # [t * P, K, D]
             motion.append((candidates[:, 0] - candidates[:, -1]).norm(dim=1).cpu())
             video_ids.append(torch.full((len(candidates),), len(names) - 1, dtype=torch.long))
             positions.append(np.repeat(np.flatnonzero(keep), len(candidates) // int(keep.sum())))
+            clip_ids.append(np.full(len(candidates), n_clips, dtype=np.int32))
+            n_clips += 1
             keep_t = torch.from_numpy(keep).to(device)
             picks, clear = [], []
             for c, cell in enumerate(cells):
-                x = _student_tokens(student, frames, start, cell["pair"], cell["dial"], timed)
+                x = _student_tokens(student, frames, start, cell["pair"], cell["dial"], timed, layout)
                 mapped = x[keep_t].flatten(0, 1).float() @ weight + bias
                 index, d = nearest_candidate(mapped, candidates)
                 picks.append(index.cpu())
@@ -331,10 +413,12 @@ def collect(student, teacher, fit_videos, test_videos, load, timed, device="cpu"
     choice = torch.cat(choice).numpy().astype(np.int8)
     return {
         "cells": cells,
+        "layout": layout,
         "map": chosen,
         "video": torch.cat(video_ids).numpy(),
         "videos": names,
         "position": np.concatenate(positions).astype(np.int8),
+        "clip": np.concatenate(clip_ids),
         "motion": torch.cat(motion).numpy(),
         "choice": choice,
         "margin": torch.cat(margins).numpy().astype(np.float16),
@@ -489,10 +573,14 @@ def analyse(data, n_boot=1000, seed=0, only=None, rows=None):
 def raw_arrays(data):
     """What `analyse` was computed from, for a later reanalysis without the
     encoders: one row per scored token."""
+    layout = data.get("layout", DEFAULT)
+    clip = {"clip": data["clip"].astype(np.int32)} if data.get("clip") is not None else {}
     return {
+        "layout": np.array([layout.n_tokens, layout.stride, int(layout.alone)], dtype=np.int16),
         "video": data["video"].astype(np.int16),
         "videos": np.array(data["videos"]),
         "position": data["position"].astype(np.int8),
+        **clip,
         "motion": data["motion"].astype(np.float32),
         "choice": data["choice"],
         "margin": data["margin"],
@@ -505,9 +593,13 @@ def raw_arrays(data):
 def from_arrays(arrays):
     """The reverse of `raw_arrays`: what `analyse` needs, from a saved
     `_tokens.npz`.  The mean distances were not saved and come back as NaN.
-    "position" is None for a file written before it was saved; see
-    `token_positions`."""
-    known = {(cell["pair"], cell["dial"]): cell for cell in settings(True)}
+    "position" and "clip" are None for a file written before they were
+    saved (see `token_layout`); such a file is of the default layout."""
+    layout = DEFAULT
+    if "layout" in arrays:
+        n_tokens, stride, alone = (int(v) for v in arrays["layout"])
+        layout = check_layout(Layout(n_tokens, stride, bool(alone)))
+    known = {(cell["pair"], cell["dial"]): cell for cell in settings(True, layout)}
     cells = []
     for pair, dial in zip(arrays["pair"].tolist(), arrays["dial"].tolist()):
         key = (int(pair), float(dial))
@@ -518,9 +610,11 @@ def from_arrays(arrays):
         raise ValueError("the file was written with other candidate pairs")
     return {
         "cells": cells,
+        "layout": layout,
         "video": np.asarray(arrays["video"]),
         "videos": [str(name) for name in arrays["videos"]],
         "position": np.asarray(arrays["position"]) if "position" in arrays else None,
+        "clip": np.asarray(arrays["clip"]) if "clip" in arrays else None,
         "motion": np.asarray(arrays["motion"]),
         "choice": np.asarray(arrays["choice"]),
         "margin": np.asarray(arrays["margin"]),
@@ -528,20 +622,23 @@ def from_arrays(arrays):
     }
 
 
-def token_positions(video, videos, lengths):
-    """The "position" of every row of a saved file that lacks it, rebuilt
-    from the number of frames of each test video (`lengths`: name -> frames).
-    The rows of a video are its clips in order, each clip its scored tokens
-    in order, each token its patches; refused when the row counts do not fit
-    that."""
+def token_layout(video, videos, lengths, layout=DEFAULT):
+    """The ("position", "clip") of every row of a saved file that lacks
+    them, rebuilt from the number of frames of each test video (`lengths`:
+    name -> frames).  The rows of a video are its clips in order, each clip
+    its scored tokens in order, each token its patches; refused when the row
+    counts do not fit that."""
     video = np.asarray(video).astype(np.int64)
     out = np.full(len(video), -1, dtype=np.int8)
+    clip = np.full(len(video), -1, dtype=np.int32)
     patches = None
+    n_clips = 0
     for v, name in enumerate(videos):
         rows = np.flatnonzero(video == v)
         n_frames = int(lengths[str(name)])
-        kept = [np.flatnonzero(scored_tokens(start, n_frames)) for start in clip_starts(n_frames)]
-        tokens = np.concatenate([k for k in kept if len(k)] or [np.zeros(0, dtype=np.int64)])
+        kept = [np.flatnonzero(scored_tokens(s, n_frames, layout)) for s in clip_starts(n_frames, layout)]
+        kept = [k for k in kept if len(k)]
+        tokens = np.concatenate(kept or [np.zeros(0, dtype=np.int64)])
         if not len(rows) or not len(tokens) or len(rows) % len(tokens):
             raise ValueError(f"{name}: {len(rows)} rows do not fit a video of {n_frames} frames")
         if not np.array_equal(rows, np.arange(rows[0], rows[0] + len(rows))):
@@ -551,9 +648,16 @@ def token_positions(video, videos, lengths):
         if per_token != patches:
             raise ValueError(f"{name}: {per_token} patches per token, {patches} in the videos before it")
         out[rows] = np.repeat(tokens, per_token)
+        clip[rows] = np.repeat(np.concatenate([np.full(len(k), n_clips + i) for i, k in enumerate(kept)]), per_token)
+        n_clips += len(kept)
     if (out < 0).any():
         raise ValueError("some rows belong to no named video")
-    return out
+    return out, clip
+
+
+def token_positions(video, videos, lengths, layout=DEFAULT):
+    """The "position" part of `token_layout`."""
+    return token_layout(video, videos, lengths, layout)[0]
 
 
 # Where a token sits in its clip.  The last token is the only one with no
@@ -561,11 +665,27 @@ def token_positions(video, videos, lengths):
 # second half of its target, is not among the frames the student was shown
 # (for a pair shorter than 0.25 s).  For every other token that frame is the
 # first frame of the next token.
-PLACES = (
-    ("first token", lambda position: position == 0),
-    ("middle tokens", lambda position: (position > 0) & (position < N_TOKENS - 1)),
-    ("last token", lambda position: position == N_TOKENS - 1),
-)
+def places(n_tokens=N_TOKENS):
+    """((name, position -> bool rows), ...); nothing for a clip too short to
+    have a middle."""
+    if n_tokens < 3:
+        return ()
+    return (
+        ("first token", lambda position: position == 0),
+        ("middle tokens", lambda position: (position > 0) & (position < n_tokens - 1)),
+        ("last token", lambda position: position == n_tokens - 1),
+    )
+
+
+PLACES = places()
+
+
+def in_clips_with_a_last_token(position, clip, n_tokens=N_TOKENS):
+    """bool [rows]: rows of the clips whose last token was scored.  The last
+    token is scored in fewer clips than the others (its longest candidate
+    pair must exist), so a comparison of places is fair only inside these."""
+    position, clip = np.asarray(position), np.asarray(clip)
+    return np.isin(clip, np.unique(clip[position == n_tokens - 1]))
 
 
 def video_names(lines):

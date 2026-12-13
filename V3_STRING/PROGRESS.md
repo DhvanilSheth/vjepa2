@@ -46,7 +46,8 @@ keeps a one-frame target.
 | The target without time fails, as predicted | `w12`: rendered; R1 | 0.70 to 0.83; 0.71 | 1 run |
 | `w14` is a speed code on rendered motion | rendered speed test | −0.16 to 0.10 over three seeds | 3 seeds |
 | `w14` keeps per-frame features | tracking, three formats | mean 0.5 to 0.7 below Meta; line (1.0) passes | 3 seeds |
-| The conversion is the same on video played backward | V0 | slope differs by at most 0.01 | 1 run per model |
+| The effect is the same on video played backward | V0 | slope differs by at most 0.01 | 1 run per model |
+| The real-video result does not rest on the undocumented frame rate | R1, R2 on the 17 DAVIS-2016 test videos | every slope within 0.03 of all 24 videos | all 11 scored models |
 
 **What is partial or failed (pre-registered lines).**
 
@@ -58,6 +59,27 @@ keeps a one-frame target.
 
 Tracking and the rendered test at epoch 60 are unchanged from epoch 30.
 
+**What the real-video effect is (found 2026-12-13, no GPU).** Scored by
+the place of a token in its clip, most of it is not a conversion. In the
+test clip tokens start 0.25 s apart, so the frame a token needs is the
+first frame of the next token, for every token but the last.
+
+| `w14` | First token | Middle tokens | Last token (no later token) |
+|---|---|---|---|
+| R1 at epoch 30 (three seeds) | 0.21, 0.22, 0.21 | 0.21, 0.22, 0.22 | 0.51, 0.52, 0.52 |
+| R1 at epoch 60 | 0.08 | 0.10 | 0.48 |
+| R2 at epoch 30 / 60 | 0.57 / 0.70 | 0.54 / 0.67 | 0.27 / 0.26 |
+
+Meta shows no effect of place (0.86, 0.86, 0.88). The last token has not
+moved since epoch 30: all the gain from longer training is in tokens that
+can find the later frame. We had predicted a gap of 0.03 to 0.15 and it
+is 0.30 to 0.38, so by the rule written beforehand the word "conversion"
+is withdrawn for R1 and the claim is "the feature uses the scale of
+time". The last token's 0.5 is an upper bound on rescaling proper (it
+can still extrapolate from earlier tokens). `w12`'s "0.15 below Meta" is
+mostly the same thing (0.70 with a later token, 0.82 without). Protocol
+§11a; paper Table 3 and `sec/real.tex`.
+
 **Where the paper stands with a reviewer (2026-12-13).** An independent
 hostile review of the draft recommended rejection, 2 of 6. Its reasons,
 in its order, with what was done:
@@ -66,7 +88,7 @@ in its order, with what was done:
 |---|---|---|
 | 1 | The real-video claim fails our own lines, the run is unfinished, and no ceiling says whether the lines can be reached | true; e90 running; floor test not built |
 | 2 | R1 is the training loss on held-out video, with the teacher as reference and as the judge of which tokens move | true; now said in the paper; only R3 answers it |
-| 3 | The model may look the later frame up in the next token instead of converting | open; test built (`reanalyse` by place), no GPU, not run |
+| 3 | The model may look the later frame up in the next token instead of converting | **answered 2026-12-13: it mostly does.** Last token R1 0.48 to 0.52 against 0.10 to 0.22 for the others; reported in the paper as the main real-video finding; a test with no frame to look up is not built |
 | 4 | The rendered headline is narrow: untimed rows cannot pass by Prop. 1, intervals are trained ones, translation only, slope not calibrated | true; now said; B and an oracle calibration not built |
 | 5 | Title, abstract and conclusion claimed more than shown | fixed in the text (below) |
 | 6 | "Pre-registered" is our own editable file; later tests were written after the first results | wording fixed; the failed `w9` clock prediction (0.68 against 0.07) now reported |
@@ -88,15 +110,19 @@ The Pulse of Motion).
 
 | # | Experiment | Trains? | Cost | Built? |
 |---|---|---|---|---|
-| 1 | R1 and R2 by place in the clip (conversion or lookup) | no | minutes, no GPU | yes |
-| 2 | R1 on the DAVIS-2016 videos alone (documented frame rate) | no | minutes, no GPU | yes |
+| 1 | R1 and R2 by place in the clip (conversion or lookup) | no | minutes, no GPU | **done 2026-12-13: mostly lookup** |
+| 2 | R1 on the DAVIS-2016 videos alone (documented frame rate) | no | minutes, no GPU | **done 2026-12-13: within 0.03** |
+| 2a | R1 and R2 with each token fed alone (no other frame to use): how much is rescaling | no | minutes per model, GPU | **yes** (`realvideo --alone`), not run |
+| 2a′ | The rendered speed test on two-frame clips: does the rendered headline need other frames | no | minutes per model, GPU | **yes** (`velocity --frames 2`), not run |
+| 2a″ | R1 with tokens 1/3 s apart: can the frame be interpolated | no | minutes per model, GPU | **yes** (`realvideo --stride 8`), not run |
+| 2b | A training arm in which the canonical frame is never another frame of the clip | yes | about 5 h | no; after the count below, less promising: training already withheld the frame for two thirds of the tokens |
 | 3 | R3: TAP-Vid-DAVIS point tracks, readout fitted at one interval and used at others | no | about 1 h per model; 1.7 GB download | no |
 | 4 | A task where the unit of time matters, against Meta and against Meta plus log δ at the readout | probes only | hours to days | not designed |
 | 5 | Floor: best prediction of the 0.25 s teacher feature from frozen Meta features with time | small head | hours | no |
 | 6 | Rendered boundary: untrained intervals, rotation, zoom, two motions, blur; oracle calibration of the slope | no | hours | no |
 | 7 | Prior check for R2: references taken from another token | no | minutes per model | no |
 | 8 | C0; V0, S1, S2 at epoch 60 and 90 | no | minutes per model | yes |
-| 9 | `w16` (signed spacing) | yes | about 5 h | yes |
+| 9 | `w16` (signed spacing); after the by-place result it would mostly test whether frames are found under a decreasing clock | yes | about 5 h | yes |
 | 10 | Arms: teacher on the student's own pair; λ = 0; δ* other than 0.25 s | yes | about 5 h each | no |
 | 11 | Seeds for `w9` and `w12`; ViT-L | yes | days | configs exist |
 | 12 | R1 and R2 on video with a known frame rate that is not DAVIS (GoPro 240 fps, every tenth frame) | no | 38 GB download; minutes per model | no |
@@ -110,6 +136,9 @@ times are used in no claim. In the paper (`sec/time.tex`, Compute).
 **Not shown.**
 
 - Tracking is kept, not improved: no run beats Meta on it.
+- That the encoder rescales the motion a token shows. On real video most
+  of the effect is a frame found in a neighbouring token by its time; a
+  token with no later neighbour stops at R1 0.5.
 - No task is shown to benefit from a code of speed.
 - The real-video test uses the teacher's features as its reference. A
   test against labels neither we nor the teacher made (R3) is not built.
@@ -119,19 +148,26 @@ times are used in no claim. In the paper (`sec/time.tex`, Compute).
 
 **Running now** (started 2026-12-13). `w14-warm-canonical-instant-e90`:
 the epoch-60 run continued unchanged to epoch 90. Prediction on record: R1
-0.10 to 0.12, R2 0.70 to 0.76, neither line met.
+0.10 to 0.12, R2 0.70 to 0.76, neither line met. By place (written
+2026-12-13 before scoring): last token R1 0.46 to 0.50 and R2 0.24 to
+0.28, unchanged; middle tokens R1 0.07 to 0.09, R2 0.69 to 0.74.
 
 **Tests, by state.**
 
 | Test | What it answers | State | Needs |
 |---|---|---|---|
-| R1, R2 at epochs 70, 80, 90 | does the curve flatten | waiting for the run | scoring, minutes |
+| R1, R2 at epochs 70, 80, 90 | does the curve flatten; does the last token stay at 0.5 | waiting for the run | scoring, minutes, then `reanalyse` (places are saved by new runs) |
 | `w16`, signed spacing | does the code hold for a clock of either sign | built and independently reviewed 2026-12-13 (protocol §11; README §9.17): no defect in the sampler or the loss; the first launch recipe was wrong and is replaced; 13 test gaps closed. Not run. A pass would show the direction of the clock across the clip, not the sign inside a token | a push, about 5 h of training, scoring |
 | V0, S1, S2 at epoch 60 | is the sign result the same after more training | not run | minutes |
 | C0, compression control | does R1 change on frames that went through a video codec | built, not run | about 25 GB of disk, minutes per model |
 | S3, forward against backward probes | does the method add or remove a direction cue | built, not run | two downloads (AoT-CF, COCOCHAOS) |
-| R1, R2 by place in the clip | does the model convert, or look the frame up in the next token | built 2026-12-13, not run | no GPU; the saved `_tokens.npz` files and a push |
-| R1 on DAVIS-2016 videos only | does the result rest on the 24 fps assumption | built 2026-12-13, not run | no GPU; the same files |
+| R1, R2 by place in the clip | does the model convert, or look the frame up in the next token | **run 2026-12-13 on all 11 models: mostly lookup** (above; protocol §11a) | – |
+| R1 on DAVIS-2016 videos only | does the result rest on the 24 fps assumption | **run 2026-12-13: no; every slope within 0.03** | – |
+| T1: R1, R2 with each token fed alone | how much of the effect is rescaling of what the token shows | built 2026-12-13 (`realvideo --alone`), prediction written (protocol §11), not run | a push; GPU, minutes per model |
+| T2: R1 with tokens 1/3 s apart | can the model interpolate a frame it is not shown | built (`--stride 8`), not run | the same; 16 of 30 val videos are long enough |
+| T3: rendered speed test on two frames | does the rendered headline hold for one token | built (`velocity --frames 2`), not run | the same |
+| T4: places inside the clips that have a last token | is the by-place gap an effect of which clips are scored | built (`reanalyse`), not run | no GPU |
+| T5: how often training offered the frame | did training let the model look the frame up | **run locally 2026-12-13: for 33% of the tokens of free clips that need one; 10% more can interpolate; 57% cannot** | – |
 | R3, human point tracks | the same claim against labels the teacher did not make | not built | one download (TAP-Vid-DAVIS, 1.7 GB, a pickle: needs a restricted loader); readout |
 | Floor test (linear readout from Meta's features to the 0.25 s target) | how much of the shortfall is information the clip does not hold | proposed, not built | agreement |
 | B, where it stops working (rendered) | boundary of the claim | not built | new renderers |
@@ -157,7 +193,9 @@ passes:
   for c ≠ 0 with its limits on real video; Prop. 2 given its missing
   assumptions and presented as a reason, not a prediction; the anchor term
   and the training settings added; nine limitations added (the test is
-  the training objective; conversion or lookup; a prior for the clock
+  the training objective; conversion or lookup (answered the same day:
+  mostly lookup, now Table 3 and two paragraphs of `sec/real.tex`, and
+  in the abstract, introduction and conclusion); a prior for the clock
   test; the rendered test is narrow; speed is in pixels; the readout
   baseline; frames fed twice; ceiling unknown; sample leans to slow
   video).
@@ -672,6 +710,8 @@ Facts:
   clock. The rendered test reads speed through a fitted readout, which can
   use time information lying anywhere in the feature; this test only sees
   the part of the feature that lines up with the teacher's.
+- (Corrected 2026-12-13: most of this 0.15 is the next token's frame, not
+  a guess from content; §1 and protocol §11a.)
 - `w12` (same targets, no time) sits 0.15 below Meta: some conversion is
   possible from the content alone.
 

@@ -274,7 +274,8 @@ def run_velocity(args):
         report["families"][family] = without_nan(kinematics.analyse_velocity(rows, seed=args.seed))
         for line in kinematics.format_velocity_table(report["families"][family], family).split("\n"):
             logger.info(line)
-    write_report(args, "velocity", stem, report)
+    # a clip of another length is another test: it never replaces the 16-frame result
+    write_report(args, "velocity", stem if args.frames == 16 else f"{stem}_frames{args.frames}", report)
     return report
 
 
@@ -373,10 +374,19 @@ def run_realvideo(args):
     videos, which pair of real frames does the encoder's feature describe,
     under the true clock and under a wrong one."""
     frames_source(args, "")  # a copy without a tag is refused before a model is loaded
+    try:
+        layout = realvideo.check_layout(realvideo.Layout(args.tokens_per_clip, args.stride, args.alone))
+    except ValueError as error:
+        raise SystemExit(str(error))
     student, teach, load, timed, geometry, stem, device, fit, test = _student_and_teacher(args)
     source, stem = frames_source(args, stem)
+    if layout.name:
+        stem += f"_{layout.name}"  # another layout never replaces the result of the default one
+        logger.info(f"layout: {layout.name}")
     start = time.time()
-    data = realvideo.collect(student, teach, fit, test, load, timed, device=device, log=logger.info)
+    data = realvideo.collect(
+        student, teach, fit, test, load, timed, device=device, log=logger.info, layout=layout
+    )
     report = {
         "settings": {
             "checkpoint": args.checkpoint if args.run else None,
@@ -391,7 +401,9 @@ def run_realvideo(args):
             "fps": realvideo.FPS,
             "pair_frames": list(realvideo.PAIR_FRAMES),
             "candidate_frames": list(realvideo.CANDIDATE_FRAMES),
-            "token_stride_frames": realvideo.TOKEN_STRIDE,
+            "token_stride_frames": layout.stride,
+            "tokens_per_clip": layout.n_tokens,
+            "tokens_fed_alone": layout.alone,
             "dials": list(realvideo.DIALS),
             "fit_split": args.fit_split,
             "test_split": args.test_split,
@@ -423,19 +435,24 @@ def run_reanalyse(args):
     by place in the clip (always, when the place of a row is known): the
         first token, the middle ones, the last.  Asks whether the model
         converts, or copies the frame 0.25 s later from the next token: the
-        last token has no next token.  A file written before the place was
-        saved needs --davis, to count the frames of each video."""
+        last token has no next token.  The last token is scored in fewer
+        clips than the others, so the first and the middle tokens are also
+        scored inside the clips that have one.  A file written before the
+        place was saved needs --davis, to count the frames of each video."""
     with np.load(args.tokens, allow_pickle=False) as saved:
         data = realvideo.from_arrays({key: saved[key] for key in saved.files})
+    layout = data["layout"]
     have = [str(name) for name in data["videos"]]
-    if data["position"] is None and args.davis:
+    rebuilt = (data["position"] is None or data["clip"] is None) and bool(args.davis)
+    if rebuilt:
         lengths = {name: len(frame_files(args.davis, name)) for name in have}
-        data["position"] = realvideo.token_positions(data["video"], have, lengths)
+        data["position"], data["clip"] = realvideo.token_layout(data["video"], have, lengths, layout)
     report = {
         "settings": {
             "tokens_file": os.path.basename(args.tokens),
             "videos_file": os.path.basename(args.videos_file) if args.videos_file else None,
-            "places_from": None if data["position"] is None else ("frame counts" if args.davis else "the file"),
+            "places_from": None if data["position"] is None else ("frame counts" if rebuilt else "the file"),
+            "layout": layout._asdict(),
             "bootstrap_draws": 1000,
         },
         "parts": {},
@@ -448,7 +465,16 @@ def run_reanalyse(args):
         report["not_listed"] = [name for name in have if name not in listed]
         parts += [("listed", {"only": report["listed"]}), ("not listed", {"only": report["not_listed"]})]
     if data["position"] is not None:
-        parts += [(name, {"rows": choose(data["position"])}) for name, choose in realvideo.PLACES]
+        by_place = realvideo.places(layout.n_tokens)
+        parts += [(name, {"rows": choose(data["position"])}) for name, choose in by_place]
+        if data["clip"] is not None and by_place:
+            full = realvideo.in_clips_with_a_last_token(data["position"], data["clip"], layout.n_tokens)
+            parts += [
+                (f"{name}, clips with a last token", {"rows": choose(data["position"]) & full})
+                for name, choose in by_place[:2]
+            ]
+        elif by_place:
+            logger.info("the file does not number its clips: pass --davis to score the places inside the same clips")
     else:
         logger.info("the file does not say where a token sits in its clip: pass --davis to score by place")
     for name, chosen in parts:
@@ -1005,6 +1031,9 @@ def build_parser():
     p.add_argument("--batch-size", type=int, default=32, help="teacher pairs per forward pass")
     p.add_argument("--max-videos", type=int, help="first N videos of each split (a quick check)")
     p.add_argument("--tag", help="added to the names of the files written; needed for a copy of DAVIS")
+    p.add_argument("--alone", action="store_true", help="feed each token by itself: two frames and their times")
+    p.add_argument("--stride", type=int, default=realvideo.TOKEN_STRIDE, help="frames between the tokens of a clip")
+    p.add_argument("--tokens-per-clip", type=int, default=realvideo.N_TOKENS)
     p.set_defaults(fn=run_realvideo)
 
     p = sub.add_parser("reanalyse", help="R1 and R2 again on parts of the test set, from a saved _tokens.npz")

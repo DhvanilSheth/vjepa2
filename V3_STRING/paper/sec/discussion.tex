@@ -10,16 +10,20 @@ weights or without a pretrained teacher. The speed code is therefore a
 re-expression of motion information the teacher already holds; the method
 does not show that the information can be learned this way from the start.
 
-\paragraph{On real video the conversion is partial.}
+\paragraph{On real video the effect is partial, and mostly not a conversion.}
 The rendered speed test uses translations of still images, without motion
 blur, rotation, scaling or occlusion, and the method passes it. On real
-video (Section~\ref{sec:real}) the same model converts most of the way and
-misses both lines we wrote in advance, after 9{,}000 and after 18{,}000
-updates. The readings are spread: fewer than a third of the moving tokens
-read exactly $0.25$\,s where a conversion is needed. We do not know
-whether more training closes the gap or whether part of it cannot be
-inferred from a short clip. Both numbers were still improving when
-training stopped.
+video (Section~\ref{sec:real}) the readings of the same model move most
+of the way toward a fixed $0.25$\,s and miss both lines we wrote in
+advance, after 9{,}000 and after 18{,}000 updates. Scored by place in the
+clip, most of that movement belongs to tokens that have the frame
+$0.25$\,s later elsewhere in their clip. A token that does not stays at a
+slope of about 0.5 from 9{,}000 updates on, and at a clock slope of 0.26.
+What the method has mostly taught the encoder on real video is to use
+the times to find a frame, not to rescale a displacement by an interval.
+Longer training improves only the first. Whether the second can be
+learned at all from the two frames of a token on real motion, where the
+target for a short pair is partly a forecast, we do not know.
 
 \paragraph{The real-video test shares the teacher.}
 The references of Eq.~\eqref{eq:candidates} come from the network that
@@ -33,17 +37,21 @@ human point tracks, which neither we nor the teacher produced, has not
 been run, and until it is the real-video result should be read as a
 held-out measure of the training objective.
 
-\paragraph{Conversion or lookup.}
-The target can be met by rescaling the displacement a token shows, or by
-finding the frame $\delta^\star$ later among the other frames of the clip.
-In the real-video test tokens start $1/4$\,s apart, so that frame is the
-first frame of the next token for seven tokens of eight, and the tracking
-result of Section~\ref{sec:measure} shows that a timed model does use
-neighbouring frames in this way. Both routes use the scale of time, but
-only the first is a conversion of what the token shows. The last token of
-a clip has no later neighbour, and scoring it apart separates the two; we
-have not yet done so.
-% TODO(result): reanalyse by place in the clip, protocol section 11, 2026-12-13.
+\paragraph{What the last token still has.}
+The last token of a clip has no later token, and it is our bound on
+rescaling proper. It is an upper bound: earlier tokens, $0.25$\,s apart,
+remain in its clip and the motion over $0.25$\,s can be extrapolated from
+them. A clip of a single token, or tokens spaced so that no frame lies
+$0.25$\,s after another, would remove that too; both are built and
+neither has been run. The last token is scored in 48 of the 63 test
+clips. The rendered test has the same open question. Its clips are
+sampled at one interval, so at two of its four intervals the frame
+$0.25$\,s after a token's first frame is in the clip, and for a rigid
+translation both routes
+give the same answer: a slope near zero there does not say which was
+used. A rendered test on clips of one token is built and not yet run,
+and the tracking result of Section~\ref{sec:measure} already showed a
+timed model assembling features from neighbouring frames.
 
 \paragraph{The clock test and a prior.}
 A model could move its reading with the clock without using the content,
@@ -67,11 +75,14 @@ The quantity is image motion per second at the input resolution. It is
 not a speed in the world, which also needs depth and the camera.
 
 \paragraph{Increasing clocks only.}
-Under a decreasing clock the model stops converting and returns a
+Under a decreasing clock the effect stops and the model returns a
 displacement code (Section~\ref{sec:real}). A code in units of time should
 describe the scene the same way whichever way the clip is played, given
-the true times. Training on reversed clips with their true times is the
-direct test of whether it can; we have not run it.
+the true times. Training on reversed clips with their true times would
+test whether the effect can be had for both directions; we have built it
+and not run it. Because the effect is mostly a frame found by its time,
+such a run would mostly test whether frames are also found under a
+decreasing clock.
 
 \paragraph{Compression.}
 Video codecs leave traces that differ along a video, and features of
@@ -80,16 +91,16 @@ single still image, so no codec acts across their frames. The real-video
 test reads DAVIS frames, which are distributed as images reduced from the
 source footage; how that footage was compressed at capture is not
 documented, so traces of this kind cannot be excluded there. The training
-videos are compressed. We have not measured whether the conversion
+videos are compressed. We have not measured whether the effect
 changes when the test frames pass through a video codec.
 
 \paragraph{The frame rate of the test video.}
 Every interval of the real-video test is a number of frames divided by 24.
 That rate is stated for the 50 DAVIS-2016 sequences and not for the 40
-added in DAVIS-2017. A sequence filmed at another rate would be given a
-clock that is wrong by a constant factor, which the clock test shows the
-model partly follows. We have not yet repeated the test on the DAVIS-2016
-sequences alone.
+added in DAVIS-2017. On the DAVIS-2016 test videos alone no result
+changes by more than 0.03 (Section~\ref{sec:real}), so the results do not
+rest on the other sequences. We rely on a secondary source for the rate
+of DAVIS-2016 itself.
 
 \paragraph{No task is shown to benefit.}
 Tracking by label propagation compares features of single frames and is
@@ -133,11 +144,14 @@ per-frame features to within a point of tracking, and fails without time
 as predicted. On real video the slope of the same model's readings moves
 most of the way from the pair shown to a fixed interval and it follows a
 false clock about halfway, but its readings are spread and it falls short
-of the lines we wrote before measuring; it improves with training and
-stops converting when the clock runs backward. That test shares the
-training teacher. The open questions are whether the result holds against
-motion measured independently of the teacher, how far longer training
-carries the conversion, whether the model converts or looks up, whether
-the same holds when training from random weights without a pretrained
-teacher, and which tasks gain from an encoder whose features are in units
-of time.
+of the lines we wrote before measuring. Most of that effect is a frame of
+a neighbouring token found by its time: a token without such a frame
+stops at a slope of 0.5 and does not improve with training. The effect
+also stops when the clock runs backward, and the test shares the training
+teacher. The encoder has learned to use the scale of time; it has not yet
+learned, on real video, to state motion in units of time from what a
+token itself shows. The open questions are how to train that rescaling
+without leaving a frame to look up, whether the result holds against
+motion measured independently of the teacher, whether the same holds when
+training from random weights without a pretrained teacher, and which
+tasks gain from an encoder whose features are in units of time.

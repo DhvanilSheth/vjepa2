@@ -117,8 +117,8 @@ $\mathbf{v}\delta^\star/c$. A minimiser has to use its times in seconds.
 It can do so in two ways: by rescaling the displacement its own pair
 shows by $\delta^\star/\delta_i$, or by finding, among the other frames of
 the clip, one that lies $\delta^\star$ after the token's first frame. Both
-need the scale of time; only the first is a conversion, and we have not
-yet separated them (Section~\ref{sec:limits}). An untimed student can do
+need the scale of time; only the first is a conversion. On real video the
+second turns out to dominate (Section~\ref{sec:real}). An untimed student can do
 neither (its best output is the mean of $y_i$ over the intervals that are
 consistent with its frames), which gives a control that must fail on
 motion without a time scale of its own. The canonical pair is not a clip
@@ -264,7 +264,7 @@ of it (0.73 to 0.75). The slope moves a little more than half of the way
 and does not reach 0. Proposition~\ref{prop:scale} predicts neither
 number: in its idealised case nothing need move, and training video is
 not that case. Before the run we expected this model to stay nearer 1
-than 0, and it did not. On real video the same model shows no conversion
+than 0, and it did not. On real video the same model shows no effect
 (Section~\ref{sec:real}).
 
 \paragraph{Canonical targets give a speed code on rendered motion, and only with time.}
