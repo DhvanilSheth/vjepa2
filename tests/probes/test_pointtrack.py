@@ -637,6 +637,86 @@ class Readout(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
+# references read off the annotations
+# --------------------------------------------------------------------------- #
+
+
+def _steady_tracks(n_videos=10, n_points=8, n_frames=20, jitter=0.0, slowest=0.4, seed=0):
+    """Points that move on straight lines at constant speed over a 256 x 256
+    frame, each with its own speed (px per frame) and direction; `jitter` is
+    the error of an annotation, in px.  Returns ([(name, labels)], {name:
+    points in px of the square})."""
+    rng = np.random.default_rng(seed)
+    videos, squares = [], {}
+    for v in range(n_videos):
+        speed = rng.uniform(slowest, 3.0, (n_points, 1, 1))
+        angle = rng.uniform(-np.pi, np.pi, (n_points, 1, 1))
+        step = speed * np.concatenate([np.cos(angle), np.sin(angle)], axis=2)
+        points = rng.uniform(100, 156, (n_points, 1, 2)) + step * np.arange(n_frames)[None, :, None]
+        points = (points + rng.normal(0, jitter, points.shape)) / 256.0
+        name = f"v{v:02d}"
+        videos.append((name, pointtrack.labels_of(points, np.zeros((n_points, n_frames), dtype=bool), 256, 256, 256, 16)))
+        squares[name] = pointtrack.to_square(points, 256, 256, 256)
+    return videos, squares
+
+
+class References(unittest.TestCase):
+    def _report(self, kind, **kw):
+        videos, squares = _steady_tracks(**kw)
+        rows, names, floored = pointtrack.reference_rows(videos, squares, kind)
+        fold = pointtrack.fold_of(names)
+        report, _ = _analyse(rows, np.array([fold[names[v]] for v in rows["video"]]))
+        return rows, floored, report
+
+    def test_on_steady_motion_the_two_references_are_one_and_zero(self):
+        for kind, slope in (("displacement", 1.0), ("rescaled", 0.0)):
+            rows, floored, report = self._report(kind)
+            self.assertEqual(set(rows["x"]), {1, 2, 4, 6})
+            self.assertTrue((rows["position"] == 0).all())
+            label = np.log2(np.hypot(rows["dx"], rows["dy"]))
+            for pair in pointtrack.PAIR_FRAMES:
+                moved = slope * np.log2(pair / 6.0)  # the rescaled code is the label at every pair
+                np.testing.assert_allclose(rows["x"][pair][:, 0], label + moved, atol=1e-4)
+                # the direction of the move shown is the direction of the label
+                np.testing.assert_allclose(rows["x"][pair][:, 1] * np.hypot(rows["dx"], rows["dy"]), rows["dx"], atol=1e-3)
+                np.testing.assert_allclose(rows["x"][pair][:, 2] * np.hypot(rows["dx"], rows["dy"]), rows["dy"], atol=1e-3)
+            self.assertEqual(max(floored.values()), 0.0)
+            for fitted in pointtrack.PAIR_FRAMES:
+                entry = report["readout"][str(fitted)]
+                self.assertAlmostEqual(entry["slope"]["value"], slope, delta=0.02, msg=f"{kind} {fitted}")
+                self.assertAlmostEqual(entry["sensitivity"]["value"], 1.0, delta=0.02)
+                self.assertAlmostEqual(entry["share"]["value"], slope, delta=0.02)
+            self.assertLess(report["direction_error_deg"]["1"]["value"], 2.0)
+
+    def test_annotation_error_moves_both_references(self):
+        """An error of half a pixel lengthens the short moves: the code of
+        displacement shrinks less than the pair does, and the rescaled code
+        overshoots at short pairs."""
+        _, _, displacement = self._report("displacement", jitter=0.5)
+        _, _, rescaled = self._report("rescaled", jitter=0.5)
+        self.assertLess(displacement["readout"]["6"]["slope"]["value"], 0.95)
+        self.assertGreater(displacement["readout"]["6"]["slope"]["value"], 0.5)
+        self.assertLess(rescaled["readout"]["6"]["slope"]["value"], -0.05)
+        # the two are the same code up to a known shift: their slopes differ by the sensitivity
+        gap = displacement["readout"]["6"]["slope"]["value"] - rescaled["readout"]["6"]["slope"]["value"]
+        self.assertAlmostEqual(gap, displacement["readout"]["6"]["sensitivity"]["value"], delta=0.03)
+
+    def test_a_move_under_the_floor_counts_as_the_floor(self):
+        videos, squares = _steady_tracks(slowest=0.36)
+        rows, _, floored = pointtrack.reference_rows(videos, squares, "displacement", floor=0.5)
+        under = np.hypot(rows["dx"], rows["dy"]) / 6 < 0.5  # a steady move: a sixth of the label in 1 frame
+        self.assertGreater(under.sum(), 0)
+        self.assertAlmostEqual(floored[1], under.mean(), places=6)
+        np.testing.assert_allclose(rows["x"][1][under, 0], np.log2(0.5), atol=1e-6)
+        self.assertEqual(floored[6], 0.0)
+        with self.assertRaisesRegex(ValueError, "one of"):
+            pointtrack.reference_rows(videos, squares, "speed")
+        still = [(name, {**labels, "moving": np.zeros_like(labels["moving"])}) for name, labels in videos]
+        with self.assertRaisesRegex(ValueError, "no moving label"):
+            pointtrack.reference_rows(still, squares, "displacement")
+
+
+# --------------------------------------------------------------------------- #
 # the command
 # --------------------------------------------------------------------------- #
 
@@ -758,6 +838,39 @@ class Command(unittest.TestCase):
                 np.testing.assert_allclose(seen["xy"][key], seen["yx"][key], atol=1e-4, equal_nan=True, err_msg=key)
             else:
                 np.testing.assert_array_equal(seen["xy"][key], seen["yx"][key], err_msg=key)
+
+    def test_the_reference_command_needs_no_encoder(self):
+        """On videos of one blob that moves steadily, stored either way, the
+        code of displacement read off the annotations has slope 1 and the
+        rescaled one slope 0."""
+        for order in ("xy", "yx"):
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+                root = Path(tmp)
+                path = root / "tapvid.pkl"
+                with open(path, "wb") as handle:
+                    pickle.dump(_dot_file(order), handle)
+                argv = ["reference", "--tapvid", str(path), "--out", str(root / "out"), "--tag", "check"]
+                analyse = mock.Mock(wraps=pointtrack.analyse)
+                with mock.patch.object(run, "load_encoder", side_effect=AssertionError("no encoder is needed")):
+                    with mock.patch.object(pointtrack, "analyse", analyse):
+                        report = run.main(argv)
+                # a video is in one fold, the one its name gives it
+                by_name = pointtrack.fold_of([f"dot{v}" for v in range(6)])
+                for call in analyse.call_args_list:
+                    rows, fold = call.args[:2]
+                    np.testing.assert_array_equal(fold, [by_name[f"dot{v}"] for v in rows["video"]])
+                self.assertEqual(analyse.call_count, 2)
+                self.assertEqual(report["settings"]["point_order"], order)
+                self.assertEqual(set(pointtrack.REFERENCES) & set(report), set(pointtrack.REFERENCES))
+                for kind, slope in (("displacement", 1.0), ("rescaled", 0.0)):
+                    part = report[kind]
+                    self.assertEqual(part["videos"], 6)
+                    self.assertAlmostEqual(part["readout"]["6"]["slope"]["value"], slope, delta=0.03, msg=f"{order} {kind}")
+                    self.assertAlmostEqual(part["mean_code_minus_label"]["1"], slope * np.log2(1 / 6), delta=0.03)
+                    self.assertAlmostEqual(part["mean_code_minus_label"]["6"], 0.0, delta=1e-4)
+                    self.assertEqual(part["floored"]["1"], 0.0)
+                written = json.loads((root / "out" / "g0_pointtrack_reference_check.json").read_text())
+                self.assertEqual(written["settings"]["floor_px"], 0.25)
 
     def test_too_few_labels_and_the_wrong_patch_are_refused(self):
         with tempfile.TemporaryDirectory() as tmp:

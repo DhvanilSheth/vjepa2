@@ -559,14 +559,11 @@ def run_clocksign(args):
     return report
 
 
-def run_pointtrack(args):
-    """Test R3 of V3_STRING/EVAL_PROTOCOL.md (pointtrack.py): against point
-    tracks that people annotated, does a readout of how far a point moves in
-    0.25 s, fitted at one frame interval, keep its answer at the others?
-
-    The labels are read, checked and counted before an encoder is loaded:
-    which of a point's two numbers is x is decided on the pixels, and a file
-    that leaves fewer than `pointtrack.MIN_LABELS` moving labels is refused."""
+def _point_labels(args):
+    """What R3 reads before any encoder: the point-track file, checked; which
+    of a point's two numbers is x, decided on the pixels; the labels of every
+    video, counted.  Returns (data, {video: fold}, order, the order check,
+    [(video, labels)], {video: counts})."""
     if args.tag and not re.fullmatch(r"[A-Za-z0-9._-]+", args.tag):
         raise SystemExit(f"--tag {args.tag!r}: letters, digits, '.', '_' and '-' only")
     data = tapvid.load(args.tapvid)
@@ -627,7 +624,18 @@ def run_pointtrack(args):
     logger.info(f"moving labels in all: {moving}, in {sum(c['moving'] > 0 for c in counts.values())} videos")
     if moving < pointtrack.MIN_LABELS and not args.max_videos:
         raise SystemExit(f"{moving} moving labels: fewer than {pointtrack.MIN_LABELS}, no encoder is run")
+    return data, fold, order, order_check, videos, counts
 
+
+def run_pointtrack(args):
+    """Test R3 of V3_STRING/EVAL_PROTOCOL.md (pointtrack.py): against point
+    tracks that people annotated, does a readout of how far a point moves in
+    0.25 s, fitted at one frame interval, keep its answer at the others?
+
+    The labels are read, checked and counted before an encoder is loaded:
+    which of a point's two numbers is x is decided on the pixels, and a file
+    that leaves fewer than `pointtrack.MIN_LABELS` moving labels is refused."""
+    data, fold, order, order_check, videos, counts = _point_labels(args)
     encoder, geometry, stem, device = load_encoder(args, args.size)
     if geometry["tubelet_size"] != realvideo.TUBELET or geometry["patch_size"] != args.patch_size:
         raise SystemExit(f"this test needs tubelets of {realvideo.TUBELET} frames and patches of {args.patch_size} px")
@@ -696,6 +704,69 @@ def run_pointtrack(args):
         stem += f"_{args.tag}"
     path = write_report(args, "pointtrack", stem, without_nan(report))
     np.savez_compressed(path.replace(".json", "_rows.npz"), videos=np.array(collected["videos"]), **arrays)
+    return report
+
+
+def run_reference(args):
+    """R3 for encoders that do not exist (pointtrack.reference_rows): a code
+    of displacement and a code of speed read off the annotations themselves,
+    through the analysis every model goes through.  No encoder, no GPU.  It
+    says what a perfect code scores on these labels, where real motion is not
+    steady and the annotations are not exact."""
+    data, fold, order, order_check, videos, counts = _point_labels(args)
+    squares = {}
+    for name, _ in videos:
+        height, width = data[name]["video"].shape[1:3]
+        squares[name] = pointtrack.to_square(data[name]["points"], width, height, args.size, order)
+    report = {
+        "settings": {
+            "tapvid": os.path.abspath(args.tapvid),
+            "max_videos": args.max_videos,
+            "size": args.size,
+            "patch_size": args.patch_size,
+            "fps": pointtrack.FPS,
+            "pair_frames": list(pointtrack.PAIR_FRAMES),
+            "label_frames": pointtrack.CANONICAL_FRAMES,
+            "frames_point_must_be_seen_in": list(pointtrack.SHOWN),
+            "min_move_px": pointtrack.MIN_MOVE,
+            "fast_move_px": pointtrack.FAST_MOVE,
+            "min_sensitivity": pointtrack.MIN_SENSITIVITY,
+            "floor_px": args.floor,
+            "folds": pointtrack.N_FOLDS,
+            "ridge_grid": list(probes.RIDGE_GRID),
+            "bootstrap_draws": 1000,
+            "point_order": order,
+            "point_order_check": order_check,
+        },
+        "videos": counts,
+    }
+    for kind in pointtrack.REFERENCES:
+        rows, names, floored = pointtrack.reference_rows(videos, squares, kind, args.floor)
+        row_fold = np.array([fold[names[v]] for v in rows["video"]])
+        part, _ = pointtrack.analyse(rows, row_fold, seed=args.seed)
+        label = np.log2(np.hypot(rows["dx"], rows["dy"]))
+        part["floored"] = {str(pair): share for pair, share in floored.items()}
+        # how the code moves with the pair, before any readout: 0 at every pair for a code of speed,
+        # log2(pair / 6) for a code of displacement, if motion were steady and the annotations exact
+        part["mean_code_minus_label"] = {
+            str(pair): float(np.mean(rows["x"][pair][:, 0] - label)) for pair in pointtrack.PAIR_FRAMES
+        }
+        report[kind] = part
+        logger.info(f"reference: {kind}")
+        logger.info(
+            "  mean of the code minus the label, octaves, at "
+            + ", ".join(f"{pair}: {value:+.2f}" for pair, value in part["mean_code_minus_label"].items())
+            + "; moves under the floor at "
+            + ", ".join(f"{pair}: {100 * share:.1f}%" for pair, share in part["floored"].items())
+        )
+        for line in pointtrack.format_table({"alone": part}).split("\n")[2:]:
+            logger.info(line)
+    stem = "reference"
+    if args.max_videos:
+        stem += f"_first{args.max_videos}"
+    if args.tag:
+        stem += f"_{args.tag}"
+    write_report(args, "pointtrack", stem, without_nan(report))
     return report
 
 
@@ -1224,6 +1295,18 @@ def build_parser():
         help="which of a point's two numbers is x: only used when the check on the pixels cannot tell",
     )
     p.set_defaults(fn=run_pointtrack)
+
+    p = sub.add_parser("reference", help="R3 for a perfect code of displacement and of speed: no encoder")
+    p.add_argument("--tapvid", required=True, help="tapvid_davis.pkl (read with the restricted loader of tapvid.py)")
+    p.add_argument("--out", required=True, help="folder for the result file")
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--patch-size", type=int, default=16)
+    p.add_argument("--floor", type=float, default=pointtrack.REFERENCE_FLOOR, help="px: a shorter move counts as this")
+    p.add_argument("--max-videos", type=int, help="first N videos by name (a quick check)")
+    p.add_argument("--tag", help="added to the name of the file written")
+    p.add_argument("--point-order", choices=("xy", "yx"), help="only used when the check on the pixels cannot tell")
+    p.add_argument("--seed", type=int, default=0)
+    p.set_defaults(fn=run_reference)
 
     p = sub.add_parser("arrow", help="S3 of EVAL_PROTOCOL.md: forward against backward, and the codec's part in it")
     common(p)

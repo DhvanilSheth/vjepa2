@@ -82,6 +82,8 @@ FAST_MOVE = 12.0  # pixels over 0.25 s, 2 px per frame: labels whose motion is n
 MIN_SENSITIVITY = 0.25  # below this the readout follows the label too little for its slope to be read
 LAYOUTS = ("clip", "alone")  # what `collect` runs
 MOTION = "alone_motion"  # analysed from "alone": the feature minus the feature of the first frame twice
+REFERENCES = ("displacement", "rescaled")  # encoders that do not exist: their feature is read off the annotations
+REFERENCE_FLOOR = 0.25  # pixels: a shorter move between two frames is taken as this long
 PLACES = (("first token", (0,)), ("middle tokens", tuple(range(1, N_TOKENS - 1))), ("last token", (N_TOKENS - 1,)))
 ORDER_GAP = 6  # frames between the two pictures of the check of which number is x
 ORDER_MOVE = 8.0  # pixels of the original frame: labels the check uses
@@ -367,6 +369,64 @@ def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=No
         rows["x"] = {pair: np.concatenate(values).astype(np.float32) for pair, values in features[layout].items()}
         out[layout] = rows
     return out
+
+
+# --------------------------------------------------------------------------- #
+# references: what a perfect code would score on these labels
+# --------------------------------------------------------------------------- #
+
+
+def reference_rows(videos, squares, kind, floor=REFERENCE_FLOOR):
+    """Rows of the layout "alone" for an encoder that does not exist: its
+    feature is read off the annotations, so that the analysis says what a
+    perfect code scores on these labels.  Real motion is not steady and the
+    annotations are not exact, so the move between two frames 1 apart is not
+    a sixth of the move between two frames 6 apart, and neither reference
+    need land on 1 or 0.
+
+      displacement   [log2 of how far the point moves between the two frames
+                     shown, cos and sin of the direction of that move]: a
+                     code of displacement with no error of its own.
+      rescaled       the same, with the length multiplied by 6 / pair: the
+                     move the pair shows, scaled to 0.25 s by its two times.
+                     The best code of speed that uses nothing but the token's
+                     own two frames and their clock.
+
+    videos: [(name, labels)] as for `collect`.  squares: {name: [points,
+    frames, 2]}, the points in pixels of the square (`to_square`).  A move
+    shorter than `floor` px counts as `floor` px.  Returns (rows, names of
+    the videos that gave a row, {pair: share of rows at the floor})."""
+    if kind not in REFERENCES:
+        raise ValueError(f"reference {kind!r}: one of {REFERENCES}")
+    parts = {key: [] for key in ("video", "point", "frame", "dx", "dy")}
+    features = {pair: [] for pair in PAIR_FRAMES}
+    floored = {pair: 0 for pair in PAIR_FRAMES}
+    names = []
+    for name, labels in videos:
+        keep = np.flatnonzero(labels["moving"])
+        if len(keep) == 0:
+            continue
+        names.append(name)
+        point, frame = labels["point"][keep], labels["frame"][keep]
+        parts["video"].append(np.full(len(keep), len(names) - 1, dtype=np.int32))
+        for key in ("point", "frame", "dx", "dy"):
+            parts[key].append(labels[key][keep])
+        square = np.asarray(squares[name], dtype=np.float64)
+        for pair in PAIR_FRAMES:
+            moved = square[point, frame + pair] - square[point, frame]
+            length = np.linalg.norm(moved, axis=1)
+            floored[pair] += int((length < floor).sum())
+            angle = np.arctan2(moved[:, 1], moved[:, 0])
+            code = np.log2(np.maximum(length, floor))
+            if kind == "rescaled":
+                code = code + np.log2(CANONICAL_FRAMES / pair)
+            features[pair].append(np.stack([code, np.cos(angle), np.sin(angle)], axis=1))
+    if not names:
+        raise ValueError("no moving label")
+    rows = {key: np.concatenate(values) for key, values in parts.items()}
+    rows["position"] = np.zeros(len(rows["video"]), dtype=np.int8)
+    rows["x"] = {pair: np.concatenate(values).astype(np.float32) for pair, values in features.items()}
+    return rows, names, {pair: count / len(rows["video"]) for pair, count in floored.items()}
 
 
 # --------------------------------------------------------------------------- #

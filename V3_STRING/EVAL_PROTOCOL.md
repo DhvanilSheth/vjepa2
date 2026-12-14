@@ -995,6 +995,50 @@ entry above stand).
   I put the chance of that at about one in three: a few hundred
   independent tracks stand against 768 dimensions.
 
+### 2026-12-14, R3: references read off the annotations, before they are run
+
+Agreed with the user on 2026-12-14, after Meta's model was scored and
+while the five other models were running (their code is not changed by
+this). `pointtrack.reference_rows`, `run reference`; no encoder, no GPU.
+
+Why. On real video a perfect code of displacement need not score 1, and
+the best a lone token could do toward speed need not score 0: the move
+between two frames 1 apart is not a sixth of the move between two frames
+6 apart when motion is unsteady, and an annotation error of a fraction
+of a pixel lengthens the short moves. Meta's share falls from 1.03 to
+0.84 with the fitted pair and is above 1 at short pairs once the
+first-frame feature is subtracted; without a reference that cannot be
+told from a property of the model.
+
+Two encoders that do not exist, in the lone-token layout, with the same
+labels, folds, readout and statistics as every model:
+- *displacement*: the feature is [log2 of how far the annotated point
+  moves between the two frames shown, cos and sin of that move's
+  direction].
+- *rescaled*: the same with the length multiplied by 6 / pair: the move
+  the pair shows, scaled to 0.25 s by its times. The best code of speed
+  that uses only the token's own two frames and their clock.
+- A move under 0.25 px counts as 0.25 px; the share of rows at that
+  floor is reported per pair. Also reported, before any readout: the
+  mean of the code minus the label at each pair (for steady motion and
+  exact annotations: log2(pair / 6) and 0).
+
+Predictions.
+
+| | Fitted at 1 frame | Fitted at 6 frames |
+|---|---|---|
+| Displacement reference, share | 1.00 to 1.30 | 0.80 to 0.95 |
+| Displacement reference, sensitivity | 0.55 to 0.85 | 0.97 to 1.00 |
+| Rescaled reference, slope | −0.30 to −0.05 | −0.20 to −0.05 |
+| Mean of the displacement code minus the label at 1 frame | −2.4 to −2.0 octaves (−2.58 if steady) | |
+| Rows at the floor at 1 frame | 2 to 10% | |
+
+- If the displacement reference falls with the fitted pair as Meta's
+  share does, that fall is in the labels and not in the model.
+- How a model is then read: where its share lies between the rescaled
+  reference (the most a lone token can do) and the displacement
+  reference (no conversion), at the same fitted pair.
+
 ### 2026-12-13, two assumptions of the real-video tests found unverified
 
 Found by an independent check of every statement the paper attributes to
@@ -2027,6 +2071,82 @@ only). This settles the two points §6 left open.
   56% of the width). The test prints this count before it loads a model.
 - Which of the two numbers of a point is x is not stated in the file and
   is checked on the pixels before any use.
+
+### R3 on Meta's model, 2026-12-14 (commit `bd749b6`)
+
+Predictions in §11 (two entries of 2026-12-14). File:
+`$L/pointtrack/g0_pointtrack_vjepa2_1_vitb_dist_vitG_384.json`.
+
+**Before the model.** A point is stored as (x, y): following it beats
+staying in 0.89 of 4,944 moving labels, against 0.43 read the other way.
+19,690 labels have the point visible and inside the square in the five
+frames (23,515 by the looser count of the file's own listing); 18,184
+move at least 2 px, in all 30 videos. In clips: 13,541 labels in 24
+videos, 45,265 rows. Median move 14.1 px in 0.25 s (12.8 in clips).
+
+**The readout works.** Error of answering the mean 1.05 to 1.09 octaves
+(predicted 0.9 to 1.3: **holds**). Error at the fitted pair 0.63 to 0.84
+alone and 0.66 to 0.71 in a clip (predicted 0.5 to 0.9: **holds**).
+First frame twice: 1.07, no better than the mean; a pair 0.25 s apart
+0.63; the second frame takes off 0.44 [0.35, 0.54]. So the readout reads
+motion, and what the picture alone gives is nothing. Direction, readout
+fitted at 6 frames: 35 degrees at 6 frames, 50 at 1 (chance 90).
+
+**Fitted at 1, 2, 4, 6 frames.**
+
+| Layout | Slope | Sensitivity | Share |
+|---|---|---|---|
+| Alone | 0.36, 0.45, 0.55, 0.52 | 0.35, 0.45, 0.60, 0.61 | 1.03, 1.00, 0.92, 0.84 [0.76, 0.99] |
+| Alone, first-frame feature subtracted | 0.53, 0.57, 0.54, 0.51 | 0.42, 0.48, 0.56, 0.60 | 1.24, 1.18, 0.97, 0.86 [0.79, 0.97] |
+| Clip | 0.12, 0.17, 0.24, 0.21 | 0.49, 0.51, 0.53, 0.53 | 0.25, 0.33, 0.45, 0.40 [0.35, 0.49] |
+| Clip, first token | 0.09, 0.12, 0.18, 0.20 | 0.37, 0.31, 0.41, 0.45 | 0.23, 0.38, 0.43, 0.44 |
+| Clip, middle tokens | 0.07, 0.12, 0.20, 0.18 | 0.47, 0.48, 0.52, 0.49 | 0.15, 0.26, 0.38, 0.36 |
+| Clip, last token | 0.06, 0.17, 0.21, 0.19 | 0.22, 0.37, 0.53, 0.55 | not readable, 0.45, 0.39, 0.34 |
+
+Labels of 12 px or more, slope: alone 0.37, 0.51, 0.65, 0.63; subtracted
+0.56, 0.64, 0.65, 0.65; clip 0.13, 0.18, 0.30, 0.28.
+
+**Against the predictions.**
+- Slope alone 0.45 to 0.80: **holds at 2, 4 and 6 frames, fails at 1**
+  (0.36). Sensitivity 0.30 to 0.70: **holds**. Share alone 0.60 to 1.00:
+  **holds** (1.03 at 1 frame, interval from 0.89).
+- Share with the first-frame feature subtracted, 0.80 to 1.10: **holds
+  at 4 and 6 frames, exceeded at 1 and 2** (1.24, 1.18).
+- Slope in a clip 0.45 to 0.80: **fails** (0.12 to 0.24). Share in a
+  clip 0.60 to 1.00: **fails** (0.25 to 0.45).
+
+**Reading.**
+- A lone token of Meta's model is a displacement code by this test:
+  share 0.84 to 1.03. The slope itself (0.36 to 0.55) is under the 0.60
+  line of §6 at every fitted pair, because the readout follows only 0.35
+  to 0.61 of the label; the review had this right, and without the
+  sensitivity the released model would have looked like half a speed
+  code.
+- In a clip the same model's share is 0.25 to 0.45, at every place. The
+  tokens of the clip are always 6 frames apart, whatever the pair inside
+  them, so the motion from one token to the next spans exactly the 0.25 s
+  of the label and does not change with the pair. The feature of a token
+  in a clip carries that motion as well (attention), and a readout of
+  the label leans on it. So in this layout a low slope does not show a
+  speed code, for any model. By the rule written before the run (Meta's
+  slope under 0.60), **the clip layout is inconclusive**, and the §6
+  lines, which were to be judged there, cannot be judged.
+- This is not in conflict with R1, where the same model in the same clip
+  reads the pair shown (0.86). R1 asks which reference the whole feature
+  is nearest to; R3 asks for the best linear reading of one number, and
+  finds it in the part of the feature that R1's distance averages over.
+- What is left to read is the lone token, by its share. The predictions
+  for the other models there stand as written.
+- Two things in these numbers are not explained and need a reference
+  that no model enters. (a) The share falls with the fitted pair (1.03
+  to 0.84) and exceeds 1 after the subtraction at short pairs. (b) The
+  slope rises on labels of 12 px or more. Both are what annotation error
+  and unsteady motion would do: the displacement over 1 frame is not a
+  sixth of the displacement over 6, and a 2 px label is 0.33 px at 1
+  frame. A stand-in encoder whose "feature" is the annotated
+  displacement between the two frames shown, put through the same
+  analysis, would say what a perfect displacement code scores on these
+  labels. Proposed to the user, not built.
 
 ## 12. Order and cost
 

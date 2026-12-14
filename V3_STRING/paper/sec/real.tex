@@ -482,6 +482,41 @@ Other clocks outside training, such as increasing ones beyond the trained
 range, were not run. For the model of the preceding paragraphs the claim
 therefore holds for increasing clocks within the trained range.
 
+\paragraph{Against human point tracks.}
+% R3 of EVAL_PROTOCOL.md. Released model scored 2026-12-14; the other models are being scored.
+Every reading above uses the released model as its reference. A test
+without it: TAP-Vid-DAVIS~\cite{doersch2022tapvid} gives hand-annotated
+tracks of points on the 30 val videos. A label is a point at a frame $s$
+that is annotated as visible, and lies inside the $256 \times 256$ input,
+in each of the frames $s$, $s{+}1$, $s{+}2$, $s{+}4$ and $s{+}6$; its value
+is the length of the displacement from $s$ to $s{+}6$ ($1/4$\,s) in pixels
+of the input, and we drop labels under 2 pixels. That leaves 18{,}184
+labels. The feature is the token whose $16 \times 16$ patch holds the point
+at frame $s$, when the token's two frames are $(s, s{+}k)$ for $k = 1, 2,
+4, 6$, fed alone as a clip of two frames. A ridge readout of $\log_2$
+length is fitted at one $k$ and used at all four, with the videos in five
+folds so that no readout is scored on a video it was fitted on. As in
+Section~\ref{sec:measure}, we take the slope of its signed error against
+$\log_2$ of the ratio of intervals. On real video that slope cannot be read
+alone: a readout that explains little of the label answers near the mean
+whatever it is shown, which gives a slope near 0 for any encoder. We
+therefore also measure the readout's \emph{sensitivity}, the slope of its
+answer against the label at the fitted interval on held-out videos, and
+report the ratio of the two, the \emph{share}: 1 for a displacement code
+and 0 for a speed code, whatever the noise of the readout (on synthetic
+codes, 1.00 to 1.03 while the slope falls from 0.94 to 0.61).
+
+For the released model the readout is off by 0.63 octaves at $1/4$\,s,
+against 1.09 for answering the mean and 1.07 for a readout that sees the
+first frame twice, so it reads motion and nothing from appearance. Its
+slope is 0.36 to 0.55, its sensitivity 0.35 to 0.61 and its share 0.84 to
+1.03 over the four fitted intervals: a displacement code, as expected.
+The same token inside a clip of 8 tokens gives a share of 0.25 to 0.45
+for the released model. The tokens of that clip are always $1/4$\,s apart,
+so the motion from one token to the next spans the label's interval at
+every $k$, and the readout leans on it; in a clip this test separates no
+model from any other, and we read it on lone tokens only.
+
 \paragraph{Frames that went through a video codec.}
 The training videos are H.264 files and the test frames are images. To
 see whether that difference matters, we encode each DAVIS video with
