@@ -88,8 +88,11 @@ single still image, so no codec acts across their frames. The real-video
 test reads DAVIS frames, which are distributed as images reduced from the
 source footage; how that footage was compressed at capture is not
 documented, so traces of this kind cannot be excluded there. The training
-videos are compressed. We have not measured whether the effect
-changes when the test frames pass through a video codec.
+videos are compressed. Passing the test frames through H.264 changes no
+reading (Section~\ref{sec:real}), which bounds the effect of compression
+we add and not of what the footage went through at capture. Whether the
+encoder learned from the traces in its training videos to tell forward
+from backward is not tested.
 
 \paragraph{The frame rate of the test video.}
 Every interval of the real-video test is a number of frames divided by 24.

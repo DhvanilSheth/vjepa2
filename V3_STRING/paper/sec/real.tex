@@ -2,8 +2,8 @@
 % Every number below is measured (EVAL_PROTOCOL.md section 11a, runs of
 % 2026-12-11 and 2026-12-12). Pass lines and predictions were written before
 % each run (EVAL_PROTOCOL.md sections 4, 5 and 11).
-% Open: the run from 18,000 to 27,000 updates, the compression control (C0),
-% forward against backward probes (S3), human point tracks (R3).
+% Open: forward against backward probes (S3), human point tracks (R3).
+% 2026-12-14: compression control (C0) scored.
 % 2026-12-13: scored by place in the clip and on the DAVIS-2016 videos alone
 % (EVAL_PROTOCOL.md section 11a). Most of the effect is the next token's
 % frame, not a rescaling of the token's own pair. The slope of the reading
@@ -26,6 +26,22 @@ afterwards, each with its prediction written before its own run. We report
 every result against that text, including the predictions that failed. The
 record is our own dated file; it is not deposited with a third party.
 
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig/tests.pdf}
+  \caption{What is tested. (a) The speed test on rendered motion: a
+  readout of speed is fitted at one frame interval and used at another,
+  where the same speed moves the image further. (b) The reading on real
+  video: the feature of a token that was shown one pair of frames is
+  compared with the frozen teacher's features of seven pairs that start at
+  the same frame, and the nearest is its reading. The interval slope is 1
+  if tokens read the pair they were shown and 0 if they read $1/4$\,s
+  whatever they were shown. (c) The same reading with the token in four
+  settings, which differ in whether the frame $1/4$\,s after the token's
+  first frame, or any other frame, is in the clip.}
+  \label{fig:tests}
+\end{figure*}
+
 \paragraph{Reading a feature as an interval.}
 For a token that starts at $\tau_i$, the frozen teacher $g$ gives a set of
 reference features, one for each pair of frames that starts at the same
@@ -35,7 +51,7 @@ frame,
   \quad \Delta \in \tfrac{1}{24}\{1, 2, 3, 4, 6, 8, 12\}\,\text{s}.
   \label{eq:candidates}
 \end{equation}
-The student is shown a clip of 8 tokens, $1/4$\,s apart, whose two frames
+The student is shown a clip of 8 tokens (Figure~\ref{fig:tests}b), $1/4$\,s apart, whose two frames
 are $\delta \in \{1/24, 1/12, 1/6, 1/4\}$\,s apart, with its true times. One
 linear map $M$ per model takes its features to the teacher's. $M$ is a
 ridge regression fitted only on clips with $\delta = \delta^\star$, where
@@ -58,7 +74,7 @@ separate the two.
 
 \paragraph{Clock test.}
 The same frames are given with every time multiplied by $c \in \{0.5, 0.75,
-1, 1.5, 2\}$. A model that follows its clock is describing a video $c$ times
+1, 1.5, 2\}$ (Figure~\ref{fig:clocks}). A model that follows its clock is describing a video $c$ times
 slower, and $0.25$\,s of that video is $0.25/c$\,s of the real one, which is
 among the references. The \emph{clock slope} is the slope of
 $\log_2\hat\Delta$ against $-\log_2 c$, taken within each $\delta$: 1 if the
@@ -138,7 +154,7 @@ well it can be made.
 \paragraph{The slope moves most of the way; both lines are missed.}
 The released model reads the pair it is shown (79 to 83\% of moving tokens
 at every $\delta$; interval slope 0.86). After 9{,}000 updates \method{}
-has a interval slope of 0.24 and a clock slope of 0.52
+has an interval slope of 0.24 and a clock slope of 0.52
 (Table~\ref{tab:real}). The direction is the predicted one and far from
 every control, and \method{} is the only model that moves with the clock:
 the timed model without canonical targets has a clock slope of 0.07, where
@@ -317,18 +333,33 @@ test clip is the right one; we did not test that reading apart.
   \label{tab:alone}
 \end{table}
 
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig/readings.pdf}
+  \caption{The readings behind the slopes: for each pair shown (rows), the
+  share in percent of moving tokens with each reading (columns), under
+  the true clock, for the released model and for \method{} at 27{,}000
+  updates. A black outline marks the pair shown and the dashed column
+  $1/4$\,s. The released model reads the pair it is shown. \method{} in
+  a clip is centred on $1/4$\,s but spread; fed alone, its readings move
+  one or two steps toward $1/4$\,s and few reach it.}
+  \label{fig:readings}
+\end{figure*}
+
 \paragraph{A token fed alone: half of the way is rescaling.}
 The last token still has earlier tokens $0.25$\,s apart, from which the
 motion over $0.25$\,s can be extrapolated. To leave nothing to use, we
 feed every scored token by itself: a clip of its two frames, with their
-two times (Table~\ref{tab:alone}). The tokens, the references and the rule
+two times (Figure~\ref{fig:tests}c, Table~\ref{tab:alone},
+Figure~\ref{fig:readings}). The tokens, the references and the rule
 for moving tokens are those of Table~\ref{tab:real}; $M$ is fitted on
 tokens fed alone. The released model is then the teacher's own
 computation and reads the pair shown exactly. Both controls stay there:
 0.99 for canonical targets without time, and 0.99 with a clock slope of
 0.00 for time without canonical targets. For \method{} the interval slope
 is 0.58, 0.50 and 0.47 after 9{,}000, 18{,}000 and 27{,}000 updates, and
-the clock slope is 0.23, 0.24 and 0.25. We had predicted 0.45 to 0.75
+the clock slope is 0.23, 0.24 and 0.25. The two other runs at 9{,}000
+updates give 0.57 and 0.54, with clock slopes of 0.22 and 0.24. We had predicted 0.45 to 0.75
 for the first two and no change with training, and 0.44 to 0.50 for the
 third; the ranges held and ``no change'' did not. The values agree with
 the last token of a clip (0.51, 0.48 and 0.46), and they do not depend on
@@ -353,7 +384,8 @@ a token's first frame, but the next token starts two frames later.
 Sixteen test videos are long enough for this clip. On them the interval
 slope of \method{} is 0.30 and 0.17 after 9{,}000 and 18{,}000 updates,
 against 0.25 and 0.14 in the standard clip on the same videos; the
-released model is at 0.86 in both. Most of what a clip adds to a lone
+released model is at 0.86 in both. At 27{,}000 updates it is 0.14, and
+0.12 for the model trained with reversed clips. Most of what a clip adds to a lone
 token therefore does not need the exact frame. It does need a frame
 later than the wanted moment: the last token of a standard clip, which
 has only earlier frames, is no better than a token alone. We read this
@@ -405,6 +437,17 @@ feature of the same two frames in the order shown and in the other order:
 it is nearer the order shown for 96 to 98\% of the moving tokens at
 $\delta^\star$, for every model.
 
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig/clocks.pdf}
+  \caption{The clocks a token is tested under. With a false clock the
+  frames are unchanged and only the times told to the model differ; the
+  clock slope is 1 if the reading follows them. A video played backward
+  with its true, decreasing times shows the frames of the reversed scene;
+  the times are what say it is the same scene.}
+  \label{fig:clocks}
+\end{figure}
+
 \paragraph{The sign of the clock.}
 Proposition~\ref{prop:frames} at $c = -1$ says that a clip of velocity
 $\mathbf{v}$ played backward, with its true decreasing times, has the
@@ -436,6 +479,23 @@ every value the interval input was trained on, and have not tested it.
 Other clocks outside training, such as increasing ones beyond the trained
 range, were not run. For the model of the preceding paragraphs the claim
 therefore holds for increasing clocks within the trained range.
+
+\paragraph{Frames that went through a video codec.}
+The training videos are H.264 files and the test frames are images. To
+see whether that difference matters, we encode each DAVIS video with
+H.264 at 24 frames per second, with the frame structure of a training
+file, decode it, and repeat the test on the decoded frames. We make five
+copies: two qualities (constant rate factor 23, the encoder's default,
+and 35, where the damage is plain to the eye at the model's resolution),
+each coded forward and coded on the reversed video, and one with every
+frame coded alone at the lower quality. Before the run we predicted that
+every slope would stay within 0.05 of its value on the image files. Over
+the released model, the two controls and \method{} at 9{,}000 and
+27{,}000 updates, the interval slope moves by at most 0.02 and the clock
+slope by at most 0.01 on any copy, and forward and backward coding differ
+by at most 0.01. For \method{} at 27{,}000 updates the two slopes are
+0.09 and 0.69 to 0.70 on all five. Compression added at test time plays
+no part in the readings.
 
 \paragraph{Training the sign.}
 We then trained it. From the weights at 18{,}000 updates we continued

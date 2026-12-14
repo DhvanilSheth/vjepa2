@@ -47,7 +47,7 @@ keeps a one-frame target.
 | `w14` is a speed code on rendered motion | rendered speed test | −0.16 to 0.10 over three seeds | 3 seeds |
 | `w14` keeps per-frame features | tracking, three formats | mean 0.5 to 0.7 below Meta; line (1.0) passes | 3 seeds |
 | `w14` is a speed code on rendered motion from one token alone | rendered speed test on two-frame clips | −0.17 to 0.09 (Meta 0.66 to 0.76; `w9` 0.52 to 0.74) | 1 run, two epochs |
-| On real video a token alone is rescaled about halfway, and only with time and the canonical target together | R1 with each token fed alone | `w14` 0.58 (epoch 30), 0.50 (epoch 60), 0.47 (epoch 90); Meta 1.00, `w12` 0.99, `w9` 0.99 | 1 run per model |
+| On real video a token alone is rescaled about halfway, and only with time and the canonical target together | R1 with each token fed alone | `w14` 0.58, 0.57, 0.54 (epoch 30, three seeds), 0.50 (epoch 60), 0.47 (epoch 90); Meta 1.00, `w12` 0.99, `w9` 0.99 | 1 run per model |
 | The effect is the same on video played backward | V0 | slope differs by at most 0.01 | 1 run per model |
 | The real-video result does not rest on the undocumented frame rate | R1, R2 on the 17 DAVIS-2016 test videos | every slope within 0.03 of all 24 videos | all 11 scored models |
 
@@ -110,6 +110,11 @@ the last token of a clip. The in-clip numbers (0.24, 0.14) are about half
 rescaling and half a frame found in another token. "Conversion" stands
 for the half that survives alone. `w9`'s rendered 0.30 to 0.37 mostly
 needed the other frames. Why real video stops halfway is not explained.
+
+Batch of 2026-12-14 (protocol §11a): the lone-token number is stable
+across the three seeds at epoch 30 (0.58, 0.57, 0.54); with tokens 1/3 s
+apart at epoch 90 the slope is 0.14 (`w16` 0.12); on two rendered frames
+at epoch 90 the slope stays near 0 for both models (−0.11 to 0.11).
 
 What the clip adds to a lone token (0.50 to 0.14) does not need the
 exact frame: with tokens 1/3 s apart, so that no frame lies 0.25 s after
@@ -182,7 +187,10 @@ times are used in no claim. In the paper (`sec/time.tex`, Compute).
 - No task is shown to benefit from a code of speed.
 - The real-video test uses the teacher's features as its reference. A
   test against labels neither we nor the teacher made (R3) is not built.
-- Whether video compression plays a part (C0) is not measured.
+- Compression added at test time changes nothing (C0, 2026-12-14: R1
+  within 0.02 on five H.264 copies). What the source footage of DAVIS
+  went through at capture, and what training on compressed video taught
+  the model (S3), are not measured.
 - `w12` and `w9` are one run each. Only ViT-B has been trained.
 - Training from random weights, without Meta's teacher, is untried.
 
@@ -224,7 +232,7 @@ training now.
 | R1, R2 at epochs 70, 80, 90 | does the curve flatten; does the last token stay at 0.5 | waiting for the run | scoring, minutes, then `reanalyse` (places are saved by new runs) |
 | `w16`, signed spacing | does the code hold for a clock of either sign | built and independently reviewed 2026-12-13 (protocol §11; README §9.17): no defect in the sampler or the loss; the first launch recipe was wrong and is replaced; 13 test gaps closed. **Run 2026-12-13/14: all four lines met at epoch 90** (direction share under a decreasing clock 87, 86, 84, 80%; R1 0.08 against 0.09; tracking 68.4 / 69.1 / 69.3). Alone, R2 falls to 0.14 (control 0.25). The pass shows the direction of the clock across the clip, not the sign inside a token | – |
 | V0, S1, S2 at epoch 60 | is the sign result the same after more training | not run | minutes |
-| C0, compression control | does R1 change on frames that went through a video codec | built, not run | about 25 GB of disk, minutes per model |
+| C0, compression control | does R1 change on frames that went through a video codec | **done 2026-12-14**: five H.264 copies, five models; every R1 within 0.02 and every R2 within 0.01 of the image files; forward and backward coding within 0.01 | about 25 GB of disk, minutes per model |
 | S3, forward against backward probes | does the method add or remove a direction cue | built, not run | two downloads (AoT-CF, COCOCHAOS) |
 | R1, R2 by place in the clip | does the model convert, or look the frame up in the next token | **run 2026-12-13 on all 11 models: mostly lookup** (above; protocol §11a) | – |
 | R1 on DAVIS-2016 videos only | does the result rest on the 24 fps assumption | **run 2026-12-13: no; every slope within 0.03** | – |
@@ -266,7 +274,14 @@ passes:
   video).
 
 Done 2026-12-13: the figure of R1 and R2 over training
-(`paper/fig/training.pdf`, made by `make_fig_training.py`). Open in the
+(`paper/fig/training.pdf`, made by `make_fig_training.py`). Done
+2026-12-14 (`make_fig_tests.py`): `tests.pdf` (what is tested: the speed
+test, the reading, what a token can see), `clocks.pdf` (true, false and
+backward clock), `readings.pdf` (share of tokens per reading at epoch
+90; protocol §11a). A 55-second animation of the problem and the method:
+`media/tau_jepa_explainer.mp4`, made by `media/make_explainer.py`
+(schematic; its last card carries the numbers of 2026-12-14 and has to
+be re-rendered when they change). Open in the
 paper: a figure of the method; the hit rate as a column of Table 2; the results
 of the tests above as they come; Perazzi et al. 2016 to be opened to
 confirm it states 24 fps; ECCV 2026 volume and pages for two entries.

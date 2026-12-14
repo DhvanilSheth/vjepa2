@@ -190,7 +190,7 @@ that the method starts from and uses as its teacher.
 
 \paragraph{Protocol.}
 All models start from the released ViT-B and are trained for 9{,}000 updates
-on one GPU. For the speed test we render clips from DAVIS-2017
+on one GPU. For the speed test (Figure~\ref{fig:tests}a) we render clips from DAVIS-2017
 images~\cite{ponttuset2017davis} that translate as a whole (\emph{pan}) or
 carry one translating object (\emph{object}), at 6 to 192 pixels per second,
 8 directions and frame intervals of $1/24$, $1/12$, $1/6$ and $1/4$\,s. A
@@ -297,12 +297,16 @@ test on clips of two frames, a single token in time, with the readout
 fitted and tested on such clips. Before the run we expected the slope of
 the last row to rise to between 0.2 and 0.6. It does not: it is $-0.07$ to
 $-0.01$ on pan and $-0.17$ to $0.03$ on object after 9{,}000 updates
-($-0.03$ to $0.04$ and $-0.12$ to $0.09$ after 18{,}000), with an error at
+($-0.03$ to $0.04$ and $-0.12$ to $0.09$ after 18{,}000; $-0.10$ to
+$0.05$ and $-0.11$ to $0.11$ after 27{,}000), with an error at
 the fitted interval of 0.34 to 0.46 octaves and of 0.41 to 0.46 from
 $1/4$\,s to $1/24$\,s. The released model on the same clips has a slope of
 0.72 to 0.76 on pan and 0.66 to 0.73 on object, and errors of 0.43 to 0.57
 and 1.86 to 1.92. On rendered translation the encoder therefore rescales
-what one token shows; it does not need another frame.
+what one token shows; it does not need another frame. The slope is of
+the signed error. A readout fitted at $1/24$\,s and used at $1/4$\,s
+stays unbiased but is noisier from a single token: 0.70 to 0.79 octaves
+at 27{,}000 updates, against 0.47 to 0.62 in a 16-frame clip.
 
 \paragraph{Tracking.}
 Label propagation matches tokens by the similarity of their features across

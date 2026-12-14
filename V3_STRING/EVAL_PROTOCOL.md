@@ -357,6 +357,10 @@ image files). Tests are therefore free of the shortcut; training is not.
 
 #### Agreed: two controls (minutes per model, no training)
 
+Added 2026-12-14, before C0 was scored: `w14` at epoch 90 is scored on
+the copies as well (R1 0.09 and R2 0.69 on the image files), with the
+same prediction, within 0.05 on each copy.
+
 **C0. Compression control.** Three copies of DAVIS: the image files; the
 video encoded forward and decoded; the video reversed, encoded, decoded
 and put back in order (the paper's manipulation). Encoder: H.264 at
@@ -788,6 +792,28 @@ Added, before the run:
 - The R1 prediction (0.12 to 0.15) was written when the control was
   expected at 0.10 to 0.12; the control is 0.09. The prediction stands
   as written.
+
+### 2026-12-14, before a batch that completes the tests at the last checkpoints
+
+Three things already built, on models already trained; minutes of GPU
+each. Written before any of it was run.
+
+- **Tokens fed alone, the two other seeds of `w14` at epoch 30.** The
+  "about half" rests on one run (R1 0.58, R2 0.23). Prediction: both
+  seeds R1 0.55 to 0.61 and R2 0.21 to 0.25, gate passes. A seed outside
+  0.50 to 0.66 would mean the lone-token number is not stable across
+  runs and is reported as a range.
+- **Tokens 1/3 s apart at epoch 90, control and `w16`** (16 videos). At
+  epoch 60 the control read 0.17 (0.14 with the frame present). Prediction:
+  control R1 0.10 to 0.14 and R2 0.55 to 0.62; `w16` R1 0.09 to 0.14 and
+  R2 0.56 to 0.64. Above 0.20 for either would mean the exact frame
+  matters more late in training than it did at epoch 60.
+- **Rendered speed test on two frames at epoch 90, control and `w16`.**
+  Prediction: control inside −0.17 to 0.10 on both families, as at epochs
+  30 and 60. `w16`: inside −0.12 to 0.15; its lone-token readings on real
+  video are worse than the control's, and if that carries over, its
+  slopes are above the control's by more than 0.05 at most fitted
+  intervals.
 
 ### 2026-12-13, two assumptions of the real-video tests found unverified
 
@@ -1691,6 +1717,113 @@ Limits.
   difference to `w16` is the reversed clips. In A and B the control
   reads as `w16` does (slope `ahead` 0.10 and 0.09; V0 +0.01).
 - The interval at 1/4 s includes values under the line.
+
+### Readings per pair at epoch 90, read off the result files 2026-12-14
+
+Share in percent of moving tokens reading 1, 2, 3, 4, 6, 8, 12 frames
+(6 frames is 0.25 s), true clock, all 24 test videos. No prediction: a
+description of what the slopes summarise, and the numbers of the paper's
+figure of readings.
+
+| Pair shown | Control (`w14`), in a clip | Control, alone | `w16`, in a clip | `w16`, alone |
+|---|---|---|---|---|
+| 1 frame | 5, 9, 11, 16, **34**, 21, 5 | 23, 26, 20, 15, **8**, 5, 2 | 5, 8, 10, 15, **38**, 19, 5 | 34, 23, 15, 11, **8**, 6, 3 |
+| 2 frames | 3, 10, 13, 17, **28**, 24, 5 | 6, 31, 26, 19, **10**, 6, 3 | 3, 10, 12, 15, **30**, 26, 5 | 13, 33, 20, 15, **9**, 6, 4 |
+| 4 frames | 1, 3, 10, 47, **27**, 10, 3 | 1, 3, 10, 61, **16**, 6, 2 | 1, 3, 10, 45, **26**, 11, 3 | 3, 7, 16, 50, **15**, 7, 3 |
+| 6 frames | 0, 0, 1, 2, **94**, 3, 0 | 0, 0, 0, 0, **99**, 0, 0 | 0, 0, 1, 2, **93**, 3, 1 | 0, 0, 0, 1, **96**, 2, 0 |
+
+- A low slope is a statement about where the readings are centred. In a
+  clip 27 to 34% of tokens read exactly 0.25 s off a shorter pair, and
+  about as many read 0.167 or 0.333 s. Alone, 8 to 16% read 0.25 s and
+  the commonest reading is the pair shown or one step longer.
+- `w16` alone reads the pair shown more often at a one-frame pair (34%
+  against 23%), in line with its lone-token slopes (§ above).
+
+### Batch of 2026-12-14: other seeds alone, tokens 1/3 s apart and two-frame rendered test at epoch 90
+
+Predictions in §11 (2026-12-14). Files: `$L/realvideo/*_alone.json`,
+`*_stride8.json`, `$L/velocity_frames2/`.
+
+**Tokens fed alone, the three runs of `w14` at epoch 30.**
+
+| Run | Gate | R1 | R2 |
+|---|---|---|---|
+| first (on record) | 99% | 0.58 [0.54, 0.61] | 0.23 [0.21, 0.24] |
+| seed 1239 | 99% | 0.57 [0.54, 0.61] | 0.22 [0.21, 0.24] |
+| seed 2239 | 99% | 0.54 [0.51, 0.57] | 0.24 [0.22, 0.26] |
+
+- R1 0.55 to 0.61: **holds for seed 1239, misses by 0.01 for seed 2239**.
+  R2 0.21 to 0.25: **holds**. Both inside the band of 0.50 to 0.66, so
+  the lone-token number is stable across runs: 0.54 to 0.58 at epoch 30.
+
+**Tokens 1/3 s apart, epoch 90** (16 videos, 38,272 moving tokens).
+
+| Model | Gate | R1 | R2 | In the standard clip, all 24 videos |
+|---|---|---|---|---|
+| control (`w14`) | 96% | 0.14 [0.12, 0.16] | 0.59 [0.56, 0.64] | 0.09, 0.69 |
+| `w16` | 95% | 0.12 [0.09, 0.15] | 0.60 [0.57, 0.64] | 0.08, 0.71 |
+
+- Control R1 0.10 to 0.14 and R2 0.55 to 0.62: **holds**. `w16` R1 0.09
+  to 0.14 and R2 0.56 to 0.64: **holds**. Neither is above 0.20: the
+  exact frame matters no more at epoch 90 than at epoch 60 (0.17). The
+  standard clip on the same 16 videos at epoch 90 has not been scored.
+
+**Rendered speed test on two frames, epoch 90.** Slope for a readout
+fitted at 1/24, 1/12, 1/6, 1/4 s.
+
+| Model | Pan | Object | Error at the fitted interval | Fitted at 1/24 s, used at 1/4 s |
+|---|---|---|---|---|
+| control (`w14`) | −0.10, −0.02, −0.03, +0.05 | −0.11, −0.09, −0.03, +0.11 [0.10, 0.13] | 0.33 to 0.38; 0.39 to 0.45 | 0.70; 0.79 |
+| `w16` | −0.08, −0.02, −0.05, 0.00 | −0.05, −0.04, 0.00, +0.09 | 0.33 to 0.38; 0.38 to 0.44 | 0.62; 0.74 |
+
+- Control inside −0.17 to 0.10 on both families: **holds on pan, misses
+  on object by 0.01** (0.11 at 1/4 s).
+- `w16` inside −0.12 to 0.15: **holds**. Above the control by more than
+  0.05 at most fitted intervals: **no** (differences +0.02, 0.00, −0.02,
+  −0.05 on pan and +0.06, +0.05, +0.03, −0.02 on object). The lone-token
+  cost of `w16` on real video does not show on rendered translation.
+- Not in the predictions and worth stating: the slope is of the signed
+  error. The unsigned error of a readout fitted at 1/24 s and used at
+  1/4 s is 0.62 to 0.79 octaves on two frames at epoch 90, about twice
+  the error at the fitted interval (in a 16-frame clip at the same
+  epoch: 0.47 on pan, 0.62 on object for the control). The code carries
+  no bias with the interval; it is noisier far from the fitted interval,
+  more so from a single token.
+
+### C0, compression control, scored 2026-12-14
+
+Predictions in §11 (2026-12-12; epoch 90 added 2026-12-14). Five copies
+of DAVIS as built (§11, "C0 as built"): H.264 at `--crf 23` and at
+`--crf 35`, each coded forward and coded backward, and every frame coded
+alone at `--qp 35`. Same 24 test videos and 62,592 moving tokens. Files:
+`$L/realvideo/*_h264_<copy>.json`. Each cell is R1, then R2 for the timed
+models; the gate is 80 to 95% on every copy, within 2 points of the image
+files.
+
+| Model | Image files | crf 23 forward | crf 23 backward | crf 35 forward | crf 35 backward | Frame alone, qp 35 |
+|---|---|---|---|---|---|---|
+| Meta | 0.86 | 0.86 | 0.87 | 0.86 | 0.86 | 0.87 |
+| `w12` | 0.71 | 0.71 | 0.71 | 0.69 | 0.69 | 0.73 |
+| `w9` | 0.81, 0.07 | 0.80, 0.06 | 0.80, 0.07 | 0.80, 0.07 | 0.80, 0.07 | 0.81, 0.06 |
+| `w14`, epoch 30 | 0.24, 0.52 | 0.24, 0.52 | 0.24, 0.52 | 0.23, 0.52 | 0.23, 0.52 | 0.25, 0.52 |
+| `w14`, epoch 90 | 0.09, 0.69 | 0.09, 0.70 | 0.09, 0.70 | 0.09, 0.70 | 0.09, 0.70 | 0.09, 0.69 |
+
+- Each model's R1 within 0.05 of its R1 on images: **holds** on all 25
+  cells; the largest change is 0.02 (`w12`: down on the strong copies, up
+  on the frame-alone copy). R2: largest change 0.01.
+- `w14` or `w12` lower by more than 0.05: **not observed**.
+- Forward-coded against backward-coded within 0.05: **holds**; the
+  largest gap is 0.01.
+- Reading: frames that pass through H.264, at a quality where the traces
+  are plain to the eye, give the same readings as the image files, in
+  either coding direction. Compression added at test time plays no part
+  in R1 or R2.
+- What this does not show. Student and teacher see the same frames, so
+  a trace changes both sides of the match; the test is of whether the
+  readings move, not of whether a model can read traces. It bounds the
+  effect of compression we add, not of whatever the source footage of
+  DAVIS went through at capture. And it says nothing on what training on
+  compressed SA-V video taught the model; S3 is the test of that.
 
 ## 12. Order and cost
 
