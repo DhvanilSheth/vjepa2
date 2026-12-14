@@ -54,7 +54,8 @@ rendered motion the slope is unchanged ($-0.17$ to $0.09$): the encoder
 rescales what one token shows. On real video a lone token gives 0.47 to
 0.58, against 0.99 to 1.00 for every control. About half of the way is
 rescaling; the rest comes from other frames, placed by their times.
-The effect stops when the clock runs backward. The real-video test uses the training teacher as its
+The effect stops when the clock runs backward, and returns when reversed
+clips with their true times are added to training. The real-video test uses the training teacher as its
 reference. The
 method fine-tunes a released encoder; training from random weights
 remains open.

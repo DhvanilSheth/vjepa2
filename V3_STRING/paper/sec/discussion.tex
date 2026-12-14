@@ -70,16 +70,16 @@ everywhere.
 The quantity is image motion per second at the input resolution. It is
 not a speed in the world, which also needs depth and the camera.
 
-\paragraph{Increasing clocks only.}
-Under a decreasing clock the effect stops and the model returns a
-displacement code (Section~\ref{sec:real}). A code in units of time should
-describe the scene the same way whichever way the clip is played, given
-the true times. Training on reversed clips with their true times would
-test whether the effect can be had for both directions; we have built it
-and not run it. Because half of the effect in a clip is a frame found by
-its time, such a run has to be scored with tokens fed alone as well, to
-tell whether a token is rescaled under a decreasing clock or only whether
-frames are found.
+\paragraph{The sign of the clock.}
+Under a decreasing clock the effect of the method stops and the model
+returns a displacement code (Section~\ref{sec:real}). With reversed clips
+and their true times in training, the feature describes the scene as
+filmed for 80 to 87\% of the moving tokens, in one run of 9{,}000
+updates. That test flips the sign of the interval inside a token and the
+sign of the spacing between tokens together, as training did, and cannot
+tell which the model reads; a backward pair fed alone, and frames swapped
+inside tokens only, would, and are not built. The change lowers the clock
+slope of a token fed alone from 0.25 to 0.14.
 
 \paragraph{Compression.}
 Video codecs leave traces that differ along a video, and features of
@@ -145,8 +145,9 @@ its readings are spread and it falls short of the lines we wrote before
 measuring. Half of that effect is a rescaling of what a token shows: a
 token fed alone reaches a slope of 0.5, where the released model and both
 controls stay at 1. The other half comes from the frames of neighbouring
-tokens, placed by their times. The effect stops when the clock runs backward, and the
-test shares the training teacher. The open questions are whether the
+tokens, placed by their times. The effect stops when the clock runs backward unless reversed clips with
+their true times are in training, and the test shares the training
+teacher. The open questions are whether the
 rescaling on real video can be completed, whether the result holds
 against motion measured independently of the teacher, whether the same
 holds when training from random weights without a pretrained teacher, and

@@ -207,7 +207,8 @@ latter 0.9 below and the closest any result comes to the one point we
 allowed. At 18{,}000 updates the
 rendered test is where it was (slope $-0.10$ to $0.00$ on pan, $-0.15$ to
 $0.09$ on object; 0.46 octaves from $1/4$\,s to $1/24$\,s, against 0.43;
-on pan at 27{,}000 updates $-0.09$ to $0.01$ and 0.48):
+at 27{,}000 updates $-0.09$ to $0.01$ on pan and $-0.14$ to $0.09$ on
+object):
 it was already at a speed code after 9{,}000 updates and does not
 separate the two models. Real video does.
 
@@ -433,5 +434,42 @@ by a decreasing one; the model then returns the displacement code it
 started from. We think the cause is that a negative interval lies outside
 every value the interval input was trained on, and have not tested it.
 Other clocks outside training, such as increasing ones beyond the trained
-range, were not run. The claim of this paper holds for increasing clocks
-within the trained range.
+range, were not run. For the model of the preceding paragraphs the claim
+therefore holds for increasing clocks within the trained range.
+
+\paragraph{Training the sign.}
+We then trained it. From the weights at 18{,}000 updates we continued
+for 9{,}000 updates with one change: half of the freely sampled clips, a
+quarter of all clips, are shown backward with their true, decreasing
+times, and the target stays the teacher's feature of the pair
+$\delta^\star$ on as filmed. The unchanged continuation of
+Table~\ref{tab:real} is the control. The lines were written before the
+run. Under a decreasing clock, at least 80\% of the moving tokens read a
+reference that runs as filmed at every interval, with an interval slope
+of at most 0.20 among them; under an increasing clock the interval slope
+is no more than 0.03 above the control; tracking is within a point of
+it. All are met at 27{,}000 updates. Under a decreasing clock 87, 86, 84
+and 80\% of the moving tokens read a reference that runs as filmed, for
+pairs of $1/24$ to $1/4$\,s (the last with an interval of 78 to 82),
+the slope among them is $-0.03$, and 27 to 37\% read exactly the
+reference $\delta^\star$ on as filmed. For the control at the same count
+of updates the shares are 5, 23, 6 and 2\%, under 4\% read that
+reference, and its interval slope as shown is 0.87: more training of the
+unchanged recipe leaves the failure as it was. After
+3{,}000 updates of the change the shares were 81, 81, 78 and 68\%. Under
+an increasing clock the interval slope is 0.08 and the clock slope 0.71
+(control 0.09 and 0.69), tracking is 68.4 with one frame per token and
+69.1 with neighbours (control 68.5 and 68.7), and the rendered slope is
+$-0.06$ to $0.02$ on pan and $-0.07$ to $0.12$ on object (control $-0.09$
+to $0.01$ and $-0.14$ to $0.09$). We had
+predicted that the line under a decreasing clock would not be met within
+9{,}000 updates and that the interval slope would rise to 0.12 to 0.15;
+both predictions were wrong. Two cautions apply. In every training clip,
+and in the test, the sign of the interval inside a token equals the sign
+of the spacing between tokens, so the test cannot say which of the two
+the model reads. And the change does not help what a token carries by
+itself: fed alone under an increasing clock, a token gives an interval
+slope of 0.52 and a clock slope of 0.14, against 0.47 and 0.25 for the
+control. A reversed token never shows the interval it must describe, so a
+reversed clip can only be solved from the frames of other tokens, which
+may be the reason. This model is one run.

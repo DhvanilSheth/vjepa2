@@ -77,7 +77,9 @@ rescaling of what the token itself shows, and it needs both the time and
 the canonical target. The rest comes from the frames of other tokens,
 which the model places by their times; frames near the wanted moment are
 enough. The effect is the same on video played backward. It stops
-when the clock itself runs backward, which no training clip showed. The
+when the clock itself runs backward, which no training clip showed; with
+reversed clips and their true times in training, 80 to 87\% of tokens
+describe the scene as filmed under a backward clock. The
 references of this test come from the teacher that also supplies the
 training target, so it measures agreement with the teacher and not yet
 with the motion itself (Section~\ref{sec:limits}).

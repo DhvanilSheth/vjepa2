@@ -1527,8 +1527,10 @@ Rendered speed test at epoch 90, pan (16 frames): slope −0.08, −0.09,
 −0.08, +0.01 for a readout fitted at 1/24, 1/12, 1/6, 1/4 s; error at
 the fitted interval 0.36, 0.33, 0.32, 0.32 octaves; fitted at 1/4 s and
 used at 1/24 s: 0.48 (epoch 60: slope −0.10 to 0.00, 0.46). The
-prediction (inside −0.16 to 0.10) **holds on pan**. The object family
-was still being computed when the log was read.
+prediction (inside −0.16 to 0.10) **holds on pan**. Object family
+(received 2026-12-14): slope −0.14, −0.08, 0.00, +0.09; error at the
+fitted interval 0.43, 0.40, 0.38, 0.33; fitted at 1/4 s and used at
+1/24 s: 0.58. **Holds on object.**
 
 Tracking at epoch 90, J&F: F0 68.5, F3 68.7, F5 68.7 (Meta 68.9, 69.1,
 69.3; epoch 30: 68.4, 68.3, 68.7; epoch 60: F0 68.4, F3 68.2). Small,
@@ -1570,6 +1572,125 @@ What it shows.
 - Tracking does not fall with more training.
 - Our reading, not a measurement: more training of this recipe will not
   reach either line. The run is one seed from epoch 30 on.
+
+### `w16` (signed spacing), epochs 70, 80, 90, scored 2026-12-14 (commit `f9e04b0`)
+
+`w16-warm-canonical-signed-e90`, trained 2026-12-13 19:38 to 2026-12-14
+01:03 and scored by `scripts/overnight_continuation.sh` (every step
+`ok`). The training log shows `'p_reverse': 0.5`, so the run counts as
+`w16`. Control: `w14-warm-canonical-instant-e90` (entry above), from the
+same epoch-60 weights. Files: `$L/clocksign/`, `$L/realvideo/`,
+`$L/realvideo/reanalyse/`, the run's `g1/`.
+
+**Sign test, condition C** (frames reversed, true decreasing clock), at
+δ = 1/24, 1/12, 1/6, 1/4 s; 56,448 moving tokens.
+
+| Epoch | Direction share (reads a pair that runs as filmed), % | Slope among those | Reads the 0.25 s pair as filmed, % | Reads the pair shown, % | Slope `ahead` (as shown) |
+|---|---|---|---|---|---|
+| `w14`, 30 (on record) | 3.0 to 12.4 | – | under 2 | 74, 47, 71, 86 | 0.86 |
+| `w14` control, 90 | 5.1, 23.0, 5.9, 1.7 | 0.42 [0.33, 0.50] | 0.4, 3.7, 1.0, 0.3 | 79.6, 31.8, 69.1, 89.7 | 0.87 [0.85, 0.89] |
+| `w16`, 70 | 80.9, 81.1, 77.5, 67.6 | −0.03 | 27.7, 23.4, 20.4, 19.1 | 4.8, 4.5, 5.2, 7.9 | 0.10 |
+| `w16`, 80 | 85.7, 84.8, 82.7, 78.0 | −0.03 | 33.8, 27.1, 24.7, 26.5 | 3.0, 3.5, 3.6, 4.8 | 0.04 |
+| `w16`, 90 | 87.1, 86.0, 84.2, 80.4 [78.3, 82.3] | −0.03 [−0.04, −0.02] | 36.7, 29.0, 26.6, 29.5 | 2.5, 3.1, 3.3, 4.1 | 0.03 |
+
+Conditions A and B at epoch 90: direction share 89.4, 90.6, 94.3, 99.1
+in A and 10.2, 9.2, 5.5, 0.9 in B (B mirrors A, as it should: an
+increasing clock on reversed frames is an ordinary video); slope `ahead`
+0.09 in A, 0.07 in B. V0, A minus B: +0.02 [0.00, 0.03]. S2, direction
+share C minus B: +76.9, +76.9, +78.7, +79.5 points.
+
+**Real video, increasing clock.**
+
+| Epoch | R1 `w16` | R1 control | R2 `w16` | R2 control |
+|---|---|---|---|---|
+| 70 | 0.12 [0.10, 0.14] | 0.12 | 0.66 [0.62, 0.68] | 0.66 |
+| 80 | 0.10 [0.08, 0.12] | 0.10 | 0.69 [0.66, 0.72] | 0.68 |
+| 90 | 0.08 [0.07, 0.10] | 0.09 | 0.71 [0.68, 0.74] | 0.69 |
+
+By place at epoch 90 (first, middle, last): R1 0.02, 0.04, 0.50
+(control 0.03, 0.06, 0.46); R2 0.81, 0.76, 0.24 (control 0.79, 0.73,
+0.27). The last token at epochs 70 and 80: R1 0.56, 0.53 and R2 0.19,
+0.22 (control 0.47, 0.46 and 0.26, 0.27). Median reading at epoch 90:
+0.25, 0.25, 0.167, 0.25 s, as the control.
+
+Each token fed alone, epoch 90: gate 96%, **R1 0.52 [0.48, 0.57], R2
+0.14 [0.12, 0.16]** (control 0.47 [0.43, 0.51] and 0.25 [0.22, 0.27]).
+
+Tracking at epoch 90, J&F: F0 68.4, F3 69.1, F5 69.3 (control 68.5,
+68.7, 68.7; Meta 68.9, 69.1, 69.3).
+
+Rendered speed test at epoch 90: pan slope −0.05, −0.06, −0.06, +0.02;
+object −0.07, 0.00, +0.05, +0.12 [0.11, 0.14]; error at the fitted
+interval 0.31 to 0.37 (pan) and 0.33 to 0.42 (object); fitted at 1/4 s
+and used at 1/24 s: 0.50 (pan), 0.64 (object). Control: pan −0.09 to
+0.01 and 0.48; object −0.14, −0.08, 0.00, +0.09 and 0.58, error at the
+fitted interval 0.33 to 0.43.
+
+Against the lines (§11):
+
+- C: direction share ≥ 0.80 at every δ, with slope among the forward
+  readings ≤ 0.20: **met at epoch 90** (87.1, 86.0, 84.2, 80.4; −0.03).
+  At 1/4 s the value is 0.4 points over the line and its interval runs
+  from 78.3. Not met at epochs 70 and 80.
+- R1 no more than 0.03 above the control at the same epoch: **met**
+  (0.00, 0.00, −0.01).
+- Tracking within 1 point of the control in every format: **met** (−0.1,
+  +0.4, +0.6).
+- B stays like A (V0 within 0.05): **holds** (+0.02).
+
+Against the predictions:
+
+- Direction share in C above 50% at every δ: **holds**. Share reading
+  the 0.25 s pair as filmed above 10% at every δ: **holds**.
+- The C line not met at epoch 90: **wrong**; it is met, narrowly at one
+  δ. The sign was learned faster than the forward conversion had been.
+- R1 0.12 to 0.15: **wrong** (0.08). Halving the forward free clips cost
+  nothing on R1 in a clip.
+- Tracking unchanged: **holds**.
+- Alone, R1 0.47 to 0.53: **holds** (0.52). Alone, R2 0.22 to 0.27:
+  **wrong** (0.14).
+- Stop rule (direction share in C below 20% at every δ at epoch 70): not
+  met (67.6 to 81.1).
+
+What it shows.
+
+- With reversed clips and their true times in training, the feature
+  describes the scene as filmed under a clock of either sign, at no
+  measured cost to R1, R2 or tracking in a clip. The S2 failure of `w14`
+  is a matter of what was trained, not of the method.
+- It does not improve what a token carries by itself, and lowers its
+  use of the clock: alone, R2 falls from 0.25 to 0.14, and the last
+  token of a clip is worse early in the run (R1 0.56 at epoch 70 against
+  0.47) and still a little worse at epoch 90 (0.50 against 0.46).
+  Reading, not measured: a reversed token never shows the interval it
+  must describe, so reversed clips can only be solved from the frames of
+  other tokens, and training moves toward using them.
+- Rendered object family: the slope for a readout fitted at 1/4 s is
+  0.12 and its transfer to 1/24 s costs 0.64 octaves; the control at
+  the same epoch has 0.09 and 0.58, with the same error at the fitted
+  intervals. The slopes of `w16` are 0.03 to 0.08 above the control's on
+  object and 0.01 to 0.03 on pan: a small shift toward displacement,
+  inside the range called a speed code.
+
+Limits.
+
+- The limit of the design stands (§11): in training and in C the sign of
+  the interval inside a token equals the sign of the spacing between
+  tokens. The pass shows that the code follows the direction of the
+  clock across the clip, not that it reads the sign inside a token. A
+  lone backward pair, and frames swapped inside tokens only, are not
+  built.
+- One run.
+- The control on the sign test at epoch 90 (scored 2026-12-14 after
+  the prediction was written: direction share in C under 15% at every
+  δ, slope `ahead` in C at least 0.75, at least 60% reading the pair
+  shown at 1/24 s). Direction share 5.1, 23.0, 5.9, 1.7: **wrong at
+  1/12 s** (23.0), holds at the others. Slope `ahead` 0.87: **holds**.
+  79.6% read the pair shown at 1/24 s: **holds**. So 60 more epochs of
+  the unchanged recipe leave the S2 failure as it was at epoch 30; the
+  difference to `w16` is the reversed clips. In A and B the control
+  reads as `w16` does (slope `ahead` 0.10 and 0.09; V0 +0.01).
+- The interval at 1/4 s includes values under the line.
 
 ## 12. Order and cost
 

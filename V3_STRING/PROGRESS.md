@@ -62,8 +62,7 @@ keeps a one-frame target.
 Tracking and the rendered test at epoch 60 are unchanged from epoch 30.
 Tracking at epoch 90 is 68.5 / 68.7 / 68.7 (Meta 68.9 / 69.1 / 69.3),
 inside the one point allowed. The rendered test at epoch 90, pan: slope
-−0.09 to 0.01, unchanged; the object family was still being computed
-when the log was read.
+−0.09 to 0.01; object: −0.14 to 0.09. Unchanged.
 
 **The curve is flattening at epoch 90** (scored 2026-12-13; protocol
 §11a). R1 0.12, 0.10, 0.09 and R2 0.66, 0.68, 0.69 at epochs 70, 80,
@@ -136,7 +135,7 @@ in its order, with what was done:
 | 7 | No task gains, and "released features plus log δ at the readout" does the same with no training | true; now a stated limitation; needs U |
 | 8 | Controls are single runs; seeds share initial weights; one dataset; one backbone | true |
 | 9 | Missing arms: teacher shown the student's own pair; λ = 0; another δ*; flow baseline | not run |
-| 10 | The conversion is a switch on the interval input, not a function of time | S2 says so for negative clocks; `w16` built; clocks beyond the range not run |
+| 10 | The conversion is a switch on the interval input, not a function of time | S2 says so for negative clocks in `w14`; **`w16` (2026-12-14) follows a decreasing clock: 80 to 87% of tokens read the scene as filmed, line met**; clocks beyond the range not run |
 
 The same day an audit of about 367 numbers in the paper against the
 records found no mistranscribed number and ten wrong statements on correct
@@ -163,7 +162,7 @@ The Pulse of Motion).
 | 6 | Rendered boundary: untrained intervals, rotation, zoom, two motions, blur; oracle calibration of the slope | no | hours | no |
 | 7 | Prior check for R2: references taken from another token | no | minutes per model | no |
 | 8 | C0; V0, S1, S2 at epoch 60 and 90 | no | minutes per model | yes |
-| 9 | `w16` (signed spacing); after the by-place result it would mostly test whether frames are found under a decreasing clock | yes | about 5 h | yes |
+| 9 | `w16` (signed spacing) | yes | about 5 h | **done 2026-12-14: its lines are met** |
 | 10 | Arms: teacher on the student's own pair; λ = 0; δ* other than 0.25 s | yes | about 5 h each | no |
 | 11 | Seeds for `w9` and `w12`; ViT-L | yes | days | configs exist |
 | 12 | R1 and R2 on video with a known frame rate that is not DAVIS (GoPro 240 fps, every tenth frame) | no | 38 GB download; minutes per model | no |
@@ -196,19 +195,34 @@ R1 0.06, R2 0.73 (predicted 0.07 to 0.09, 0.69 to 0.74). Alone: R1 0.47,
 R2 0.25 (predicted 0.44 to 0.50, 0.22 to 0.27). Tracking within 0.6 of
 Meta.
 
-**Running overnight from 2026-12-13.** `w16-warm-canonical-signed-e90`:
-the epoch-60 weights continued to epoch 90 with half of the free clips
-shown backward (protocol §11). Control: the run above. Scored
-automatically after training (sign test, R1 and R2, by place, alone,
-tracking, rendered test). A run counts as `w16` only if its log shows
-`'p_reverse': 0.5`.
+**`w16-warm-canonical-signed-e90`, finished and scored 2026-12-14**
+(protocol §11a). The epoch-60 weights continued to epoch 90 with half of
+the free clips shown backward with their true times. Control: the run
+above.
+
+| At epoch 90 | `w16` | Control (`w14`) | Line |
+|---|---|---|---|
+| Backward clock: tokens reading the scene as filmed, four pairs | 87, 86, 84, 80% | 5, 23, 6, 2% (slope as shown 0.87) | ≥ 80% at every pair: **met** |
+| Slope among those | −0.03 | – | ≤ 0.20: **met** |
+| R1, R2 (forward clock, in a clip) | 0.08, 0.71 | 0.09, 0.69 | R1 within 0.03: **met** |
+| Tracking F0 / F3 / F5 | 68.4 / 69.1 / 69.3 | 68.5 / 68.7 / 68.7 | within 1 point: **met** |
+| Token fed alone, R1, R2 | 0.52, 0.14 | 0.47, 0.25 | none; R2 predicted 0.22 to 0.27, **wrong** |
+| Rendered slope, pan; object | −0.06 to 0.02; −0.07 to 0.12 | −0.09 to 0.01; −0.14 to 0.09 | none |
+
+I predicted the backward-clock line would not be met and R1 would be
+0.12 to 0.15; both wrong, in the run's favour. The cost is in what a
+token carries by itself (clock slope alone 0.25 to 0.14). The test cannot
+tell the sign inside a token from the sign of the spacing between tokens.
+One run. The control scored at the same epoch still fails under a
+backward clock, so the difference is the reversed clips. Nothing is
+training now.
 
 **Tests, by state.**
 
 | Test | What it answers | State | Needs |
 |---|---|---|---|
 | R1, R2 at epochs 70, 80, 90 | does the curve flatten; does the last token stay at 0.5 | waiting for the run | scoring, minutes, then `reanalyse` (places are saved by new runs) |
-| `w16`, signed spacing | does the code hold for a clock of either sign | built and independently reviewed 2026-12-13 (protocol §11; README §9.17): no defect in the sampler or the loss; the first launch recipe was wrong and is replaced; 13 test gaps closed. Not run. A pass would show the direction of the clock across the clip, not the sign inside a token | a push, about 5 h of training, scoring |
+| `w16`, signed spacing | does the code hold for a clock of either sign | built and independently reviewed 2026-12-13 (protocol §11; README §9.17): no defect in the sampler or the loss; the first launch recipe was wrong and is replaced; 13 test gaps closed. **Run 2026-12-13/14: all four lines met at epoch 90** (direction share under a decreasing clock 87, 86, 84, 80%; R1 0.08 against 0.09; tracking 68.4 / 69.1 / 69.3). Alone, R2 falls to 0.14 (control 0.25). The pass shows the direction of the clock across the clip, not the sign inside a token | – |
 | V0, S1, S2 at epoch 60 | is the sign result the same after more training | not run | minutes |
 | C0, compression control | does R1 change on frames that went through a video codec | built, not run | about 25 GB of disk, minutes per model |
 | S3, forward against backward probes | does the method add or remove a direction cue | built, not run | two downloads (AoT-CF, COCOCHAOS) |
