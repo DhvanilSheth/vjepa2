@@ -55,6 +55,17 @@ lowers the share of a displacement code below 1.  A third analysis
 feature of its first frame shown twice, and fits the readouts on the
 difference.
 
+A false clock (`dial_cells`, lone tokens of an encoder that takes times).
+That the readout's answer does not move with the pair says the feature is in
+units of time; it does not say the encoder got there by its clock.  So the
+same two frames are fed again with their times multiplied by a dial c.  An
+encoder that converts by its clock then describes a video c times slower,
+whose point moves 1 / c as far in 0.25 s: the answer of the readout fitted
+under the true clock should fall by log2(c) times its sensitivity.  The
+CLOCK SHARE is the slope of the answer against -log2(c), over the
+sensitivity: 1 if the clock is followed, 0 if it is ignored.  Only the times
+change between the cells compared, never the frames.
+
 Videos are split into 5 folds by sorted name.  A readout is fitted on four
 folds (one of them chooses the ridge strength, then all four are refitted)
 and scored on the fifth, so no readout is scored on a video it was fitted on.
@@ -89,6 +100,27 @@ ORDER_GAP = 6  # frames between the two pictures of the check of which number is
 ORDER_MOVE = 8.0  # pixels of the original frame: labels the check uses
 ORDER_HALF = 4  # the check compares squares of 9 x 9 pixels
 ORDER_MOST = 4000  # labels the check reads, spread evenly over the file
+
+
+def dial_cells():
+    """{pair: dials}: the false clocks a lone token of each pair can be told.
+    A dial c tells the encoder that its two frames are c x pair frames apart.
+    Kept: the dials of R2 for which that is a whole number of frames inside
+    the range training drew (1 to 6), so that the encoder is never given a
+    time it could not have seen.  The true clock, c = 1, is not listed."""
+    low, high = realvideo.TRAINED_PAIR_FRAMES
+    cells = {}
+    for pair in PAIR_FRAMES:
+        dials = tuple(
+            dial
+            for dial in realvideo.DIALS
+            if dial != 1.0
+            and low - 1e-9 <= dial * pair <= high + 1e-9
+            and abs(dial * pair - round(dial * pair)) < 1e-9
+        )
+        if dials:
+            cells[pair] = dials
+    return cells
 
 
 # --------------------------------------------------------------------------- #
@@ -270,13 +302,14 @@ def _checked(features, clips, steps, tokens_per_step):
     return features
 
 
-def _alone(student, frames, firsts, pair, timed, batch_size, tokens_per_step):
+def _alone(student, frames, firsts, pair, timed, batch_size, tokens_per_step, dial=1.0):
     """Features of the tokens (first, first + pair), each fed as a clip of two
     frames: [len(firsts), P, D] on the CPU.  pair = STATIC feeds the first
     frame twice; an encoder that takes times is told they are 0.25 s apart,
-    which is how it is told that nothing moved."""
+    which is how it is told that nothing moved.  `dial` multiplies the time
+    told for the second frame of a real pair: a false clock."""
     firsts = torch.as_tensor(np.asarray(firsts), dtype=torch.long)
-    told = (CANONICAL_FRAMES if pair == STATIC else pair) / FPS
+    told = CANONICAL_FRAMES / FPS if pair == STATIC else dial * pair / FPS
     out = []
     for i in range(0, len(firsts), batch_size):
         first = firsts[i : i + batch_size]
@@ -299,7 +332,7 @@ def _clips(student, frames, starts, pair, timed, batch_size, tokens_per_step):
     return torch.cat(out)
 
 
-def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=None):
+def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=None, layouts=LAYOUTS, dials=None):
     """Run the encoder over the labelled tokens.
 
     student(clip [b, 3, T, H, W], times [b, T] seconds or None) -> [b, tokens, D]
@@ -314,7 +347,15 @@ def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=No
     {"video" (index into "videos"), "point", "frame", "dx", "dy", "position"
     (place of the token in its clip; 0 when alone), "x": {pair: float32 [rows,
     D]}}.  The rows of a layout are the same at every pair, in the same
-    order.  "alone" also holds pair STATIC."""
+    order.  "alone" also holds pair STATIC.  Only the layouts named are run;
+    the others are None.  With `dials` ({pair: dials}, see `dial_cells`; the
+    encoder must take times) "alone" also holds "x_dial": {pair: {dial:
+    float32 [rows, D]}}, the same tokens told a false clock."""
+    if dials and not timed:
+        raise ValueError("an encoder that takes no times cannot be told a false clock")
+    if dials and "alone" not in layouts:
+        raise ValueError("a false clock is told to tokens fed alone")
+    dialled = {(pair, dial): [] for pair, several in (dials or {}).items() for dial in several}
     parts = {layout: {key: [] for key in ("video", "point", "frame", "dx", "dy", "position")} for layout in LAYOUTS}
     features = {"clip": {pair: [] for pair in PAIR_FRAMES}, "alone": {pair: [] for pair in (STATIC,) + PAIR_FRAMES}}
     names = []
@@ -334,12 +375,16 @@ def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=No
                 part[key].append(labels[key][keep[rows]])
 
         firsts, where = np.unique(frame, return_inverse=True)
-        add("alone", np.arange(len(keep)), 0)
-        for pair in features["alone"]:
-            out = _alone(student, frames, firsts, pair, timed, batch_size * N_TOKENS, tokens_per_step)
-            features["alone"][pair].append(out[torch.as_tensor(where), torch.as_tensor(token)].numpy())
+        if "alone" in layouts:
+            add("alone", np.arange(len(keep)), 0)
+            for pair in features["alone"]:
+                out = _alone(student, frames, firsts, pair, timed, batch_size * N_TOKENS, tokens_per_step)
+                features["alone"][pair].append(out[torch.as_tensor(where), torch.as_tensor(token)].numpy())
+            for pair, dial in dialled:
+                out = _alone(student, frames, firsts, pair, timed, batch_size * N_TOKENS, tokens_per_step, dial)
+                dialled[(pair, dial)].append(out[torch.as_tensor(where), torch.as_tensor(token)].numpy())
 
-        starts = clip_starts(len(frames))
+        starts = clip_starts(len(frames)) if "clip" in layouts else []
         picks = []  # (row of `keep`, clip, place in the clip), in the order the rows are written
         for place in range(N_TOKENS):
             clip_of = {start + place * TOKEN_STRIDE: c for c, start in enumerate(starts)}
@@ -367,6 +412,10 @@ def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=No
             continue
         rows = {key: np.concatenate(values) for key, values in part.items()}
         rows["x"] = {pair: np.concatenate(values).astype(np.float32) for pair, values in features[layout].items()}
+        if layout == "alone" and dialled:
+            rows["x_dial"] = {pair: {} for pair in dials}
+            for (pair, dial), values in dialled.items():
+                rows["x_dial"][pair][dial] = np.concatenate(values).astype(np.float32)
         out[layout] = rows
     return out
 
@@ -436,8 +485,10 @@ def reference_rows(videos, squares, kind, floor=REFERENCE_FLOOR):
 
 def take(rows, mask):
     """The rows of a layout picked by `mask`."""
-    out = {key: value[mask] for key, value in rows.items() if key != "x"}
+    out = {key: value[mask] for key, value in rows.items() if key not in ("x", "x_dial")}
     out["x"] = {pair: x[mask] for pair, x in rows["x"].items()}
+    if "x_dial" in rows:
+        out["x_dial"] = {pair: {dial: x[mask] for dial, x in several.items()} for pair, several in rows["x_dial"].items()}
     return out
 
 
@@ -446,8 +497,12 @@ def without_appearance(rows):
     that of the token's first frame shown twice (`MOTION`)."""
     if STATIC not in rows["x"]:
         raise ValueError("no features of the first frame shown twice: only tokens fed alone have them")
-    out = {key: value for key, value in rows.items() if key != "x"}
+    out = {key: value for key, value in rows.items() if key not in ("x", "x_dial")}
     out["x"] = {pair: x - rows["x"][STATIC] for pair, x in rows["x"].items() if pair != STATIC}
+    if "x_dial" in rows:
+        out["x_dial"] = {
+            pair: {dial: x - rows["x"][STATIC] for dial, x in several.items()} for pair, several in rows["x_dial"].items()
+        }
     return out
 
 
@@ -592,6 +647,8 @@ def analyse(rows, fold, n_folds=N_FOLDS, n_boot=1000, seed=0, places=False):
     static = np.full(len(target), np.nan) if STATIC in rows["x"] else None
     unit = np.stack([np.cos(angle), np.sin(angle)], axis=1)
     strengths = {str(fitted): [] for fitted in pairs}
+    dialled = {pair: several for pair, several in rows.get("x_dial", {}).items() if pair in pairs}
+    told = {pair: np.full((len(target), len(several)), np.nan) for pair, several in dialled.items()}
     for test, validation, train in _folds(fold, n_folds):
         of_mean[test] = np.abs(target[test] - target[train | validation].mean())
         for q, fitted in enumerate(pairs):
@@ -599,6 +656,8 @@ def analyse(rows, fold, n_folds=N_FOLDS, n_boot=1000, seed=0, places=False):
             strengths[str(fitted)].append(strength)
             for p, tested in enumerate(pairs):
                 prediction[test, q, p] = predict(rows["x"][tested][test])[:, 0]
+            for j, dial in enumerate(dialled.get(fitted, ())):  # the same frames, told another clock
+                told[fitted][test, j] = predict(dialled[fitted][dial][test])[:, 0]
         predict, _ = _readout(rows["x"][CANONICAL_FRAMES], unit, train, validation)
         for p, tested in enumerate(pairs):
             direction[test, p] = probes.angular_error_deg(predict(rows["x"][tested][test]), angle[test])
@@ -652,6 +711,20 @@ def analyse(rows, fold, n_folds=N_FOLDS, n_boot=1000, seed=0, places=False):
             # how much the second frame adds: positive when motion is read
             "gain": _video_mean(static[scored] - moving, video[scored], n_boot, seed),
         }
+    if dialled:
+        report["clock"] = {}
+        for fitted, several in dialled.items():
+            q = pairs.index(fitted)
+            true_clock = prediction[:, q, q]
+            answers = np.concatenate([true_clock[:, None], told[fitted]], axis=1)  # the true clock first
+            shift = -np.log2(np.array((1.0,) + tuple(several), dtype=np.float64))
+            entry = _transfer(answers - target[:, None], shift, true_clock, target, video, fold, scored, n_boot, seed)
+            entry["dials"] = [float(dial) for dial in several]
+            entry["mean_shift"] = {  # octaves the answer moves when the clock is multiplied by the dial
+                f"{dial:g}": float(np.mean(told[fitted][scored, j] - true_clock[scored])) if scored.any() else float("nan")
+                for j, dial in enumerate(several)
+            }
+            report["clock"][str(fitted)] = entry
     if places:
         report["by_place"] = {}
         for name, where in PLACES:
@@ -720,6 +793,13 @@ def format_table(report):
             lines.append(
                 f"  appearance: first frame twice {a['error_first_frame_twice']['value']:.2f} octaves, a pair 0.25 s apart "
                 f"{a['error_pair_of_0.25s']['value']:.2f}; the second frame takes off {cell(a['gain'])}"
+            )
+        for fitted, entry in part.get("clock", {}).items():
+            share = cell(entry["share"]) if entry["readable"] else "not read: the readout follows the label too little"
+            lines.append(
+                f"  false clock, pair of {fitted} frames and its own readout: slope {cell(entry['slope'])}  "
+                f"clock share {share}   (follows the clock 1, ignores it 0); answer moves by "
+                + ", ".join(f"{value:+.2f} at {dial} x" for dial, value in entry["mean_shift"].items())
             )
         for name, place in part.get("by_place", {}).items():
             lines.append(f"  {name}, fitted and scored on its own rows ({place['rows']} rows):")

@@ -1039,6 +1039,94 @@ Predictions.
   reference (the most a lone token can do) and the displacement
   reference (no conversion), at the same fitted pair.
 
+### 2026-12-15, R3 with a false clock on lone tokens, before any model is run
+
+**Why.** R3 shows that the answer read from a lone token of `w14` does
+not move with the pair of frames shown. It does not show that the clock
+is the cause. The method's claim is that the encoder converts by the
+times it is given. A test that changes only the times settles it.
+
+**What is fed.** The same lone tokens as in R3 (frames s and s + p, p in
+1, 2, 4, 6), fed again with the time of the second frame multiplied by a
+dial c: the encoder is told the frames are c x p frames apart. Pixels,
+labels, rows and folds do not change. Dials are those of R2 (0.5, 0.75,
+1.5, 2) for which c x p is a whole number of frames from 1 to 6, the
+range training drew:
+
+| Pair shown | Dials | Frames told |
+|---|---|---|
+| 1 | 2 | 2 |
+| 2 | 0.5, 1.5, 2 | 1, 3, 4 |
+| 4 | 0.5, 0.75, 1.5 | 2, 3, 6 |
+| 6 | 0.5 | 3 |
+
+Only encoders that take times can be run: `w14`, `w16`, `w9`. Clips are
+not fed. Command: `run pointtrack --false-clock`; files
+`g0_pointtrack_<run>_<checkpoint>_clock.json`.
+
+**What is measured.** For each pair p, the readout fitted at p under the
+true clock (per fold, as in R3) answers the dialled features of the rows
+of its test fold.
+- **Clock slope**: least squares of the signed error of the answer on
+  −log2(c), over c = 1 and the dials of that pair.
+- **Clock share** = clock slope / sensitivity, the sensitivity being
+  that of the same readout in R3. Intervals from 1,000 resamples of
+  videos. Not read where the readout is not readable (sensitivity under
+  0.25).
+- The mean move of the answer at each dial is reported, to see that it
+  is proportional to −log2(c).
+
+An encoder that converts by its clock, told a clock c times slower,
+describes a video c times slower, where the point moves 1/c as far in
+0.25 s: clock share 1. One that ignores its clock: 0.
+
+**How it joins the pair test.** Write the code of a lone token as
+a·log2(move shown) − b·log2(frames told) + g(p), g being whatever else
+moves with the pair. Then pair share = 1 − b/a + g′/a and clock share =
+b/a, so **pair share + clock share − 1 = g′/a**: the part of the
+conversion that does not come from the clock. It is 0 if the clock does
+all of it.
+
+**Checks on the code.** 13 new tests (54 in the file; 41 of 42 deliberate breaks of the new code caught, the other one changes nothing): the cells; that a
+dial changes the time told and neither the frames nor the first-frame
+feature; hand-made rows that follow the clock fully, by half, not at
+all, with noise, with either code under the true clock; from pixels to
+report, an encoder that stretches the move it sees by the time it is
+told (clock share 0.98 at the pair of 6 frames, pair share 0.00) and one
+that reports the move it sees (0 exactly, pair share 0.98).
+
+**Predictions, clock share at each of the four pairs.**
+- `w14` at epoch 30 and 90: **0.60 to 1.10.** Reasons: on rendered
+  frames, which have no blur, a lone token is a speed code, and only the
+  clock can tell it the gap (says about 1); on real video the
+  teacher-based tests give a clock slope that is 0.5 to 0.76 of the
+  conversion (R2 over 1 − R1: 0.23 over 0.47 alone, 0.69 over 0.91 in a
+  clip), which with a conversion of 1.15 to 1.34 here says 0.6 to 1.0.
+- `w16`: 0.50 to 1.10.
+- `w9`: 0.00 to 0.30 (R2 gave it 0.06 to 0.07; its pair share is 0.1 to
+  0.2 under Meta's).
+- Pair share + clock share − 1 for `w14`: −0.65 to −0.05, i.e. I expect
+  part of the conversion not to come from the clock.
+- Moves of the answer proportional to −log2(c) within 0.05 octaves.
+- Under the true clock the numbers of the run of 2026-12-14 come out
+  again within 0.01.
+
+**How it will be read.**
+- Clock share at least 0.85 at every pair: a lone token converts by its
+  clock. The overshoot of R3 is then pair share + clock share − 1; if
+  that is within 0.1 of 0, the encoder converts too far by its clock and
+  nothing else is involved.
+- 0.30 to 0.85: by its clock in part. The rest of the invariance to the
+  pair comes from the frames (motion blur gives speed without a clock,
+  and is the first candidate). The paper says so.
+- Under 0.30: the invariance of R3 is not the clock's doing on real
+  video, and the paper may not say a lone token converts by its times.
+
+**Limits.** A clock that contradicts the frames is an input training
+never gave. The readout is linear and follows 0.43 to 0.62 of the label.
+One dataset. The split b/a against g′/a holds for a code of that form
+and for steady motion.
+
 ### 2026-12-13, two assumptions of the real-video tests found unverified
 
 Found by an independent check of every statement the paper attributes to

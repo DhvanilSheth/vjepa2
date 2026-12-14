@@ -642,6 +642,10 @@ def run_pointtrack(args):
     timed = bool(getattr(encoder, "takes_frame_times", False))
     dtype = tracking.DTYPES[args.dtype]
     logger.info(f"encoder takes frame times: {timed}")
+    if args.false_clock and not timed:
+        raise SystemExit("--false-clock: this encoder takes no frame times, so there is no clock to falsify")
+    layouts = ("alone",) if args.false_clock else pointtrack.LAYOUTS
+    dials = pointtrack.dial_cells() if args.false_clock else None
 
     @torch.no_grad()
     def student(clip, times):
@@ -652,7 +656,15 @@ def run_pointtrack(args):
 
     start = time.time()
     collected = pointtrack.collect(
-        student, videos, load, timed, (args.size // args.patch_size) ** 2, args.batch_size, log=logger.info
+        student,
+        videos,
+        load,
+        timed,
+        (args.size // args.patch_size) ** 2,
+        args.batch_size,
+        log=logger.info,
+        layouts=layouts,
+        dials=dials,
     )
     report = {
         "settings": {
@@ -676,12 +688,14 @@ def run_pointtrack(args):
             "point_order": order,
             "point_order_check": order_check,
             "takes_frame_times": timed,
+            "layouts": list(layouts),
+            "false_clock_dials": {str(pair): list(several) for pair, several in dials.items()} if dials else None,
             **geometry,
         },
         "videos": counts,
     }
     arrays = {}
-    for layout in (*pointtrack.LAYOUTS, pointtrack.MOTION):
+    for layout in (*layouts, pointtrack.MOTION):
         rows = collected["alone" if layout == pointtrack.MOTION else layout]
         if rows is None:
             report[layout] = None
@@ -698,6 +712,8 @@ def run_pointtrack(args):
     report["seconds"] = time.time() - start
     for line in pointtrack.format_table(report).split("\n"):
         logger.info(line)
+    if args.false_clock:
+        stem += "_clock"  # lone tokens only, with the false clocks: never replaces the result of the full run
     if args.max_videos:
         stem += f"_first{args.max_videos}"  # a quick check never overwrites a full run
     if args.tag:
@@ -1293,6 +1309,11 @@ def build_parser():
         "--point-order",
         choices=("xy", "yx"),
         help="which of a point's two numbers is x: only used when the check on the pixels cannot tell",
+    )
+    p.add_argument(
+        "--false-clock",
+        action="store_true",
+        help="lone tokens only, fed again with their times multiplied by a dial: does the encoder convert by its clock",
     )
     p.set_defaults(fn=run_pointtrack)
 

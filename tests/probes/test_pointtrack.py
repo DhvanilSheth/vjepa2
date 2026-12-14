@@ -336,6 +336,67 @@ class WhatTheEncoderIsShown(unittest.TestCase):
         self.assertEqual(len(half["x"][6]), int((alone["frame"] < 10).sum()))
         self.assertTrue((half["frame"] < 10).all())
 
+    def _collect(self, student=_telling_student, timed=True, **kw):
+        load = lambda name: _telling_frames(int(name[1:]), self.LENGTHS[int(name[1:])])  # noqa: E731
+        return pointtrack.collect(student, self.videos, load, timed, GRID * GRID, batch_size=3, **kw)
+
+    def test_a_false_clock_changes_the_time_told_and_nothing_else(self):
+        cells = pointtrack.dial_cells()
+        lengths = []
+
+        def student(clip, times):
+            lengths.append(clip.shape[2])
+            return _telling_student(clip, times)
+
+        collected = self._collect(student, layouts=("alone",), dials=cells)
+        self.assertIsNone(collected["clip"])
+        self.assertEqual(set(lengths), {2})  # no clip of sixteen frames was fed
+        alone = collected["alone"]
+        self.assertEqual(set(alone["x"]), {0, 1, 2, 4, 6})
+        for pair, x in alone["x"].items():  # under the true clock, and the first frame twice: as without dials
+            np.testing.assert_array_equal(x, self.collected["alone"]["x"][pair])
+        self.assertEqual({pair: tuple(several) for pair, several in alone["x_dial"].items()}, cells)
+        for pair, several in alone["x_dial"].items():
+            true = alone["x"][pair]
+            for dial, x in several.items():
+                where = f"pair {pair} dial {dial}"
+                self.assertEqual(x.shape, true.shape, where)
+                np.testing.assert_array_equal(x[:, :4], true[:, :4], err_msg=where)  # frames, video, patch
+                np.testing.assert_allclose(x[:, 4], 0.0, atol=1e-6, err_msg=where)
+                np.testing.assert_allclose(x[:, 5], dial * pair / 24.0, atol=1e-6, err_msg=where)
+                self.assertGreater(float(np.abs(x[:, 5] - true[:, 5]).min()), 0.01, where)
+        # the two things done to rows carry the false clocks along
+        motion = pointtrack.without_appearance(alone)
+        self.assertEqual({pair: tuple(several) for pair, several in motion["x_dial"].items()}, cells)
+        np.testing.assert_allclose(motion["x_dial"][2][2.0][:, 1], 2.0)  # second frame minus first
+        np.testing.assert_allclose(motion["x_dial"][2][2.0][:, 5], 4 / 24.0 - 0.25, atol=1e-6)
+        np.testing.assert_allclose(motion["x_dial"][4][0.5][:, 3], 0.0)  # the patch is the same
+        early = alone["frame"] < 10
+        half = pointtrack.take(alone, early)
+        self.assertEqual(len(half["x_dial"][4][0.5]), int(early.sum()))
+        np.testing.assert_array_equal(half["x_dial"][4][0.5][:, 0], alone["frame"][early])
+
+    def test_a_false_clock_needs_an_encoder_with_a_clock_and_tokens_fed_alone(self):
+        cells = pointtrack.dial_cells()
+        with self.assertRaisesRegex(ValueError, "takes no times"):
+            self._collect(timed=False, dials=cells)
+        with self.assertRaisesRegex(ValueError, "fed alone"):
+            self._collect(layouts=("clip",), dials=cells)
+        only_clips = self._collect(layouts=("clip",))
+        self.assertIsNone(only_clips["alone"])
+        np.testing.assert_array_equal(only_clips["clip"]["x"][4], self.collected["clip"]["x"][4])
+        self.assertNotIn("x_dial", self.collected["alone"])
+
+    def test_the_false_clocks_are_times_training_drew(self):
+        cells = pointtrack.dial_cells()
+        self.assertEqual(cells, {1: (2.0,), 2: (0.5, 1.5, 2.0), 4: (0.5, 0.75, 1.5), 6: (0.5,)})
+        for pair, several in cells.items():
+            for dial in several:
+                told = dial * pair
+                self.assertNotEqual(dial, 1.0)
+                self.assertEqual(told, round(told))
+                self.assertTrue(1 <= told <= 6, f"{pair} {dial}")
+
 
 # --------------------------------------------------------------------------- #
 # the readout: hand-made rows whose code is known
@@ -636,6 +697,119 @@ class Readout(unittest.TestCase):
             self.assertTrue(all(value in pointtrack.probes.RIDGE_GRID for value in chosen))
 
 
+def _with_clock(rows, follows):
+    """The rows, with the features of the same tokens told a false clock.  An
+    encoder that follows its clock by `follows` (1: fully, 0: not at all;
+    [rows] for row by row) reports a length divided by dial ** follows."""
+    rows = dict(rows)
+    rows["x_dial"] = {}
+    for pair, several in pointtrack.dial_cells().items():
+        rows["x_dial"][pair] = {}
+        for dial in several:
+            x = rows["x"][pair].copy()
+            x[:, 0] -= follows * np.log2(dial)
+            rows["x_dial"][pair][dial] = x
+    return rows
+
+
+class FalseClock(unittest.TestCase):
+    def test_a_code_that_follows_its_clock_has_clock_share_one(self):
+        """Whatever the code does under the true clock: the two are separate
+        questions, and each pair is answered with its own readout."""
+        for code in ("speed", "displacement"):
+            for follows in (1.0, 0.5, 0.0):
+                rows, fold = _rows(code, noise=0.01)
+                report, _ = _analyse(_with_clock(rows, follows), fold)
+                self.assertEqual(set(report["clock"]), {"1", "2", "4", "6"})
+                for pair, several in pointtrack.dial_cells().items():
+                    entry = report["clock"][str(pair)]
+                    where = f"{code} follows {follows} pair {pair}"
+                    self.assertEqual(entry["dials"], list(several))
+                    self.assertAlmostEqual(entry["slope"]["value"], follows, delta=0.03, msg=where)
+                    self.assertAlmostEqual(entry["share"]["value"], follows, delta=0.03, msg=where)
+                    self.assertTrue(entry["readable"])
+                    for dial in several:  # told a slower clock, the same frames are a shorter move
+                        moved = entry["mean_shift"][f"{dial:g}"]
+                        self.assertAlmostEqual(moved, -follows * np.log2(dial), delta=0.03, msg=f"{where} dial {dial}")
+                    if follows == 1.0:
+                        self.assertGreater(entry["share"]["low"], 0.9)
+                        self.assertLess(entry["share"]["high"], 1.1)
+                # the pair test is not touched by the false clocks
+                plain, _ = _analyse(rows, fold)
+                self.assertNotIn("clock", plain)
+                self.assertEqual(plain["readout"], report["readout"])
+                self.assertEqual(plain["error"], report["error"])
+
+    def test_a_noisy_code_keeps_its_clock_share(self):
+        rows, fold = _rows("speed", noise=0.6)
+        report, _ = _analyse(_with_clock(rows, 1.0), fold)
+        for pair in pointtrack.dial_cells():
+            entry = report["clock"][str(pair)]
+            self.assertLess(entry["slope"]["value"], 0.9)  # the readout answers nearer the mean
+            self.assertAlmostEqual(entry["share"]["value"], 1.0, delta=0.1)
+            # the sensitivity is that of the same readout in the pair test
+            self.assertAlmostEqual(
+                entry["sensitivity"]["value"], report["readout"][str(pair)]["sensitivity"]["value"], places=6
+            )
+
+    def test_half_the_rows_following_give_half(self):
+        rows, fold = _rows("speed", noise=0.01)
+        follows = (np.arange(len(fold)) % 2).astype(np.float64)
+        report, _ = _analyse(_with_clock(rows, follows), fold)
+        self.assertAlmostEqual(report["clock"]["2"]["share"]["value"], 0.5, delta=0.05)
+
+    def test_the_sensitivity_is_that_of_the_answer_under_the_true_clock(self):
+        """If only the long moves follow the clock, an answer under a false
+        clock follows the label more or less than the readout does.  The
+        share is over what the readout follows when nothing is falsified."""
+        rows, fold = _rows("speed", noise=0.3)
+        length = np.hypot(rows["dx"], rows["dy"])
+        report, _ = _analyse(_with_clock(rows, (length > np.median(length)).astype(np.float64)), fold)
+        for pair in pointtrack.dial_cells():
+            entry, pairs = report["clock"][str(pair)], report["readout"][str(pair)]
+            self.assertAlmostEqual(entry["sensitivity"]["value"], pairs["sensitivity"]["value"], places=9)
+            self.assertAlmostEqual(entry["share"]["value"], 0.5, delta=0.1)
+
+    def test_a_feature_that_knows_nothing_is_not_read(self):
+        rows, fold = _rows("noise", noise=1.0)
+        report, _ = _analyse(_with_clock(rows, 1.0), fold)
+        self.assertFalse(report["clock"]["4"]["readable"])
+        self.assertIn("false clock, pair of 4 frames and its own readout", pointtrack.format_table({"alone": report}))
+        self.assertIn("not read", pointtrack.format_table({"alone": report}).split("false clock, pair of 4")[1])
+
+    def test_the_same_feature_under_a_false_clock_gives_the_same_answer(self):
+        """Row by row, and so with the readout of the row's own fold: a
+        feature that only names the row is answered differently by every
+        fold's readout."""
+        rows, fold = _rows("speed", n_videos=10, per_video=12)
+        code = np.eye(len(fold), dtype=np.float32)
+        rows["x"] = {pair: code for pair in rows["x"]}
+        rows["x_dial"] = {pair: {dial: code for dial in several} for pair, several in pointtrack.dial_cells().items()}
+        report, _ = _analyse(rows, fold)
+        for pair, several in pointtrack.dial_cells().items():
+            entry = report["clock"][str(pair)]
+            self.assertAlmostEqual(entry["slope"]["value"], 0.0, places=9)
+            self.assertAlmostEqual(entry["slope"]["low"], 0.0, places=9)
+            self.assertAlmostEqual(entry["slope"]["high"], 0.0, places=9)
+            for dial in several:
+                self.assertAlmostEqual(entry["mean_shift"][f"{dial:g}"], 0.0, places=9)
+
+    def test_too_few_folds_score_nothing(self):
+        rows, fold = _rows("speed", n_videos=2)
+        report, _ = _analyse(_with_clock(rows, 1.0), fold)
+        self.assertEqual(report["clock"]["2"]["slope"]["groups"], 0)
+        self.assertFalse(report["clock"]["2"]["readable"])
+
+    def test_the_table_says_how_far_the_answer_moved(self):
+        rows, fold = _rows("speed", noise=0.01)
+        report, _ = _analyse(_with_clock(rows, 1.0), fold)
+        table = pointtrack.format_table({"alone": report})
+        line = [text for text in table.split("\n") if "false clock, pair of 2 frames" in text]
+        self.assertEqual(len(line), 1)
+        self.assertRegex(line[0], r"clock share \+1\.0\d \[")
+        self.assertRegex(line[0], r"answer moves by \+1\.0\d at 0\.5 x, -0\.5[89] at 1\.5 x, -1\.0\d at 2 x")
+
+
 # --------------------------------------------------------------------------- #
 # references read off the annotations
 # --------------------------------------------------------------------------- #
@@ -721,6 +895,53 @@ class References(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 
 
+class _Clocked(torch.nn.Module):
+    """An encoder that takes times.  A token is the mean grey of its patch in
+    the first frame and in the second and, if it `follows`, minus log2 of the
+    frames it is told lie between the two."""
+
+    takes_frame_times = True
+
+    def __init__(self, follows):
+        super().__init__()
+        self.follows = follows
+        self.lengths = set()
+
+    def forward(self, clip, frame_times):
+        self.lengths.add(clip.shape[2])
+        gray = clip.mean(dim=1)
+        first, second = F.avg_pool2d(gray[:, 0::2], PATCH), F.avg_pool2d(gray[:, 1::2], PATCH)
+        told = (frame_times[:, 1::2] - frame_times[:, 0::2])[:, :, None, None].expand_as(first) * 24.0
+        clock = -torch.log2(told) if self.follows else torch.zeros_like(first)
+        return torch.stack([first, second, clock], dim=-1).reshape(len(clip), -1, 3)
+
+
+class _BlobSpeed(torch.nn.Module):
+    """An encoder that takes times, for videos of one bright blob.  Every
+    token holds log2 of how far the blob's centre moves between the two
+    frames; if it `follows` its clock, of that move stretched to 0.25 s by
+    the time it is told lies between them."""
+
+    takes_frame_times = True
+
+    def __init__(self, follows):
+        super().__init__()
+        self.follows = follows
+
+    def forward(self, clip, frame_times):
+        b, _, t, height, width = clip.shape
+        bright = (clip.mean(dim=1) > 0).float()  # [b, t, H, W]: black is about -2, white about +2
+        area = bright.sum(dim=(2, 3)).clamp_min(1.0)
+        y = (bright.sum(dim=3) * torch.arange(height)).sum(dim=2) / area
+        x = (bright.sum(dim=2) * torch.arange(width)).sum(dim=2) / area
+        moved = torch.hypot(x[:, 1::2] - x[:, 0::2], y[:, 1::2] - y[:, 0::2])
+        code = torch.log2(moved.clamp_min(0.25))
+        if self.follows:
+            code = code + torch.log2(6.0 / ((frame_times[:, 1::2] - frame_times[:, 0::2]) * 24.0))
+        tokens = (height // PATCH) * (width // PATCH)
+        return code[:, :, None, None].expand(b, t // 2, tokens, 1).reshape(b, -1, 1)
+
+
 class _FirstAndSecond(torch.nn.Module):
     """A token is the mean grey of its patch in the first frame, and in the
     second: enough to see which pixels the command fed for which row."""
@@ -751,13 +972,13 @@ def _dot_file(order="xy", n_videos=6, n_frames=56, seed=0):
 
 
 class Command(unittest.TestCase):
-    def _run(self, root, extra=(), data=None, size="32"):
+    def _run(self, root, extra=(), data=None, size="32", encoder=None):
         path = root / "tapvid.pkl"
         with open(path, "wb") as handle:
             pickle.dump(data if data is not None else _moving_patch_file(n_frames=60), handle)
 
         def load_encoder(args, resolution, frames_per_clip=16):
-            return _FirstAndSecond(), {"patch_size": 16, "tubelet_size": 2}, "run_latest", torch.device("cpu")
+            return encoder or _FirstAndSecond(), {"patch_size": 16, "tubelet_size": 2}, "run_latest", torch.device("cpu")
 
         argv = [
             "pointtrack", "--run", str(root / "run"), "--tapvid", str(path), "--out", str(root / "out"),
@@ -794,6 +1015,81 @@ class Command(unittest.TestCase):
                 for layout in ("clip", "alone", pointtrack.MOTION):
                     by_name = np.array([fold[str(saved["videos"][v])] for v in saved[f"{layout}_video"]])
                     np.testing.assert_array_equal(saved[f"{layout}_fold"], by_name)
+
+    def test_the_false_clock_command_feeds_lone_tokens_only(self):
+        cells = pointtrack.dial_cells()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            self._run(root, ["--tag", "check"])  # the full run, whose file must be left alone
+            full = (root / "out" / "g0_pointtrack_run_latest_check.json").read_bytes()
+            with self.assertRaisesRegex(SystemExit, "takes no frame times"):
+                self._run(root, ["--false-clock"])
+            # without the flag an encoder that takes times is run as before: clips too, and no false clock
+            encoder = _Clocked(True)
+            report = self._run(root, ["--tag", "timed"], encoder=encoder)
+            self.assertEqual(encoder.lengths, {2, 16})
+            self.assertEqual(report["settings"]["layouts"], ["clip", "alone"])
+            self.assertIsNone(report["settings"]["false_clock_dials"])
+            for layout in ("clip", "alone", pointtrack.MOTION):
+                self.assertNotIn("clock", report[layout])
+            for follows in (False, True):
+                encoder = _Clocked(follows)
+                report = self._run(root, ["--false-clock", "--tag", "check"], encoder=encoder)
+                self.assertEqual(encoder.lengths, {2})  # no clip of sixteen frames is fed
+                self.assertEqual(report["settings"]["layouts"], ["alone"])
+                self.assertEqual(
+                    report["settings"]["false_clock_dials"], {str(pair): list(several) for pair, several in cells.items()}
+                )
+                self.assertNotIn("clip", report)
+                for layout in ("alone", pointtrack.MOTION):
+                    self.assertGreater(report[layout]["rows"], 0)
+                    self.assertEqual(set(report[layout]["clock"]), {str(pair) for pair in cells})
+                    for pair, several in cells.items():
+                        entry = report[layout]["clock"][str(pair)]
+                        for dial in several:
+                            moved = entry["mean_shift"][f"{dial:g}"]
+                            if not follows:  # the same frames give the same feature, so the same answer
+                                self.assertAlmostEqual(moved, 0.0, places=5)
+                        if not follows:
+                            self.assertAlmostEqual(entry["slope"]["value"], 0.0, places=5)
+                written = root / "out" / "g0_pointtrack_run_latest_clock_check.json"
+                self.assertEqual(json.loads(written.read_text())["alone"]["rows"], report["alone"]["rows"])
+                with np.load(root / "out" / "g0_pointtrack_run_latest_clock_check_rows.npz") as saved:
+                    self.assertNotIn("clip_prediction", saved.files)
+                    self.assertEqual(saved["alone_prediction"].shape, (report["alone"]["rows"], 4, 4))
+            self.assertEqual((root / "out" / "g0_pointtrack_run_latest_check.json").read_bytes(), full)
+            self.assertFalse((root / "out" / "g0_pointtrack_run_latest_clock.json").exists())
+
+    def test_the_false_clock_command_tells_a_follower_from_a_code_of_what_is_shown(self):
+        """From the pixels to the report: an encoder that stretches the move
+        it sees by the time it is told has clock share 1 and no slope over
+        the pairs; one that reports the move it sees has clock share 0 and
+        slope 1."""
+        data = _dot_file(n_videos=10)
+        for follows in (True, False):
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+                report = self._run(Path(tmp), ["--false-clock"], data=data, size="256", encoder=_BlobSpeed(follows))
+            for layout in ("alone", pointtrack.MOTION):
+                part = report[layout]
+                self.assertEqual(part["videos"], 10)
+                # the blob is drawn at whole pixels, so its move over 1 or 2 frames is rough: the
+                # pair of 6 frames is held to its value, the shorter ones to the direction
+                pairs, clock = part["readout"]["6"], part["clock"]
+                if follows:
+                    self.assertAlmostEqual(clock["6"]["share"]["value"], 1.0, delta=0.1, msg=layout)
+                    self.assertGreater(clock["6"]["slope"]["value"], 0.8)
+                    self.assertGreater(clock["6"]["mean_shift"]["0.5"], 0.8)  # half the time told: twice the move
+                    self.assertGreater(clock["4"]["slope"]["value"], 0.5)
+                    self.assertAlmostEqual(pairs["share"]["value"], 0.0, delta=0.05)
+                    for pair, several in pointtrack.dial_cells().items():
+                        for dial in several:
+                            moved = clock[str(pair)]["mean_shift"][f"{dial:g}"]
+                            self.assertGreater(-moved * np.log2(dial), 0.0, f"{layout} pair {pair} dial {dial}")
+                else:
+                    for pair in pointtrack.dial_cells():
+                        self.assertAlmostEqual(clock[str(pair)]["slope"]["value"], 0.0, places=6)
+                    self.assertAlmostEqual(pairs["share"]["value"], 1.0, delta=0.1)
+                    self.assertGreater(pairs["slope"]["value"], 0.8)
 
     def test_the_rows_show_the_pixels_of_their_point(self):
         """On videos of one moving blob, the token of every row is where the
