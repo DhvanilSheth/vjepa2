@@ -186,7 +186,9 @@ times are used in no claim. In the paper (`sec/time.tex`, Compute).
   neighbouring token by its time.
 - No task is shown to benefit from a code of speed.
 - The real-video test uses the teacher's features as its reference. A
-  test against labels neither we nor the teacher made (R3) is not built.
+  test against labels neither we nor the teacher made (R3) is not built;
+  its point-track file was read on 2026-12-14 (30 videos, 23,515 labels
+  0.25 s apart).
 - Compression added at test time changes nothing (C0, 2026-12-14: R1
   within 0.02 on five H.264 copies). What the source footage of DAVIS
   went through at capture, and what training on compressed video taught
@@ -241,7 +243,7 @@ training now.
 | T3: rendered speed test on two frames | does the rendered headline hold for one token | **run 2026-12-13: yes** | – |
 | T4: places inside the clips that have a last token | is the by-place gap an effect of which clips are scored | **run 2026-12-13: no; middle tokens within 0.01 inside the same clips** | – |
 | T5: how often training offered the frame | did training let the model look the frame up | **run locally 2026-12-13: for 33% of the tokens of free clips that need one; 10% more can interpolate; 57% cannot** | – |
-| R3, human point tracks | the same claim against labels the teacher did not make | not built | one download (TAP-Vid-DAVIS, 1.7 GB, a pickle: needs a restricted loader); readout |
+| R3, human point tracks | the same claim against labels the teacher did not make | built 2026-12-14 (`run pointtrack`) and changed after an independent review (the slope is reported with the readout's sensitivity and their ratio; readouts per place; first-frame feature subtracted); design and predictions in protocol §11; not run | one download (TAP-Vid-DAVIS, 1.7 GB, a pickle: needs a restricted loader); readout |
 | Floor test (linear readout from Meta's features to the 0.25 s target) | how much of the shortfall is information the clip does not hold | proposed, not built | agreement |
 | B, where it stops working (rendered) | boundary of the claim | not built | new renderers |
 | Seeds for `w12`, `w9` | controls replicated | not run | about 27 h |

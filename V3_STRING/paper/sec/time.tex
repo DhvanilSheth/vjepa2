@@ -13,7 +13,14 @@ A video is a function $V(\mathbf{p}, t)$ of image position and time in
 seconds. A clip is $T$ frames $x_k = V(\cdot, t_k)$ taken at times
 $\mathbf{t} = (t_1, \dots, t_T)$. V-JEPA~2.1~\cite{murlabadia2026vjepa2_1}
 groups frames in pairs (tubelets), so a token $i$ has a start time $\tau_i$
-and an interval $\delta_i$ between its two frames. An \emph{untimed} encoder
+and an interval $\delta_i$ between its two frames. Concretely, the encoder
+takes a tensor of shape $[B, 3, T, H, W]$ (batch, colour channels, frames,
+height, width). Its first layer is a three-dimensional convolution whose
+kernel and stride are both $2 \times 16 \times 16$, so each pair of
+frames becomes a $H/16 \times W/16$ grid of tokens. With $T = 16$ and
+$H = W = 256$, as in all our runs, a clip is 8 pairs of frames and
+$8 \times 16 \times 16 = 2{,}048$ tokens, each a vector of 768 numbers
+for ViT-B; a clip of $T = 2$ frames is one pair and 256 tokens. An \emph{untimed} encoder
 $f_\theta(\mathbf{x})$ receives the frames and their index; a \emph{timed}
 encoder $f_\theta(\mathbf{x}, \mathbf{t})$ also receives $\mathbf{t}$. A
 point that moves at velocity $\mathbf{v}$ (pixels per second) is displaced
@@ -197,7 +204,19 @@ carry one translating object (\emph{object}), at 6 to 192 pixels per second,
 ridge readout of $\log_2$ speed is fitted on the tokens of 80 scenes at one
 interval and tested on 40 held-out scenes at every interval. We report the
 slope of its signed error against the $\log_2$ ratio of tested to fitted
-interval, and the error at the fitted interval, in octaves. Answering the
+interval, and the error at the fitted interval. Errors are mean absolute
+errors of $\log_2$ speed, which we state in octaves: an error of $e$
+octaves is a factor of $2^{e}$ in speed, so one octave is a factor of two
+and 0.3 octaves a factor of 1.23. The word is from acoustics, where an
+octave is a doubling of frequency, and computer vision uses it for a
+doubling of image scale~\cite{lowe2004sift}. It is not an established
+unit for errors of speed; we use it as the name of one unit of $\log_2$. The readout is linear in
+the feature and not in the motion: its target is a logarithm, and it
+recovers whatever the encoder has made linearly available. A quantity
+coded in a form a linear map cannot reach is missed, so a failed readout
+is not proof of absence. We test speed only. A token spans two frames,
+which give a displacement and no acceleration; acceleration could enter a
+feature only through other tokens, and we do not measure it. Answering the
 mean is off by 1.50 octaves; a displacement code is off by 2.58 octaves
 between the extreme intervals. Tracking is frozen-feature label propagation
 on DAVIS-2017 val ($\mathcal{J}\&\mathcal{F}$), with our own propagation

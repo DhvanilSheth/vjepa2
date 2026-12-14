@@ -46,7 +46,7 @@ target, which is what preserves per-frame features.
 Starting from the released ViT-B and training for 9{,}000 updates on one
 GPU, \method{} gives a speed code (Figure~\ref{fig:result}): the slope of the test falls from $0.71$
 to $0.80$ to between $-0.14$ and $0.10$, a readout fitted at $1/4$\,s and
-used at $1/24$\,s is off by 0.43 octaves and not 1.89, and the error at the
+used at $1/24$\,s is off by 0.43 octaves (factors of two in speed) and not 1.89, and the error at the
 fitted interval is unchanged. The same targets without supplied time leave
 the slope where it was, as the first argument requires. Label-propagation
 tracking on DAVIS-2017 stays within one point of the released model (68.4

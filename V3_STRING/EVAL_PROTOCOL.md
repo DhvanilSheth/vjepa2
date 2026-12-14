@@ -815,6 +815,186 @@ each. Written before any of it was run.
   slopes are above the control's by more than 0.05 at most fitted
   intervals.
 
+### 2026-12-14, R3 as built, before any model is run
+
+Agreed with the user on 2026-12-14. `evals/input_format_study/pointtrack.py`,
+`run pointtrack`, `tests/probes/test_pointtrack.py`. §6 stands except
+where this entry says otherwise; each change is forced by the file as
+read (§11a) or by what R1 found since §6 was written.
+
+**Input.** The encoder takes `[B, 3, T, 256, 256]`; its first layer is a
+3D convolution with kernel and stride (2, 16, 16), so two frames give
+16 x 16 = 256 tokens. Frames come from the point-track file itself (the
+frames the points were annotated on), prepared as in R1: short side to
+256 px with bicubic resizing (854 x 480 becomes 455 x 256), then the
+centre 256 x 256 (columns 99 to 354 of the 455).
+
+**Label.** A point at frame s whose position is annotated as visible,
+and lies inside the square, in each of the frames s, s+1, s+2, s+4 and
+s+6: every frame an encoder is shown for that token at any pair, and the
+far end of the label. (§6 asked for s and s+6 only; the stricter rule
+gives every pair the same labels and an input that shows the point in
+both frames.) The label is the displacement from s to s+6 in pixels of
+the square; the readout's target is log2 of its length. Labels shorter
+than 2 px are dropped. Which of a point's two stored numbers is x is
+decided on the pixels before anything else (the patch around a tracked
+point must match its new place better than its old one), and the run
+stops if neither reading stands out. Fewer than 5,000 labels: no encoder
+is run.
+
+**Feature.** The token whose patch holds the point at frame s (row
+floor(y / 16), column floor(x / 16), numbered rows first, as the patch
+embedding numbers them; tested against the embedding itself), when the
+token's two frames are (s, s + pair), pair 1, 2, 4 or 6 frames, with
+their true times.
+
+**Two layouts.** §6 said "a clip at interval δ". A 16-frame clip sampled
+1/4 s apart needs 91 frames and three videos have them. So, as in R1:
+- *clip*: 8 tokens whose first frames are 6 frames apart, pair varied
+  inside each token; every frame that leaves room starts a clip (R1
+  starts one every 12 frames; that would use a sixth of the labels).
+  A label is scored at each place of a clip it can take. Needs 49
+  frames: 24 videos.
+- *alone*: the token's two frames as a clip of T = 2. All 30 videos.
+
+**Readout.** Videos in 5 folds, dealt in turn by sorted name (fixed over
+the 30, the same in both layouts). For each fold: ridge on features
+scaled by the fitted rows' mean and spread; strength chosen on the next
+fold; refitted on the four; scored on the fifth. Fitted at ONE pair,
+used at all four. Slope: least squares of the signed error on
+log2(pair / fitted pair), pooled over rows as in the rendered test.
+Error: mean absolute error of log2 length, mean over videos. Intervals:
+1,000 resamples of videos. Also reported: the error of answering the
+fitted videos' mean; a readout of direction fitted at 6 frames; the
+slopes by place in the clip (first, middle, last token).
+
+**Appearance control (new).** The first frame shown twice (a timed
+encoder is told the two are 0.25 s apart, its input for "nothing
+moved"). A readout fitted on those features can use only what the
+picture looks like. Reported: its error, the error of the readout on a
+pair 0.25 s apart, and the difference.
+
+**When the test says nothing.** The lines of §6 are judged in the clip
+layout, and only if all three hold for Meta's model: its slope is at
+least 0.60 at every fitted pair (the line of §6); its error at the
+fitted pair is below the error of answering the mean; and the second
+frame lowers its error (interval of the difference above 0). If one
+fails, the readout cannot separate the two codes and the result is
+reported as inconclusive, not as a pass. The ratio of `w14`'s slope to
+Meta's is then reported without a line.
+
+**Models.** Meta, `w12`, `w9`, `w14` at epoch 30 (first seed) and at
+epoch 90, `w16` at epoch 90.
+
+**Predictions.**
+
+| | Clip | Alone |
+|---|---|---|
+| Meta, slope at each fitted pair | 0.45 to 0.80 | 0.45 to 0.80 |
+| `w12` | within 0.15 of Meta | within 0.15 of Meta |
+| `w9` | within 0.15 of Meta | within 0.15 of Meta |
+| `w14`, epoch 30 | 0.05 to 0.30 | 0.15 to 0.50 |
+| `w14`, epoch 90 | at most 0.15 | 0.10 to 0.45 |
+| `w16`, epoch 90 | at most 0.15 | 0.10 to 0.50 |
+| `w14` epoch 90, last token against middle tokens | higher by at least 0.10 | – |
+| Error of answering the mean | 0.9 to 1.3 octaves | same |
+| Meta, error at the fitted pair | 0.5 to 0.9 octaves | same |
+| `w14` epoch 90, error at the fitted pair | within 0.05 of Meta | within 0.10 of Meta |
+
+- The lower end of Meta's range is under the 0.60 line: an inconclusive
+  outcome is a real possibility, because a ridge readout shrinks its
+  answers and real motion carries cues that do not change with the pair
+  (blur, what the object is).
+- The alone column is the open one. R1 puts a lone token at about half
+  of Meta's reading (0.47 against 1.00); the rendered test puts it at a
+  speed code (−0.11 to 0.11). If the lone-token slope here is under a
+  quarter of Meta's, the half in R1 is about parts of the feature other
+  than the length of the motion; if it is near half, it is about the
+  length too.
+
+### 2026-12-14, R3 after an independent review of the code, before any model is run
+
+A reviewer who was given the code and §6, and not our expectations,
+found no error in which frames, tokens, coordinates and folds are used
+(checked with an encoder whose tokens report what they were shown: 0
+mismatches over 3,856 clip rows and 2,041 lone-token rows). It found
+three weaknesses of the measure, and tests that did not cover the
+indexing. Changes, all before any model was run; the additions to the
+measure were agreed by the user on 2026-12-14.
+
+**1. The slope alone cannot be read.** Write the feature's motion code
+as c = ℓ + α log2(pair / 6) + noise, with ℓ the label, α = 1 for a
+displacement code and 0 for a speed code. A ridge readout answers
+w c + b, and noise makes w smaller than 1. The slope of the signed error
+is then α w, not α. Measured on a stand-in displacement code: slope
+0.94, 0.82, 0.61 as the noise grows; a feature of noise has slope 0.00.
+"`w14` slope ≤ 0.20" would be met by any encoder whose readout knows
+little, and "Meta ≥ 0.60" fails for a pure displacement code read with
+noise. Added:
+- *sensitivity*: least-squares slope of the readout's answer on the
+  label, at the fitted pair, on held-out videos, within folds (each fold
+  is answered by its own readout, and pooling folds biases it down by 2
+  to 5%). In the model above it is w.
+- *share* = slope / sensitivity = α. On the stand-in it is 1.00 to 1.03
+  at every noise level, and 0.00 for a speed code.
+- A share is read only if the sensitivity is at least 0.25 with its
+  interval above 0. Otherwise the result for that model is "not
+  readable".
+- The lines of §6 stay on the slope, with one condition added: a slope
+  under 0.20 counts for `w14` only if its readout is readable. The share
+  is reported beside it with the predictions below.
+
+**2. What the readout takes from the picture.** The token's first frame
+is the same at every pair, so a cue in it (what the object is, blur)
+adds to the sensitivity and not to the slope, and lowers the share of a
+displacement code below 1. Added, for tokens fed alone: the readouts are
+also fitted on the feature minus the feature of the first frame shown
+twice (`alone_motion`). On a stand-in with a strong cue the share of a
+displacement code is 0.5 before and 1.0 after. This assumes the two
+parts add in the feature, which an encoder need not satisfy.
+
+**3. By place in the clip.** A readout fitted on all places is mostly
+fitted on the middle ones; on a stand-in whose last token alone codes
+displacement it gave the last token 0.46 where 1.00 is right. Each place
+now has readouts fitted and scored on its own rows. The places do not
+hold the same labels (the first token of a clip is early in its video,
+the last one late).
+
+**4. Smaller.** Labels of 12 px or more are also scored apart (a 2 px
+label shows 0.33 px at a pair of 1 frame, which could lower a
+displacement code's slope for a reason outside its code). The ridge
+strength chosen is recorded. The encoder's output is refused unless it
+has exactly 256 tokens per time-step. Points, visibility and frames of a
+video must have the same number of frames. If the pixels cannot say
+which number is x, the run stops unless the order is given by hand, and
+an order the pixels contradict is refused.
+
+**5. Tests.** 24 of 37 deliberate breaks of the code passed the first
+20 tests (all motion was along x and a feature depended on the row
+only). Rewritten: an encoder whose tokens report frame, video, patch,
+times and time-step; hand-made rows with motion in every direction; the
+command run on videos of one moving blob, stored both ways. 37 tests.
+Of 49 deliberate breaks, 48 now fail a test; the one left swaps x and y
+in the direction of the label and in its scoring alike, which gives the
+same error by symmetry. Full suite: 792 passed, 4 skipped.
+
+**Predictions for the added numbers** (the slope predictions of the
+entry above stand).
+
+| | Clip | Alone | Alone, first-frame feature subtracted |
+|---|---|---|---|
+| Meta, sensitivity | 0.30 to 0.70 | 0.30 to 0.70 | 0.25 to 0.65 |
+| Meta, share | 0.60 to 1.00 | 0.60 to 1.00 | 0.80 to 1.10 |
+| `w12`, `w9`, share | within 0.15 of Meta | within 0.15 of Meta | within 0.15 of Meta |
+| `w14` epoch 90, sensitivity | within 0.15 of Meta | within 0.15 of Meta | within 0.15 of Meta |
+| `w14` epoch 90, share | at most 0.25 | 0.20 to 0.60 | 0.20 to 0.70 |
+| `w16` epoch 90, share | at most 0.25 | 0.20 to 0.65 | 0.20 to 0.75 |
+
+- A readout that is not readable for Meta in a layout (sensitivity
+  under 0.25) makes that layout inconclusive, whatever the others give.
+  I put the chance of that at about one in three: a few hundred
+  independent tracks stand against 768 dimensions.
+
 ### 2026-12-13, two assumptions of the real-video tests found unverified
 
 Found by an independent check of every statement the paper attributes to
@@ -1824,6 +2004,29 @@ files.
   effect of compression we add, not of whatever the source footage of
   DAVIS went through at capture. And it says nothing on what training on
   compressed SA-V video taught the model; S3 is the test of that.
+
+### R3: the point-track file read, 2026-12-14 (no model run)
+
+`python -I evals/input_format_study/tapvid.py` on
+`tapvid_davis/tapvid_davis.pkl` (restricted reader: arrays of numbers
+only). This settles the two points §6 left open.
+
+- 30 videos, the DAVIS 2017 val list. Per video: `points` [points,
+  frames, 2] float32 in 0 to 1, `occluded` [points, frames] bool, `video`
+  [frames, 480, 854, 3] uint8. 5 to 25 points and 34 to 104 frames a
+  video.
+- Labels with the point visible at a frame and 6 frames (0.25 s) later:
+  23,515 over the 30 videos; 20,459 on the 24 videos of 49 frames or
+  more, which the 8-token clip of R1 needs (short: `motocross-jump`,
+  `judo`, `shooting`, `lab-coat`, `car-shadow`, `scooter-black`).
+- Median move over 0.25 s, as a share of the frame: 0.0003
+  (`drift-chicane`) to 0.20 (`motocross-jump`); under 2 px at 256 px in
+  two videos (`drift-chicane`, `breakdance`).
+- Not yet counted: how many labels stay inside the centre square the
+  model is shown (the frame is 854 wide and the square keeps the middle
+  56% of the width). The test prints this count before it loads a model.
+- Which of the two numbers of a point is x is not stated in the file and
+  is checked on the pixels before any use.
 
 ## 12. Order and cost
 

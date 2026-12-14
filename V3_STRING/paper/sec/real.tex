@@ -89,8 +89,10 @@ files; training used none of it. We take its frame rate to be 24 frames
 per second, the rate stated for DAVIS-2016~\cite{perazzi2016davis}, whose
 sequences make up 50 of the 90 used here; the rate of the other 40 is not
 documented; on the DAVIS-2016 test videos alone the slopes of
-Table~\ref{tab:real} change by at most 0.03 (end of this section). Frames are resized to 256 pixels and
-clips start every 12 frames. $M$ is fitted on the train split and every
+Table~\ref{tab:real} change by at most 0.03 (end of this section). Each frame ($854 \times 480$) is resized with bicubic interpolation so
+that its short side is 256 pixels ($455 \times 256$), and the central
+$256 \times 256$ square is kept, which drops the left and right 22\% of
+the width. Clips start every 12 frames. $M$ is fitted on the train split and every
 number is from the val split (54 and 24 videos long enough for the longest
 clip; the six val videos left out are short, and several of them show
 fast motion, so the sample leans toward slower video). Only tokens that

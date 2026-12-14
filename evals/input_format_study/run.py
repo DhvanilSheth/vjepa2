@@ -17,6 +17,8 @@ linear probes.  Four subcommands, one per part of the design:
   velocity   G1  one linear readout of velocity for several sampling
                  intervals (speed constancy): the test of a model that is
                  given the time of every frame
+  pointtrack R3  the same readout on real video, against point tracks that
+                 people annotated (TAP-Vid-DAVIS)
 
 Each takes the encoder like the tracking probe does (--released FILE,
 --run FOLDER or --levjepa FOLDER) and writes one JSON file into --out.
@@ -37,7 +39,18 @@ import numpy as np
 import torch
 
 from app.vjepa_3.pretrained import RELEASED_2_1
-from evals.input_format_study import arrow, clocksign, formats, kinematics, probes, realvideo, stimuli, timescale
+from evals.input_format_study import (
+    arrow,
+    clocksign,
+    formats,
+    kinematics,
+    pointtrack,
+    probes,
+    realvideo,
+    stimuli,
+    tapvid,
+    timescale,
+)
 from evals.video_tracking_frozen import eval as tracking
 from evals.video_tracking_frozen.davis import read_sequences
 from src.utils.logging import get_logger
@@ -543,6 +556,146 @@ def run_clocksign(args):
         logger.info(line)
     path = write_report(args, "clocksign", stem, without_nan(report))
     np.savez_compressed(path.replace(".json", "_tokens.npz"), **clocksign.raw_arrays(data))
+    return report
+
+
+def run_pointtrack(args):
+    """Test R3 of V3_STRING/EVAL_PROTOCOL.md (pointtrack.py): against point
+    tracks that people annotated, does a readout of how far a point moves in
+    0.25 s, fitted at one frame interval, keep its answer at the others?
+
+    The labels are read, checked and counted before an encoder is loaded:
+    which of a point's two numbers is x is decided on the pixels, and a file
+    that leaves fewer than `pointtrack.MIN_LABELS` moving labels is refused."""
+    if args.tag and not re.fullmatch(r"[A-Za-z0-9._-]+", args.tag):
+        raise SystemExit(f"--tag {args.tag!r}: letters, digits, '.', '_' and '-' only")
+    data = tapvid.load(args.tapvid)
+    missing = [name for name, record in data.items() if not {"points", "occluded", "video"} <= set(record)]
+    if missing:
+        raise SystemExit(f"no points, occluded and video for {missing[:3]}: not a TAP-Vid file of whole videos")
+    for name, record in data.items():
+        points, occluded, video = record["points"], record["occluded"], record["video"]
+        fits = (
+            points.ndim == 3
+            and points.shape[2] == 2
+            and video.ndim == 4
+            and video.shape[3] == 3
+            and occluded.shape == points.shape[:2]
+            and points.shape[1] == len(video)
+        )
+        if not fits:
+            raise SystemExit(
+                f"{name}: points {points.shape}, occluded {occluded.shape} and video {video.shape} do not "
+                f"describe the same frames"
+            )
+    fold = pointtrack.fold_of(data)  # over every video of the file, whatever is run
+    try:
+        order, order_check = pointtrack.point_order(data)
+    except ValueError as error:
+        if not args.point_order:
+            raise SystemExit(f"{error}; if the order is known from elsewhere, give it with --point-order")
+        order, order_check = args.point_order, {"refused": str(error)}
+        logger.info(f"{error}; taken as {order} because --point-order says so")
+    else:
+        if args.point_order and args.point_order != order:
+            raise SystemExit(f"--point-order {args.point_order}, but the pixels say {order}: {order_check}")
+        logger.info(
+            f"a point is stored as {'(x, y)' if order == 'xy' else '(y, x)'}: following it beats staying in "
+            f"{order_check[order]:.2f} of {order_check['labels'][order]} moving labels "
+            f"({order_check['yx' if order == 'xy' else 'xy']:.2f} read the other way)"
+        )
+    names = sorted(data)[: args.max_videos]
+    videos, counts = [], {}
+    logger.info("video | frames | labels in the square | moving at least 2 px | clips")
+    for name in names:
+        record = data[name]
+        height, width = record["video"].shape[1:3]
+        labels = pointtrack.labels_of(
+            record["points"], record["occluded"], width, height, args.size, args.patch_size, order
+        )
+        videos.append((name, labels))
+        counts[name] = {
+            "frames": int(len(record["video"])),
+            "labels": int(len(labels["moving"])),
+            "moving": int(labels["moving"].sum()),
+            "clips": len(pointtrack.clip_starts(len(record["video"]))),
+            "fold": fold[name],
+        }
+        c = counts[name]
+        logger.info(f"{name} | {c['frames']} | {c['labels']} | {c['moving']} | {c['clips']}")
+    moving = sum(c["moving"] for c in counts.values())
+    logger.info(f"moving labels in all: {moving}, in {sum(c['moving'] > 0 for c in counts.values())} videos")
+    if moving < pointtrack.MIN_LABELS and not args.max_videos:
+        raise SystemExit(f"{moving} moving labels: fewer than {pointtrack.MIN_LABELS}, no encoder is run")
+
+    encoder, geometry, stem, device = load_encoder(args, args.size)
+    if geometry["tubelet_size"] != realvideo.TUBELET or geometry["patch_size"] != args.patch_size:
+        raise SystemExit(f"this test needs tubelets of {realvideo.TUBELET} frames and patches of {args.patch_size} px")
+    timed = bool(getattr(encoder, "takes_frame_times", False))
+    dtype = tracking.DTYPES[args.dtype]
+    logger.info(f"encoder takes frame times: {timed}")
+
+    @torch.no_grad()
+    def student(clip, times):
+        return tracking.encode(encoder, clip, times, dtype)
+
+    def load(name):
+        return pointtrack.square_frames(data[name]["video"], args.size).to(device)
+
+    start = time.time()
+    collected = pointtrack.collect(
+        student, videos, load, timed, (args.size // args.patch_size) ** 2, args.batch_size, log=logger.info
+    )
+    report = {
+        "settings": {
+            "checkpoint": args.checkpoint if args.run else None,
+            "dtype": args.dtype,
+            "tapvid": os.path.abspath(args.tapvid),
+            "max_videos": args.max_videos,
+            "size": args.size,
+            "fps": pointtrack.FPS,
+            "pair_frames": list(pointtrack.PAIR_FRAMES),
+            "label_frames": pointtrack.CANONICAL_FRAMES,
+            "frames_point_must_be_seen_in": list(pointtrack.SHOWN),
+            "min_move_px": pointtrack.MIN_MOVE,
+            "fast_move_px": pointtrack.FAST_MOVE,
+            "min_sensitivity": pointtrack.MIN_SENSITIVITY,
+            "tokens_per_clip": pointtrack.N_TOKENS,
+            "token_stride_frames": pointtrack.TOKEN_STRIDE,
+            "folds": pointtrack.N_FOLDS,
+            "ridge_grid": list(probes.RIDGE_GRID),
+            "bootstrap_draws": 1000,
+            "point_order": order,
+            "point_order_check": order_check,
+            "takes_frame_times": timed,
+            **geometry,
+        },
+        "videos": counts,
+    }
+    arrays = {}
+    for layout in (*pointtrack.LAYOUTS, pointtrack.MOTION):
+        rows = collected["alone" if layout == pointtrack.MOTION else layout]
+        if rows is None:
+            report[layout] = None
+            continue
+        if layout == pointtrack.MOTION:
+            rows = pointtrack.without_appearance(rows)
+        row_fold = np.array([fold[collected["videos"][v]] for v in rows["video"]])
+        report[layout], prediction = pointtrack.analyse(rows, row_fold, seed=args.seed, places=layout == "clip")
+        logger.info(f"{layout}: readouts fitted and scored")
+        for key in ("video", "point", "frame", "dx", "dy", "position"):
+            arrays[f"{layout}_{key}"] = rows[key]
+        arrays[f"{layout}_fold"] = row_fold.astype(np.int8)
+        arrays[f"{layout}_prediction"] = prediction  # [rows, fitted pair, tested pair], log2 px
+    report["seconds"] = time.time() - start
+    for line in pointtrack.format_table(report).split("\n"):
+        logger.info(line)
+    if args.max_videos:
+        stem += f"_first{args.max_videos}"  # a quick check never overwrites a full run
+    if args.tag:
+        stem += f"_{args.tag}"
+    path = write_report(args, "pointtrack", stem, without_nan(report))
+    np.savez_compressed(path.replace(".json", "_rows.npz"), videos=np.array(collected["videos"]), **arrays)
     return report
 
 
@@ -1056,6 +1209,21 @@ def build_parser():
     p.add_argument("--max-videos", type=int, help="first N videos of each split (a quick check)")
     p.add_argument("--tag", help="added to the names of the files written; needed for a copy of DAVIS")
     p.set_defaults(fn=run_clocksign)
+
+    p = sub.add_parser("pointtrack", help="R3 of EVAL_PROTOCOL.md: a readout of motion against human point tracks")
+    common(p)
+    p.add_argument("--tapvid", required=True, help="tapvid_davis.pkl (read with the restricted loader of tapvid.py)")
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--patch-size", type=int, default=16, help="checked against the encoder once it is loaded")
+    p.add_argument("--batch-size", type=int, default=8, help="clips per forward pass")
+    p.add_argument("--max-videos", type=int, help="first N videos by name (a quick check)")
+    p.add_argument("--tag", help="added to the names of the files written")
+    p.add_argument(
+        "--point-order",
+        choices=("xy", "yx"),
+        help="which of a point's two numbers is x: only used when the check on the pixels cannot tell",
+    )
+    p.set_defaults(fn=run_pointtrack)
 
     p = sub.add_parser("arrow", help="S3 of EVAL_PROTOCOL.md: forward against backward, and the codec's part in it")
     common(p)
