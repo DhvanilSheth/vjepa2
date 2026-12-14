@@ -10,7 +10,7 @@ weights or without a pretrained teacher. The speed code is therefore a
 re-expression of motion information the teacher already holds; the method
 does not show that the information can be learned this way from the start.
 
-\paragraph{On real video the conversion is about half.}
+\paragraph{On real video the whole feature is converted by half.}
 The rendered speed test uses translations of still images, without motion
 blur, rotation, scaling or occlusion, and the method passes it, also when
 a token is fed alone. On real video (Section~\ref{sec:real}) the readings
@@ -20,21 +20,25 @@ after 27{,}000 updates, where the gain has levelled off. About half of that move
 what a token shows: fed alone, a token reaches a slope of 0.47 to 0.58
 and a clock slope of 0.23 to 0.25. The other half belongs to tokens that have the
 frame $0.25$\,s later, or frames around that moment, elsewhere in their
-clip, and longer training improves mostly that half. Whether the rescaling can be completed from
-the two frames of a token on real motion, where the target for a short
-pair is partly a forecast, we do not know.
+clip, and longer training improves mostly that half. These readings
+compare whole features. For the length of the motion alone, read against
+human point tracks, a lone token is converted in full
+(Section~\ref{sec:real}); what it lacks is the rest of the feature of the
+later frame, which for a short pair is partly a forecast.
 
-\paragraph{The real-video test shares the teacher.}
+\paragraph{The reading against the teacher, and the point-track test.}
 The references of Eq.~\eqref{eq:candidates} come from the network that
 also supplies the training target, and the reading of
 Eq.~\eqref{eq:reading} is close to the second term of
 Eq.~\eqref{eq:loss} evaluated on held-out video and turned into a choice
 among seven. The models it is compared with were not trained on that term.
 The test therefore measures agreement with the teacher's description of
-$0.25$\,s of motion, not agreement with the motion itself. A test against
-human point tracks, which neither we nor the teacher produced, has not
-been run, and until it is the real-video result should be read as a
-held-out measure of the training objective.
+$0.25$\,s of motion, not agreement with the motion itself. The test
+against human point tracks does not share the teacher, and has limits of
+its own: it works on lone tokens only, on 30 videos and about 650 tracks;
+its linear readout follows 0.35 to 0.62 of the label, so it is read as a
+ratio and not as a slope; the lines we wrote for it could not be judged;
+and it shows an overshoot of the conversion that we cannot explain.
 
 \paragraph{A token alone is a short clip.}
 Our measure of rescaling feeds the student two frames, and it was trained
@@ -145,13 +149,14 @@ tracking, and fails without time as predicted. On real video the slope of
 the same model's readings in a clip moves most of the way from the pair
 shown to a fixed interval and it follows a false clock about halfway, but
 its readings are spread and it falls short of the lines we wrote before
-measuring. Half of that effect is a rescaling of what a token shows: a
-token fed alone reaches a slope of 0.5, where the released model and both
-controls stay at 1. The other half comes from the frames of neighbouring
-tokens, placed by their times. The effect stops when the clock runs backward unless reversed clips with
-their true times are in training, and the test shares the training
-teacher. The open questions are whether the
-rescaling on real video can be completed, whether the result holds
-against motion measured independently of the teacher, whether the same
+measuring. A token fed alone reaches half of that (a slope of 0.5, where the
+released model and both controls stay at 1); the other half comes from
+the frames of neighbouring tokens, placed by their times. Against human
+point tracks, with no teacher, the amount of motion read from a lone
+token does not follow the frame interval at all, where it does for the
+released model and both controls. The effect stops when the clock runs backward unless reversed clips with
+their true times are in training. The open questions are whether the
+rest of the feature can be converted from a lone token on real video,
+why the conversion of the amount of motion overshoots, whether the same
 holds when training from random weights without a pretrained teacher, and
 which tasks gain from an encoder whose features are in units of time.

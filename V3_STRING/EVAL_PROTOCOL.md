@@ -2148,6 +2148,200 @@ Labels of 12 px or more, slope: alone 0.37, 0.51, 0.65, 0.63; subtracted
   analysis, would say what a perfect displacement code scores on these
   labels. Proposed to the user, not built.
 
+### R3 on the five other models, 2026-12-14 (commit `bd749b6`)
+
+Predictions in §11 (three entries of 2026-12-14). Files:
+`$L/pointtrack/g0_pointtrack_<run>_<checkpoint>.json` and `_rows.npz`.
+Same 18,184 labels (30 videos) alone and 13,541 labels (24 videos,
+45,265 rows) in clips for every model.
+
+**Lone token, readout fitted at 1, 2, 4, 6 frames.**
+
+| Model | Slope | Sensitivity | Share | Share, first-frame feature subtracted |
+|---|---|---|---|---|
+| Meta | 0.36, 0.45, 0.55, 0.52 | 0.35, 0.45, 0.60, 0.61 | 1.03, 1.00, 0.92, 0.84 | 1.24, 1.18, 0.97, 0.86 |
+| `w12` | 0.30, 0.39, 0.46, 0.46 | 0.35, 0.46, 0.58, 0.62 | 0.86, 0.85, 0.79, 0.75 | 1.47, 1.27, 0.98, 0.84 |
+| `w9` | 0.31, 0.37, 0.44, 0.45 | 0.37, 0.48, 0.62, 0.62 | 0.85, 0.78, 0.72, 0.73 | 1.01, 0.90, 0.76, 0.73 |
+| `w14`, epoch 30 | −0.13, −0.13, −0.14, −0.09 | 0.44, 0.50, 0.61, 0.62 | −0.30, −0.25, −0.23, −0.15 | −0.28, −0.23, −0.18, −0.10 |
+| `w14`, epoch 90 | −0.15, −0.15, −0.17, −0.11 | 0.43, 0.51, 0.60, 0.62 | −0.34, −0.29, −0.29, −0.18 | −0.31, −0.28, −0.21, −0.10 |
+| `w16`, epoch 90 | −0.10, −0.10, −0.13, −0.12 | 0.45, 0.50, 0.60, 0.61 | −0.22, −0.20, −0.22, −0.20 | −0.19, −0.18, −0.17, −0.16 |
+
+Intervals of the share: the highest upper end among the three `w14` and
+`w16` rows is −0.11; the lowest lower end among Meta, `w12` and `w9` is
+0.66. Error at 0.25 s, first frame twice against a real pair: Meta 1.07
+and 0.63; `w12` 1.05 and 0.62; `w9` 1.07 and 0.62; `w14` epoch 30 1.07
+and 0.60; epoch 90 1.08 and 0.60; `w16` 1.07 and 0.61. Error of
+answering the mean: 1.09.
+
+**In a clip (inconclusive by the rule written before the run).** Share:
+Meta 0.25 to 0.45; `w12` −0.02 to 0.26; `w9` 0.17 to 0.37; `w14` epoch
+30 −0.43 to −0.22; epoch 90 −0.34 to −0.17; `w16` −0.31 to −0.17.
+
+**Direction, readout fitted at 6 frames, median error at 1, 2, 4, 6
+frames, lone token.** Meta 50, 45, 37, 35 degrees; `w12` 42, 39, 33, 31;
+`w9` 43, 37, 31, 31; `w14` epoch 30 33, 30, 27, 30; epoch 90 35, 32, 27,
+29; **`w16` 87, 78, 36, 27**. In a clip `w16` is at 34, 32, 30, 33.
+
+**Against the predictions.**
+- `w14` epoch 90, lone token: slope 0.10 to 0.45 and share 0.20 to 0.60:
+  **both fail, on the side of a stronger effect** (−0.17 to −0.11;
+  −0.34 to −0.18). Epoch 30 (slope 0.15 to 0.50) and `w16` (slope 0.10
+  to 0.50, share 0.20 to 0.65): **fail the same way**. Share after the
+  subtraction (0.20 to 0.70; 0.20 to 0.75): **fails the same way**.
+- `w14` epoch 90, sensitivity within 0.15 of Meta: **holds** (largest
+  gap 0.08, in `w14`'s favour). Error at the fitted pair within 0.10 of
+  Meta: **holds** (0.60 against 0.63).
+- `w12`, `w9` share within 0.15 of Meta: **holds for `w12` at 2, 4, 6
+  frames and fails at 1 (0.17); fails for `w9` at 1, 2, 4 (0.18 to
+  0.22)**. Both controls sit 0.1 to 0.2 under Meta. Slopes within 0.15
+  of Meta: **holds** for both.
+- In a clip: `w14` epoch 90 and `w16` at most 0.15 (slope) and at most
+  0.25 (share): **holds**; epoch 30 slope 0.05 to 0.30: **fails** (−0.20
+  to −0.13). None of this is read, the layout being inconclusive.
+- The lines of §6: not judged. They were written for clips, and on lone
+  tokens Meta's and `w12`'s slopes (0.30 to 0.55) are under the 0.60 the
+  line asks of them, for the reason given on 2026-12-14 (the readout
+  follows 0.35 to 0.62 of the label). `w14`'s slope is under 0.20 with a
+  readable readout.
+
+**Reading, with what is still to be checked.**
+- By its share a lone token of `w14` does not code the displacement
+  between its two frames: −0.34 to −0.15 against 0.72 to 1.03 for the
+  three models that were not trained for it, with the same sensitivity
+  and the same error, and with nothing coming from the picture alone.
+  This is the rendered result (a speed code from one token) on real
+  motion and on labels no model made. Training from epoch 30 to 90
+  changes it little.
+- It differs from R1 on lone tokens (0.47 to 0.58 of the way). The
+  entry written before the run says how to read that: the length of the
+  motion is converted; what R1's nearest reference also asks for, and a
+  lone token does not have, is the rest of the teacher's feature of the
+  frame 0.25 s later.
+- **Not yet excluded: a readout that goes quiet.** The slope is of the
+  mean answer. If the readout fitted at 6 frames answered near the mean
+  when shown a pair of 1 frame, its slope would also be near 0. The
+  error of each readout at each pair settles it (for a code that holds,
+  the readout fitted at 6 frames is about as good at 1 frame as the one
+  fitted there; for one that goes quiet it is at the error of the mean,
+  1.09). Those numbers are in the result files and were not in what was
+  pasted; asked for.
+- **The shares are below 0, not at 0.** A code that scales what two
+  near frames show by their clock would do that if short moves are
+  longer than their share of the 0.25 s move (annotation error,
+  unsteady motion). The references (§11, same day) say whether −0.2 to
+  −0.3 is what such a code gives; not run yet.
+- `w16` loses the direction of a lone token at short pairs (87 and 78
+  degrees at 1 and 2 frames, chance 90), in a clip it does not. Not
+  predicted, not explained. It joins the fall of its lone-token clock
+  slope (0.25 to 0.14) as a cost of training with reversed clips.
+
+### R3: the two open checks, 2026-12-14 (commit `02aab9c`)
+
+Read from the logs of the six runs, and `run reference`
+(`$L/pointtrack/g0_pointtrack_reference.json`; no encoder).
+
+**1. Does the readout go quiet at the other pairs? No.** Error in
+octaves of each lone-token readout at each pair (answering the mean:
+1.09).
+
+| Model | Fitted at 6, used at 1, 2, 4, 6 | Fitted at 1, used at 1, 2, 4, 6 |
+|---|---|---|
+| Meta | 1.41, 1.07, 0.72, 0.63 | 0.84, 0.85, 1.01, 1.14 |
+| `w12` | 1.31, 1.04, 0.72, 0.62 | 0.85, 0.83, 0.93, 1.04 |
+| `w9` | 1.27, 0.93, 0.67, 0.62 | 0.81, 0.81, 0.96, 1.00 |
+| `w14`, epoch 30 | 0.74, 0.77, 0.71, 0.60 | 0.75, 0.72, 0.69, 0.85 |
+| `w14`, epoch 90 | 0.76, 0.78, 0.73, 0.60 | 0.73, 0.71, 0.67, 0.85 |
+| `w16`, epoch 90 | 0.80, 0.86, 0.81, 0.61 | 0.74, 0.73, 0.72, 0.82 |
+| Reference, displacement | 2.50, 1.54, 0.60, 0.00 | 0.59, 0.81, 1.42, 1.82 |
+| Reference, rescaled | 0.61, 0.52, 0.29, 0.00 | 0.59, 0.53, 0.39, 0.30 |
+
+- For `w14` the readout of 6 frames, shown a pair of 1 frame, is off by
+  0.76; the readout fitted at 1 frame is off by 0.73 there. For Meta the
+  same two numbers are 1.41 and 0.84. The answer of `w14`'s readout keeps
+  following the label at the other pairs.
+- It is not the same code at every pair. From the pairs under 6 frames
+  to the pair of 6 the error rises to 0.82 to 0.87 (0.60 for the readout
+  fitted there); among 1, 2 and 4 frames it stays within 0.06. The pair
+  of 6 frames is the one that needs no conversion, and its feature sits
+  a little apart from the converted ones.
+- For the rescaled reference the transfer from 1 frame to 6 improves
+  (0.59 to 0.30); for `w14` it worsens. `w14` is not a perfect rescaler.
+
+**2. What a perfect code scores on these labels.**
+
+| Reference | Slope | Sensitivity | Share |
+|---|---|---|---|
+| Displacement | 0.70, 0.76, 0.89, 0.98 | 0.60, 0.69, 0.88, 1.00 | 1.17, 1.10, 1.01, 0.98 |
+| Rescaled | −0.02 at every fitted pair | as above | −0.03, −0.03, −0.02, −0.02 |
+
+Mean of the displacement code minus the label: −2.52, −1.54, −0.56, 0
+octaves at 1, 2, 4, 6 frames (steady motion: −2.58, −1.58, −0.58, 0).
+Moves under the 0.25 px floor: 1.9% at 1 frame, 0.4% at 2. Direction of
+the move shown against the direction of the label: 18, 14, 6, 0 degrees.
+
+- Predicted: displacement share 1.00 to 1.30 fitted at 1 frame:
+  **holds** (1.17); 0.80 to 0.95 fitted at 6: **fails** (0.98).
+  Sensitivity 0.55 to 0.85 and 0.97 to 1.00: **holds**. Rescaled slope
+  −0.30 to −0.05: **fails** (−0.02). Mean code minus label at 1 frame
+  −2.4 to −2.0: **fails** (−2.52). Rows at the floor 2 to 10%: **fails**
+  (1.9%). Motion on these labels is steadier, and the annotations
+  cleaner, than I assumed.
+- The displacement reference falls with the fitted pair by 0.19 (1.17
+  to 0.98) and Meta's share by 0.19 (1.03 to 0.84). **The fall is in
+  the labels**, as the entry before the run said it might be.
+- Share as a position between the two references (0 = the rescaled
+  one, 1 = the displacement one), fitted at 1, 2, 4, 6 frames: Meta
+  0.88, 0.91, 0.91, 0.86; `w12` 0.74, 0.78, 0.78, 0.77; `w9` 0.73,
+  0.72, 0.71, 0.75; `w14` epoch 30 −0.23, −0.19, −0.20, −0.13; `w14`
+  epoch 90 −0.26, −0.23, −0.26, −0.16; `w16` −0.16, −0.15, −0.19,
+  −0.18.
+- **The shares below 0 are not explained by the labels.** A perfect
+  rescaler is at −0.02. `w14`'s readout answers a longer move the
+  closer the two frames are: by 0.11 to 0.17 octaves per octave of the
+  pair. Either it converts too far, or its feature carries something
+  that moves with the pair beside the motion code; the two are not
+  separated. The rendered test on two frames shows slopes of the same
+  size and sign at epoch 90 (−0.11 to +0.11).
+
+**R3, as it stands.**
+- On labels no model made, a lone token of `w14` and of `w16` does not
+  code the displacement between its two frames: position −0.26 to −0.13
+  where the released model is at 0.86 to 0.91 and the two controls at
+  0.71 to 0.78; same sensitivity (0.43 to 0.62 against 0.35 to 0.62),
+  same error at 0.25 s (0.60 against 0.62 to 0.63), nothing from the
+  picture alone (1.07, the mean 1.09), and readouts that hold at the
+  other pairs. The prediction (0.20 to 0.60, half as in R1) was wrong on
+  the side of the method.
+- R1 on lone tokens (0.47 to 0.58) and R3 on lone tokens do not measure
+  the same thing, and the reading agreed before the run stands: the
+  length of the motion is converted; the rest of the teacher's feature
+  of the later frame is not there to be had from two near frames.
+- Limits. One dataset (30 videos, about 650 tracks). Lone tokens only:
+  in a clip the test separates nothing. A linear readout that follows
+  0.35 to 0.62 of the label. The lines of §6 could not be judged as
+  written. The conversion overshoots by an amount that is not explained.
+  `w14` at epoch 90 is one run; epoch 30 is one of three seeds.
+
+### R3 on the other seeds and on epoch 60, 2026-12-14 (commit `02aab9c`)
+
+No prediction was written before this run; it is a repeat of the
+lone-token test on the three other `w14` runs on disk. Files as above.
+
+| Run | Share, fitted at 1, 2, 4, 6 frames | Sensitivity | 6-frame readout at 1 frame; own readout |
+|---|---|---|---|
+| seed 239, epoch 30 (on record) | −0.30, −0.25, −0.23, −0.15 | 0.44 to 0.62 | 0.74; 0.75 |
+| seed 1239, epoch 30 | −0.32, −0.27, −0.25, −0.17 | 0.43 to 0.62 | 0.76; 0.74 |
+| seed 2239, epoch 30 | −0.41, −0.35, −0.33, −0.24 | 0.43 to 0.61 | 0.81; 0.74 |
+| seed 239, epoch 60 | −0.31, −0.26, −0.25, −0.16 | 0.43 to 0.62 | 0.75; 0.74 |
+| seed 239, epoch 90 (on record) | −0.34, −0.29, −0.29, −0.18 | 0.43 to 0.62 | 0.76; 0.73 |
+
+- The three seeds agree in sign and size (−0.41 to −0.15), and epochs
+  30, 60 and 90 of one seed differ by at most 0.06. The highest upper
+  end of any interval is still −0.11.
+- The overshoot below 0 is in every run, largest for seed 2239, whose
+  6-frame readout is also the worst at 1 frame (0.81). It is a property
+  of the method as trained, not of one run.
+
 ## 12. Order and cost
 
 | Step | GPU time | Needs |

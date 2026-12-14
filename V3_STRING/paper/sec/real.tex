@@ -2,7 +2,7 @@
 % Every number below is measured (EVAL_PROTOCOL.md section 11a, runs of
 % 2026-12-11 and 2026-12-12). Pass lines and predictions were written before
 % each run (EVAL_PROTOCOL.md sections 4, 5 and 11).
-% Open: forward against backward probes (S3), human point tracks (R3).
+% Open: forward against backward probes (S3).
 % 2026-12-14: compression control (C0) scored.
 % 2026-12-13: scored by place in the clip and on the DAVIS-2016 videos alone
 % (EVAL_PROTOCOL.md section 11a). Most of the effect is the next token's
@@ -483,7 +483,7 @@ range, were not run. For the model of the preceding paragraphs the claim
 therefore holds for increasing clocks within the trained range.
 
 \paragraph{Against human point tracks.}
-% R3 of EVAL_PROTOCOL.md. Released model scored 2026-12-14; the other models are being scored.
+% R3 of EVAL_PROTOCOL.md. Six models and two references scored 2026-12-14 (section 11a).
 Every reading above uses the released model as its reference. A test
 without it: TAP-Vid-DAVIS~\cite{doersch2022tapvid} gives hand-annotated
 tracks of points on the 30 val videos. A label is a point at a frame $s$
@@ -508,14 +508,44 @@ codes, 1.00 to 1.03 while the slope falls from 0.94 to 0.61).
 
 For the released model the readout is off by 0.63 octaves at $1/4$\,s,
 against 1.09 for answering the mean and 1.07 for a readout that sees the
-first frame twice, so it reads motion and nothing from appearance. Its
-slope is 0.36 to 0.55, its sensitivity 0.35 to 0.61 and its share 0.84 to
-1.03 over the four fitted intervals: a displacement code, as expected.
-The same token inside a clip of 8 tokens gives a share of 0.25 to 0.45
-for the released model. The tokens of that clip are always $1/4$\,s apart,
-so the motion from one token to the next spans the label's interval at
-every $k$, and the readout leans on it; in a clip this test separates no
-model from any other, and we read it on lone tokens only.
+first frame twice, so it reads motion and nothing from appearance; the
+other models are within 0.03 of these three numbers. Two references that
+no model enters say what the share should be on these labels: a
+``feature'' that is the annotated displacement between the two frames shown
+scores 0.98 to 1.17 over the four fitted intervals, and the same
+displacement multiplied by $\delta^\star / \delta$, a perfect rescaling,
+scores $-0.03$ to $-0.02$. The released model is at 0.84 to 1.03, the untimed control
+at 0.75 to 0.86 and the timed control without the fixed target at 0.72 to
+0.85. \method{} is at $-0.41$ to $-0.15$ over three runs of 9{,}000 updates,
+at $-0.31$ to $-0.16$ after 18{,}000 and $-0.34$ to $-0.18$ after
+27{,}000, and with reversed clips in training at $-0.22$ to $-0.20$; its sensitivity (0.43 to 0.62) is that of the released model
+(0.35 to 0.61). The highest upper end of the intervals of our six runs
+is $-0.11$ and the lowest lower end of the other three is 0.66. The
+readouts also hold at the other intervals: the one fitted at $1/4$\,s,
+shown a pair $1/24$\,s apart, is off by 0.76 octaves for \method{}, where
+the one fitted at $1/24$\,s is off by 0.73; for the released model the two
+are 1.41 and 0.84. Before the run we had predicted a share of 0.2 to 0.6
+for \method{}, half as in the lone-token reading above. The two tests do
+not ask the same thing. This one asks only how far the point moves, and a
+lone token converts that. The reading against the teacher asks for the
+whole feature of the pair $1/4$\,s apart, and what the later frame looks
+like is not to be had from two frames $1/24$\,s apart.
+
+Three limits. The share of \method{} is below zero where a perfect
+rescaling gives $-0.02$: its readout answers a longer move the closer the
+two frames, by 0.11 to 0.17 octaves per octave of the interval, and from
+the shorter intervals to $1/4$\,s its error rises to 0.85 to 0.87 (0.60
+for the readout fitted there). We cannot say whether it converts too far or
+carries something else that moves with the interval. The model trained
+with reversed clips loses the direction of a lone token at the two
+shortest intervals (a direction readout fitted at $1/4$\,s is off by 87 and
+78 degrees, 35 and 32 for \method{}; 90 is chance). And the same token
+inside a clip of 8 tokens gives the released model a share of only 0.25 to
+0.45: the tokens of that clip are always $1/4$\,s apart, so the motion
+from one token to the next spans the label's interval at every $k$, and
+the readout leans on it. In a clip this test separates no model from any
+other, and we read it on lone tokens only. The lines we had written for
+this test were for clips and could not be judged.
 
 \paragraph{Frames that went through a video codec.}
 The training videos are H.264 files and the test frames are images. To
