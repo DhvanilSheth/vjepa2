@@ -29,41 +29,26 @@
 \begin{abstract}
 Video encoders trained by masked prediction see an ordered list of frames
 and are not told the time between them. Frames fix how far things move
-between them and not how fast: the same frames come from a faster scene
-filmed at a higher rate. An encoder given only frames can therefore encode
-displacement, not speed. We give a test
-that separates the two: a readout of speed fitted at one frame interval is
-applied at another. The released V-JEPA~2.1 ViT-B behaves as a
-displacement code under this test (slope 0.71 to 0.80, where 1 is
+and not how fast, so such an encoder can hold displacement and not speed.
+We give a test that separates the two, and find that the released
+V-JEPA~2.1 ViT-B is a displacement code (slope 0.71 to 0.80, where 1 is
 displacement and 0 is speed). Supplying the time of each frame goes only
-part of the way (slope 0.30 to 0.37), because prediction inside a clip
-needs little more than ratios of time differences. \method{} makes
-the target the feature that a frozen copy of the released encoder gives to
-two frames a fixed 0.25\,s apart, whatever interval the student sees. With
-time supplied the slope is $-0.14$ to $0.10$; without time it stays at
-0.70 to 0.83, as the argument predicts. Tracking on DAVIS-2017 is kept
-(68.4 against 68.9 $\mathcal{J}\&\mathcal{F}$). On real video we read the feature without a
-speed readout, against lines written before the test was run. The released
-encoder describes the frame pair it is shown (slope 0.86). For \method{}
-the slope falls to 0.24, and to 0.09 after three times the training,
-where it levels off, and it follows a false clock part of the way (0.52,
-then 0.69); both lines we set are missed. In a clip the frame 0.25\,s later is often among the other
-frames, and a token that has it reaches 0.06 where one that does not stays
-near 0.5. We therefore feed tokens alone, two frames and their times. On
-rendered motion the slope is unchanged ($-0.17$ to $0.09$): the encoder
-rescales what one token shows. On real video a lone token gives 0.47 to
-0.58, against 0.99 to 1.00 for every control. A second test uses no teacher: against hand-annotated point tracks, a
-readout of how far a point moves in 0.25\,s is fitted at one interval
-and applied at the others. It shifts with the interval for the released
-encoder and two controls (0.72 to 1.03 of the shift of a displacement
-code) and not for a lone token of \method{} ($-0.41$ to $-0.15$, three
-seeds), whose answer follows a false clock. A lone
-token thus rescales the amount of motion; the rest of the teacher's
-feature comes from other frames, placed by their times.
-The effect stops when the clock runs backward, and returns when reversed
-clips with their true times are added to training. The
-method fine-tunes a released encoder; training from random weights
-remains open.
+part of the way (0.30 to 0.37), because prediction inside a clip needs
+only ratios of time differences. \method{} makes the target the feature
+that a frozen copy of the released encoder gives to two frames a fixed
+0.25\,s apart, whatever interval the student sees. With time supplied the
+slope on rendered motion is $-0.14$ to $0.10$; without time it stays at
+0.70 to 0.83, as the argument predicts; and tracking on DAVIS-2017 is
+kept (68.4 against 68.9 $\mathcal{J}\&\mathcal{F}$). On real video the
+effect is partial. Read against the teacher's features, a token fed alone
+moves half of the way to a fixed interval (slope 0.47 to 0.58, against
+0.99 to 1.00 for every control), and the rest comes from other frames of
+its clip. Read against human point tracks, with no teacher, the amount of
+motion a token states no longer shifts with the frame interval ($-0.41$
+to $-0.15$ of the shift of a displacement code, against 0.72 to 1.03 for
+the released encoder and two controls) and follows a false clock (0.99 to
+1.31). The method fine-tunes a released encoder; training from random
+weights remains open.
 \end{abstract}
 
 \input{sec/intro}
@@ -77,5 +62,23 @@ remains open.
   \bibliographystyle{ieeenat_fullname}
   \bibliography{main}
 }
+
+% Supplement: the extended text of Sections 2 to 7 as it stood before the
+% 8-page version, verbatim, with its own tables and figures. Its labels
+% carry the prefix x:. For submission this part goes into a separate PDF.
+\clearpage
+\appendix
+\setcounter{table}{0}\renewcommand{\thetable}{S\arabic{table}}
+\setcounter{figure}{0}\renewcommand{\thefigure}{S\arabic{figure}}
+\setcounter{equation}{0}\renewcommand{\theequation}{S\arabic{equation}}
+\setcounter{proposition}{0}\renewcommand{\theproposition}{S\arabic{proposition}}
+\noindent\textbf{Supplementary material.} The sections below give the
+extended account: every test with its full protocol, each prediction and
+pass line written before a run with its outcome, and all limitations.
+Propositions S1 and S2 restate Propositions 1 and 2.
+\input{supp/related}
+\input{supp/time}
+\input{supp/real}
+\input{supp/limits}
 
 \end{document}

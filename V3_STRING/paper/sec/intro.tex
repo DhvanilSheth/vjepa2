@@ -1,5 +1,5 @@
-% Introduction. Numbers: PROGRESS.md sections 3.1 and 5.2 (one run per arm);
-% real video: EVAL_PROTOCOL.md section 11a.
+% Introduction of the 8-page version (2026-12-15). Numbers: PROGRESS.md
+% sections 3.1 and 5.2; real video: EVAL_PROTOCOL.md section 11a.
 
 \section{Introduction}
 \label{sec:intro}
@@ -14,26 +14,26 @@ are sampled at one fixed rate (4 frames per second for V-JEPA~2 and 2.1).
 It matters whenever the encoder meets video at another rate. We ask what
 such an encoder can know about speed, and how to give it the rest.
 
-The answer to the first question is a short argument
-(Section~\ref{sec:identify}). The same frames are produced by an object
-moving at $\mathbf{v}$ filmed at one frame rate and by an object moving at
-$\mathbf{v}/c$ filmed $c$ times slower, so an encoder that sees only frames
-can encode how far things moved between frames, their displacement. Their
-speed it can only guess, from what is usual for the content. The argument
-gives a test: fit a readout of
-speed at one frame interval, apply it at another, and measure how its error
-grows. The released V-JEPA~2.1 ViT-B behaves as a displacement code under
-this test.
+\paragraph{Frames fix displacement, not speed.}
+The same frames are produced by an object moving at $\mathbf{v}$ filmed at
+one frame rate and by an object moving at $\mathbf{v}/c$ filmed $c$ times
+slower (Section~\ref{sec:identify}). An encoder that sees only frames can
+therefore encode how far things moved between frames, $\mathbf{d} =
+\mathbf{v}\,\delta$; their speed it can only guess from what is usual for
+the content. This gives a test: fit a readout of speed at one frame
+interval, apply it at another, and take the slope of its error against
+the log ratio of the intervals, 1 for a code of displacement and 0 for a
+code of speed. The released V-JEPA~2.1 ViT-B is at 0.71 to 0.80.
 
-Telling the encoder the time of each frame is necessary and, we find, not
-sufficient. A second argument says why it need not be: for motion at
-constant velocity, predicting the hidden part of a clip from the visible
-part needs only ratios of time differences, so the masked-prediction loss
-can be met by a model that still encodes displacement. In practice a timed
-model moves a little more than half of the way to a speed code on the
-rendered test (slope 0.30 to 0.37) and shows no effect in our
-real-video test.
+\paragraph{Supplying time is not enough.}
+For motion at constant velocity, predicting the hidden part of a clip
+from the visible part needs only ratios of time differences, so the
+masked-prediction loss is met by a model that still encodes displacement.
+In practice a model given the time of every frame moves part of the way
+on rendered motion (slope 0.30 to 0.37) and not at all in our real-video
+test.
 
+\paragraph{A target at a fixed interval.}
 \method{} changes the target so that the scale of time is required
 (Section~\ref{sec:canonical}). Whatever interval separates the frames the
 student sees, its target is the feature a frozen copy of the released
@@ -42,47 +42,6 @@ convert the displacement it sees into the displacement over that fixed
 interval, and it can only do so by using its times in seconds. A token
 made of one frame fed twice shows no motion and keeps a single-frame
 target, which is what preserves per-frame features.
-
-Starting from the released ViT-B and training for 9{,}000 updates on one
-GPU, \method{} gives a speed code (Figure~\ref{fig:result}): the slope of the test falls from $0.71$
-to $0.80$ to between $-0.14$ and $0.10$, a readout fitted at $1/4$\,s and
-used at $1/24$\,s is off by 0.43 octaves (factors of two in speed) and not 1.89, and the error at the
-fitted interval is unchanged. The same targets without supplied time leave
-the slope where it was, as the first argument requires. Label-propagation
-tracking on DAVIS-2017 stays within one point of the released model (68.4
-against 68.9 $\mathcal{J}\&\mathcal{F}$) and is not improved. The rendered
-test is narrow: translations of still images, at frame intervals that
-training used.
-
-On real video the result is partial, and we report it against lines
-written before the test was first run (Section~\ref{sec:real}). We read each
-feature as an interval, by finding which pair of frames, as encoded by the
-frozen teacher, it is nearest to. The released model describes the pair it
-was shown: the slope of its reading against the interval shown is 0.86.
-For \method{} the slope is 0.24 after 9{,}000 updates and 0.09 after
-27{,}000, where it levels off, and, told a false clock, it follows it
-part of the way (0.52, then 0.69). Both lines we set are missed: the
-readings are spread, with at most 34\% of tokens at exactly $0.25$\,s off a shorter pair, and the clock
-slope is below 0.80. Scoring tokens by their place in the clip then shows
-that part of the effect is not the rescaling we designed for. A token
-whose clip holds the frame $0.25$\,s later, as the first frame of the
-next token, reaches a slope of 0.06; a token with no later token stays
-near 0.5. We therefore also feed every token alone, as two frames and
-their two times, so that no frame can be looked up. On rendered motion
-nothing changes (slope $-0.17$ to $0.09$, against 0.66 to 0.76 for the
-released model). On real video the slope is 0.58 after 9{,}000 updates
-and 0.47 after 27{,}000, against 0.99 to 1.00 for the released model and
-for both controls. About half of the way to a fixed interval is thus a
-rescaling of what the token itself shows, and it needs both the time and
-the canonical target. The rest comes from the frames of other tokens,
-which the model places by their times; frames near the wanted moment are
-enough. The effect is the same on video played backward. It stops
-when the clock itself runs backward, which no training clip showed; with
-reversed clips and their true times in training, 80 to 87\% of tokens
-describe the scene as filmed under a backward clock. The
-references of this test come from the teacher that also supplies the
-training target, so it measures agreement with the teacher and not yet
-with the motion itself (Section~\ref{sec:limits}).
 
 \begin{figure*}[t]
   \centering
@@ -98,22 +57,44 @@ with the motion itself (Section~\ref{sec:limits}).
   \label{fig:result}
 \end{figure*}
 
+\paragraph{Results.}
+Starting from the released ViT-B and training for 9{,}000 updates on one
+GPU, \method{} gives a speed code on rendered motion
+(Figure~\ref{fig:result}): the slope falls to between $-0.14$ and $0.10$,
+also for a token fed alone, while the same targets without supplied time
+leave it at 0.70 to 0.83, as the first argument requires. Tracking on
+DAVIS-2017 is kept (68.4 against 68.9 $\mathcal{J}\&\mathcal{F}$) and not
+improved. On real video the result is partial (Section~\ref{sec:real}).
+Read against the frozen teacher's features, a token in a clip goes most
+of the way to describing a fixed $0.25$\,s (slope 0.24, and 0.09 after
+three times the training, against 0.86 for the released model), but half
+of that comes from other frames of the clip: a token fed alone stops at
+0.47 to 0.58, and the pass lines we wrote before the test are missed.
+Read against human point tracks, with no teacher, the amount of motion a
+lone token states no longer shifts with the frame interval ($-0.41$ to
+$-0.15$ of the shift of a displacement code, against 0.72 to 1.03 for the
+released model and two controls), and it follows a false clock (0.99 to
+1.31 of what the clock asks, against 0.16 to 0.22 for a timed model
+without the fixed target). At the end of a clip the token of \method{}
+again does not shift with the interval. The conversion is not exact, and
+it stops when the clock runs backward unless reversed clips are in
+training.
+
 Our contributions are:
 \begin{itemize}
   \item an identifiability argument and a test that separate a code of
-    speed from a code of displacement, and the measurement that a released
-    video encoder holds the latter;
-  \item an argument and an experiment showing that supplying time changes
-    this only in part under masked prediction;
+    speed from a code of displacement, with the measurement that a
+    released video encoder holds the latter and that supplying time
+    changes this only in part under masked prediction;
   \item canonical-interval targets, taken at one fixed interval from a
-    frozen teacher, with a single-frame
-    target for tokens that show no motion, which give a speed code on
-    rendered motion with tracking within one point of the released model,
-    together with the control that fails as predicted;
-  \item a test of the same property on real video that needs no labels and
-    no readout of speed, with an intervention on the clock, and its
-    result against lines written in advance: the effect on real video
-    is partial, about half of it survives when a token is fed alone, the
-    rest comes from the frames of neighbouring tokens, and it holds for
-    increasing clocks only.
+    frozen teacher, with a single-frame target for tokens that show no
+    motion, which give a speed code on rendered motion with tracking
+    within one point of the released model, and the control that fails
+    as predicted;
+  \item two tests of the same property on real video, one against the
+    teacher's features and one against human point tracks, each with an
+    intervention on the clock, reported against lines written in advance:
+    the amount of motion in a token is converted by the clock, the rest
+    of the feature by half, and the remainder comes from neighbouring
+    frames.
 \end{itemize}

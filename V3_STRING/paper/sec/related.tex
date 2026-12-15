@@ -1,140 +1,66 @@
-% Related work. Every sentence that attributes a fact to a cited work was
-% checked against that work on 2026-12-13 (independent pass); the wording
-% below is the corrected one. The works added on 2026-12-13 after a search
-% for prior work (baldassarre2025dinoworld, liu2026rar, nhu2025tawm,
-% joseph2026physics, zhang2026frozen, gao2026pulse, ranasinghe2022svt) are
-% described from their abstracts; two details were read in the full text:
-% DINO-world's "absolute timestamps in seconds" and Joseph et al.'s clips
-% "at 24 fps". Found by the search and not cited (not read beyond a search
-% summary): VFRTok (arXiv 2505.12053), Qwen2.5-VL, BulletTime.
-% V-JEPA-LM (kim2026vjepalm) was read in full on 2026-12-15 from the PDF;
-% the two facts cited are on its pages 1 and 5, and the claim an outside
-% review attributed to it (that encoders "do not normalize temporal
-% scale") is not in it.
+% Related work of the 8-page version (2026-12-15); the full text, with
+% the notes on how each attribution was checked, is supp/related.tex.
 
 \section{Related work}
 \label{sec:related}
 
-\paragraph{Self-supervised video encoders.}
+\paragraph{Video encoders without a clock.}
 Masked video models reconstruct hidden pixels~\cite{tong2022videomae} or,
-following I-JEPA for images~\cite{assran2023ijepa}, predict the features
-of hidden regions given by a moving-average copy of the
-encoder~\cite{bardes2024vjepa,assran2025vjepa2}.
-V-JEPA~2.1~\cite{murlabadia2026vjepa2_1} adds a dense loss and gives
-features that track well when frozen. These video models receive no frame
-rate and no timestamp: in the released code a token's position along time
-is its integer index, one per two frames. V-JEPA~2 and 2.1 were pretrained
-on clips sampled at a fixed 4 frames per second, so in their training the
-interval between frames was one constant. Our starting point is the
-released V-JEPA~2.1 encoder, and our changes are to its inputs and its
-target.
+following I-JEPA~\cite{assran2023ijepa}, predict the features of hidden
+regions given by a moving-average copy of the
+encoder~\cite{bardes2024vjepa,assran2025vjepa2};
+V-JEPA~2.1~\cite{murlabadia2026vjepa2_1} adds a dense loss. These models
+receive no frame rate and no timestamp: in the released code a token's
+position along time is its integer index, and V-JEPA~2 and 2.1 were
+pretrained at a fixed 4 frames per second. Architectures with paths at
+two frame rates~\cite{feichtenhofer2019slowfast} also leave time
+unstated. We start from the released V-JEPA~2.1 encoder and change its
+inputs and its target.
 
 \paragraph{Speed and time as a training signal.}
-Several methods use playback speed as a pretext task: a network is asked
-whether a clip is sped up~\cite{benaim2020speednet}, at what
-rate it plays~\cite{yao2020prp,wang2020pace}, or whether it runs
-forwards~\cite{wei2018arrow}. The speed tasks classify the rate of a clip
-relative to the rate of its source video, taken to show natural motion,
-which the content must reveal; the last classifies its direction.
-Wu et al.~\cite{wu2026seeing} estimate the playback speed of a video
-from its frames, and use the estimates to label slow-motion footage and to
-condition a video generator on speeds from normal to a hundred times
-slower.
-Their self-supervised signal is that a clip resampled $k$ times faster
-must be judged $k$ times faster; they note that this can leave speed
-correct only up to a scale, and add a small set of videos of known speed
-to anchor it, and that the estimator is misled when people move slowly on
-purpose. Gao et al.~\cite{gao2026pulse} train a predictor of the physical
-frame rate of a video from its visual dynamics, also by controlled
-resampling. These estimators show that the rate can be guessed in part
-from what is usual for the content. Both of Wu et al.'s remarks are the
-estimation side of Section~\ref{sec:identify}: resampling is indifferent
-to the scale of time, and frames give speed only through a prior over
-scenes. We go the other
-way: the rate is given as an input, and the question is whether the
-representation uses it to express motion in physical units. Architectures
-with paths at two frame rates~\cite{feichtenhofer2019slowfast} address
-which rates are useful and also leave time unstated.
-
-\paragraph{The direction of time and compression.}
-Telling a video played forward from one played backward is a long-standing
-test of temporal understanding~\cite{wei2018arrow}.
-Bader et al.~\cite{bader2026arrow} show that video compression leaves traces that
-differ along a video, that features of video encoders keep them, and that
-probes for the direction of play read these traces. On 100 clips of
-irreversible events captured as individual photographs, with no video
-codec, an attentive probe on V-JEPA~2 features reaches 54\%, against 97\%
-when codec information is available, and a linear probe reaches 58\%.
-Their question is the sign of time and ours is its scale; the two meet in
-Proposition~\ref{prop:frames}, whose argument holds for a clock of either
-sign. We take two things from their result. Our rendered tests move a
-single still image, so no video codec acts across their frames; our
-real-video test reads image files, whose source footage may have been
-compressed at capture (Section~\ref{sec:limits}), and its readings do not
-change when those frames are passed through H.264
-(Section~\ref{sec:real}). And we test the sign
-directly, by giving a reversed clip its true decreasing times
+Playback speed and direction have served as pretext
+tasks~\cite{benaim2020speednet,yao2020prp,wang2020pace,wei2018arrow}, and
+estimators of playback speed~\cite{wu2026seeing} and of frame
+rate~\cite{gao2026pulse} are trained by controlled resampling. They show
+that the rate can be guessed in part from what is usual for the content;
+Wu et al.\ note that resampling leaves speed correct only up to a scale.
+These are the estimation side of Section~\ref{sec:identify}. We go the
+other way: the rate is an input, and the question is whether the
+representation uses it. Bader et al.~\cite{bader2026arrow} show that
+probes for the direction of play read traces of video compression; our
+rendered tests move a single still image, and our real-video readings do
+not change when the frames are passed through H.264
 (Section~\ref{sec:real}).
 
 \paragraph{Positions that carry time.}
-Rotary position encodings~\cite{su2021roformer} rotate queries and keys by
-an angle proportional to position, and are used along the temporal axis of
-V-JEPA~2, where in the released code the position is the integer index of
-the token along time. We place seconds there. Our
-ablation shows that this carries nearly the whole effect of supplying
-time (all of it on one family of rendered clips, most of it on the other)
-and that an added embedding of the interval alone carries none. For time series whose
-effective time departs from the sampling index, Kim et
-al.~\cite{kim2026stretchtime} show that a rotary encoding cannot
-represent a warp of time that is not affine and learn the warp from the
-input; our times are given, and what we study is whether the model uses
-them. Timestamps have been placed in rotary encodings before. DINO-world~\cite{baldassarre2025dinoworld}
-uses absolute timestamps in seconds in the predictor of a world model on
-frozen image features, so that it can tell high from low frame rates;
-RAR~\cite{liu2026rar} aligns frames sampled at different rates on a shared
-physical-time coordinate in an interactive world model;
-Atlas~\cite{atlas2026} encodes the timestamp of each view in a generative
-model of novel views; and a world model for control has been conditioned
-on its step size~\cite{nhu2025tawm}. In each of these the loss itself needs
-the time: the model must produce the frame, or the state, at a requested
-time. Masked prediction inside a clip does not
-(Proposition~\ref{prop:scale}), which is why supplying time is not enough
-for an encoder trained that way. None of these works asks what the
-timestamp does to the representation of motion, which is our question.
+Rotary encodings~\cite{su2021roformer} carry the integer temporal index
+of V-JEPA~2; we place seconds there. Timestamps have been placed in
+rotary encodings and conditioning before, in world models and view
+synthesis~\cite{baldassarre2025dinoworld,liu2026rar,atlas2026,nhu2025tawm}.
+In each of these the loss itself needs the time, because the model must
+produce the frame or the state at a requested time. Masked prediction
+inside a clip does not (Proposition~\ref{prop:scale}), which is why
+supplying time is not enough for an encoder trained that way. For time
+series, Kim et al.~\cite{kim2026stretchtime} learn a warp of time from
+the input; our times are given.
 
 \paragraph{Speed in learned representations.}
-Joseph et al.~\cite{joseph2026physics} probe the layers of video encoders,
-V-JEPA~2 among them, and find speed readable from early layers. Their
-clips are rendered at one frame rate, where speed and displacement per
-frame are the same quantity up to a constant; the test of
-Section~\ref{sec:identify} is what separates the two. Zhang et
-al.~\cite{zhang2026frozen} show that the embedding of a single frame holds
-no velocity and add a code of the difference between frames. That is the
-ambiguity of one frame; ours is the ambiguity of two frames without their
-interval, and a difference between frames is a displacement. Kim et
-al.~\cite{kim2026vjepalm}, training a language model on a frozen
-V-JEPA~2.1 encoder, find that re-timing a clip moves the encoder's tokens
-along a direction shared across videos, and that a linear probe on them
-answers questions about the ratio of two playback speeds at 87\%. That
-encoder takes no times, so what its tokens hold of a playback rate is what
-the rate does to the frames: the dependence on the frame interval that we
-measure on the released encoder in Section~\ref{sec:real}.
-
-\paragraph{Frozen teachers.}
-Training a student toward the outputs of a fixed
+Joseph et al.~\cite{joseph2026physics} find speed readable from early
+layers of video encoders on clips rendered at one frame rate, where speed
+and displacement per frame are the same quantity up to a constant; our
+test separates the two. Zhang et al.~\cite{zhang2026frozen} show that the
+embedding of a single frame holds no velocity. Kim et
+al.~\cite{kim2026vjepalm} find that re-timing a clip moves the tokens of
+a frozen V-JEPA~2.1 encoder along a direction shared across videos, and
+that a linear probe on them answers questions about the ratio of two
+playback speeds at 87\%; for an encoder that takes no times this is the
+dependence on the frame interval that we measure. Training a student toward the outputs of a fixed
 network~\cite{hinton2015distilling} is the usual way to transfer a
-representation. The released ViT-B is itself distilled from a larger
-V-JEPA~2.1 model. We use the teacher differently: it is shown a different
-input from the student, the same moment at a fixed frame interval, so that
-matching it requires a conversion that the student can only make with
-time. Matching views of one video at different frame rates has been used
-to make features invariant to the rate~\cite{ranasinghe2022svt}; our
-target asks for the opposite, a feature that states the rate's effect.
-
-\paragraph{Correspondence as an evaluation.}
-Propagating labels through a video by the similarity of frozen
-features~\cite{jabri2020walk,caron2021dino} on
-DAVIS-2017~\cite{ponttuset2017davis} measures how well features of single
-frames match across time. We use it as a check that per-frame features
-survive, and discuss in Section~\ref{sec:limits} why it cannot reward a
-code of speed.
+representation; we show the teacher a different input from the student,
+the same moment at a fixed interval, so that matching it requires a
+conversion. Matching views at
+different frame rates has been used to make features invariant to the
+rate~\cite{ranasinghe2022svt}; our target asks for a feature that states
+the rate's effect. Label
+propagation~\cite{jabri2020walk,caron2021dino} checks that per-frame
+features survive.

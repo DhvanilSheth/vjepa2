@@ -1777,6 +1777,86 @@ to this file as a result:
   guard against a prior indexed by the claimed interval (§5) is R3, which
   is not built.
 
+### 2026-12-15, later: RoboTAP downloaded; the loader refused it, and what was changed
+
+- The download is one zip of 13 GB holding a README (612 bytes, not yet
+  read) and five pickles, `robotap_split0.pkl` to `robotap_split4.pkl`,
+  of 6.2 to 8.6 GB each (38 GB in all).
+- `tapvid.load` refused all five: each asks for `mediapy._VideoArray`,
+  the class of its video arrays (a numpy array with a note attached, from
+  a library the loader does not import). Nothing was opened another way.
+- Change: for that one name the loader hands the file numpy's own array
+  class (`STAND_INS`); the library is never imported and every other
+  name is still refused. Tests: a file written with such a class reads
+  back as a plain array with no `mediapy` module loaded; another name of
+  the same library is refused; three deliberate breaks of the change
+  (no stand-in, the whole library let through, the class imported) are
+  each caught. `describe` now also prints the least, median and most
+  frames per video.
+- Still not known: the frame rate, the frame size, the number of frames,
+  how far points move in 6 frames. The loader of `run pointtrack` takes
+  one file; five files of this size need it to take several, or one at a
+  time. No prediction is written until the files are described.
+
+### 2026-12-15, later: a third outside review (the form of the paper), weighed against the source
+
+The review read a compiled PDF of the paper (16 pages) and asked for an
+8-page paper with equations and tables in place of prose. Checked
+against the source, point by point:
+- **Length: right.** The source was about 15,700 words for a venue that
+  allows 8 pages; the real-video section alone was 7,600, and the
+  limitations were 14 paragraphs. The point-track test, the clip that
+  ends at the token, the sign test and the codec check had no table.
+- **"Unresolved citations": not a fault of the source.** Every key
+  cited is in `main.bib` (31 entries, none twice, braces balanced). A
+  `[?]` in the PDF means BibTeX was not run in that build.
+- **"Broken alignment" in Tables 1 and 3, and "T-JEPA": not faults of
+  the source.** Both tables have their column separators; the merged
+  digits and the lost minus signs come from reading text out of the PDF,
+  as does `T` or `7` for the τ of the name.
+- **Tubelet equation: taken, with its sign corrected.** The split of the
+  first layer into a sum and a difference of the two frames is exact.
+  The review's first-order term has the wrong sign: for
+  x'(p) = x(p − vδ), x' − x ≈ −δ (v·∇)x. It is said to hold to first
+  order only.
+- **One definition of the slopes: taken.** A scalar a(δ, δ̃) read from
+  tokens shown δ and told δ̃; interval slope ∂a(δ,δ)/∂log2 δ; clock
+  slope −∂a/∂log2 δ̃; sensitivity and shares. The same definition serves
+  the speed readout, the reading against the teacher and the point-track
+  readout.
+- **The split of the pair test as one identity: taken, not as the
+  review words it.** The identity is exact for either path and their
+  mean is the Shapley split. It does not "resolve" the dependence on the
+  order: the two paths differ (−0.37 to −0.34 at 1 frame, +0.14 to
+  +0.20 at 6), and that difference is a finding, so both are reported.
+- **Proposition 2 as the review restates it: not taken.** Its condition
+  ("scale-invariant, or the constant absorbed into the frequency
+  weights") is looser than the one in the paper and not true of a fixed
+  network. The paper's statement stays; the sentence that the fixed
+  target breaks the invariance is kept beside the target.
+- **Targets as one two-line equation, sampling as a mixture: taken.**
+  Both equation labels are kept, since Table 1 has a row with the first
+  line on every token.
+- **A table for the sign test and the codec check: not made.** They are
+  one paragraph in the short version; a table there is an option if a
+  compile shows room.
+- **Moving the missed predictions out of the main text: taken in part.**
+  The main text states once that lines and predictions were written
+  before each run and says where they failed; the list is in the
+  supplement.
+
+**Done the same day.** The long text was moved verbatim into
+`paper/supp/` (related, time, real, limits; its labels carry the prefix
+`x:`) and is input after the references as a supplement. The main paper
+was written again from it: about 6,800 words a reader sees, three
+figures, three tables (the rendered test; the reading against the
+teacher in a clip, for the last token and for a token alone; the
+point-track test alone, at the end of a clip and under a false clock).
+Every number in the new text was checked by script to occur in the old
+text, but three derived or newly tabulated ones (1.02 and 1.22, the
+clock share at epoch 90 from §11a; 6.4, the tracking loss 68.9 − 62.5).
+**Not done: a compile.** Whether it is 8 pages is not known.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -3267,6 +3347,215 @@ same 10 orders are used for every model.
 - Limits as written before the run: lone tokens, a linear readout, 30
   videos from DAVIS, one run of `w16` and of `w9`, epoch 90 of one seed
   only.
+
+### Check 1: the response to the clock by how far the point moves, 2026-12-15 (commit `2f22e68`, no GPU)
+
+Design, predictions and reading rules in §11 (2026-12-15, after the
+grid). `run pointtrack-rows` on the six `_clockgrid_rows.npz` of the
+grid; files `..._clockgrid_bymotion.json` beside them; log
+`r3-motion.log`. Lone tokens, 18,184 rows per pair, split into thirds at
+9.7 and 21.4 px in 0.25 s (medians 5.9, 14.1, 34.1 px; 30, 30 and 28
+videos). The numbers with the first-frame feature subtracted are in the
+files and were not read here.
+
+**`w14` at epoch 90: response (clock slope over the sensitivity of the
+readout on all its rows; 1 is exact).** "Shown" is the median label
+times pair / 6, the move between the two frames if the speed is even.
+
+| Pair | Third | Shown, px | All six times | 1 to 2 | 2 to 4 | 4 to 6 | Own sensitivity |
+|---|---|---|---|---|---|---|---|
+| 1 | slowest | 1.0 | 0.64 | 0.77 | 0.57 | 0.58 | 0.26 |
+| 1 | middle | 2.4 | 1.03 | 1.11 | 0.98 | 1.02 | 0.58 |
+| 1 | fastest | 5.7 | 1.39 | 1.11 | 1.41 | 1.89 | 0.46 |
+| 2 | slowest | 2.0 | 0.96 | 0.98 | 0.91 | 1.04 | 0.32 |
+| 2 | middle | 4.7 | 1.31 | 1.07 | 1.31 | 1.77 | 0.68 |
+| 2 | fastest | 11.4 | 1.37 | 0.78 | 1.32 | 2.66 | 0.54 |
+| 4 | slowest | 4.0 | 1.23 | 0.98 | 1.22 | 1.70 | 0.39 |
+| 4 | middle | 9.4 | 1.35 | 0.76 | 1.28 | 2.68 | 0.77 |
+| 4 | fastest | 22.8 | 1.08 | 0.44 | 0.88 | 3.01 | 0.56 |
+| 6 | slowest | 5.9 | 1.36 | 0.89 | 1.34 | 2.30 | 0.43 |
+| 6 | middle | 14.1 | 1.21 | 0.58 | 1.09 | 2.78 | 0.75 |
+| 6 | fastest | 34.1 | 0.84 | 0.32 | 0.68 | 2.46 | 0.55 |
+
+Intervals are about 0.2 wide over all times and 0.2 to 0.6 wide from 4
+to 6 frames. The three other runs of `w14` give the same table to
+within 0.1 over all times (epoch 30: 0.64, 1.00, 1.32; 0.94, 1.26,
+1.34; 1.24, 1.34, 1.13; 1.33, 1.23, 0.94).
+
+**Fastest third less slowest third, inside folds** (pairs of 1, 2, 4, 6
+frames).
+
+| Model | All six times | 1 to 2 | 2 to 4 | 4 to 6 |
+|---|---|---|---|---|
+| `w14`, epoch 90 | +0.73, +0.41, −0.12, −0.48 | +0.34, −0.17, −0.51, −0.54 | +0.82, +0.42, −0.31, −0.62 | +1.20, +1.56, +1.31, +0.17 |
+| `w14`, epoch 30 | +0.66, +0.39, −0.07, −0.36 | +0.31, −0.09, −0.38, −0.42 | +0.72, +0.40, −0.20, −0.47 | +1.17, +1.37, +1.01, +0.15 |
+| seed 1239 | +0.70, +0.40, −0.07, −0.36 | +0.33, −0.10, −0.38, −0.43 | +0.74, +0.38, −0.21, −0.46 | +1.26, +1.44, +1.02, +0.13 |
+| seed 2239 | +0.72, +0.39, −0.11, −0.41 | +0.31, −0.16, −0.44, −0.48 | +0.79, +0.39, −0.25, −0.52 | +1.29, +1.48, +1.05, +0.12 |
+| `w16`, epoch 90 | +0.58, +0.29, −0.24, −0.54 | +0.10, −0.17, −0.39, −0.41 | +0.64, +0.19, −0.42, −0.66 | +1.39, +1.53, +0.73, −0.34 |
+| `w9` | +0.05, +0.05, +0.03, +0.01 | +0.01, 0.00, 0.00, 0.00 | +0.04, +0.04, +0.02, 0.00 | +0.20, +0.22, +0.14, +0.06 |
+
+Over all six times the interval leaves out 0 at every pair in all four
+runs of `w14` and for `w16` (the narrowest margin: [−0.17, −0.01] at
+the pair of 4 frames). From 4 to 6 frames at the pair of 6 frames it
+holds 0 for the four runs of `w14` ([−0.14, +0.33] at epoch 90).
+
+**Against the predictions.**
+- Over all six times, above 0 at the pairs of 1 and 6 frames and +0.10
+  to +0.60 at every pair: **wrong.** Above 0 at 1 and 2 frames (+0.73,
+  over the range, and +0.41), **below 0 at 4 and 6** (−0.12, −0.48).
+- From 4 to 6 frames, above 0 at every pair and at least +0.3 at the
+  pair of 6 frames: **holds at 1, 2, 4 (+1.20 to +1.56); fails at 6**
+  (+0.17, interval holds 0).
+- From 1 to 2 frames, within 0.3 of 0 at every pair: **holds at 2
+  frames only** (+0.34, −0.17, −0.51, −0.54).
+- The three other runs have the signs of epoch 90 over all six times
+  at every pair: **holds.**
+- `w9` within 0.15 of 0 everywhere: **holds but from 4 to 6 frames at
+  the pairs of 1 and 2 frames** (+0.20, +0.22).
+- From 4 to 6 frames, the slowest third of the pair of 6 frames higher
+  than the fastest third of the pair of 1 frame by more than 0.3, though
+  both show about 5.8 px: **holds at epoch 90 (2.30 against 1.89), not
+  in the three other runs** (higher by 0.25, 0.25, 0.28).
+
+**By the rule written before the run.** The rule read "depends on how
+far the point moves" from an interval that leaves out 0 with the same
+sign at three of four pairs, and "does not" from intervals that all
+hold 0. Neither is met: every interval leaves out 0, and the sign turns
+between the pairs of 2 and 4 frames. By the rule this is said as found,
+with no reading. What follows is description.
+
+**What is found.**
+- Inside one pair, where every row is answered by the same readout,
+  the response differs between slow and fast points at every pair in
+  every run of `w14` and in `w16`. So the dependence on the pair found
+  in the grid is not only between readouts.
+- **Arranged by the move between the two frames shown, the twelve
+  cells lie close to one curve, whichever pair they come from** (an
+  arrangement made after the run). Over all six times at epoch 90: 0.64
+  at 1 px; 0.96 and 1.03 at 2.0 and 2.4 px; 1.23 to 1.39 from 4 to 11
+  px; 1.21 at 14 px; 1.08 at 23 px; 0.84 at 34 px. Cells of different
+  pairs that show nearly the same move agree within 0.08: 1.39 (pair 1,
+  5.7 px) and 1.36 (pair 6, 5.9 px); 1.23 and 1.31 (4.0 and 4.7 px);
+  1.35 and 1.37 (9.4 and 11.4 px). The three other runs: within 0.04
+  at the first of these.
+- By step: where the two frames are 2 to 2.4 px apart the response is
+  about exact at every step (0.91 to 1.11). Below that it is short at
+  every step (0.57 to 0.77). Above about 4 px it is short between 1
+  and 2 frames told, the more so the larger the move (0.89 at 5.9 px,
+  0.32 at 34 px), and too strong between 4 and 6 (1.7 to 3.0).
+- One remainder: at equal moves (5.7 and 5.9 px) the pairs of 1 and 6
+  frames differ by 0.22 from 1 to 2 frames and by 0.41 from 4 to 6, in
+  opposite directions, which cancel over all times. Those two cells
+  hold the fastest and the slowest points of the file.
+- It is not the speed the clock implies (the move shown over the time
+  told) that sets the response: from 4 to 6 frames told it is 2.3 to
+  3.0 for every cell of 6 px or more, whose implied speeds differ
+  sixfold (calculated after the run).
+- **The outside review's testable point, checked.** The readout does
+  follow small and large moves unequally: its sensitivity inside a third
+  is 0.26 to 0.43 for the slowest, 0.58 to 0.77 for the middle, 0.46
+  to 0.56 for the fastest. That does not account for the pattern: the
+  slowest third has the lowest sensitivity at every pair, and the
+  lowest response at the pair of 1 frame (0.64) but the highest at the
+  pair of 6 frames (1.36).
+- `w9`: no dependence over all times (at most +0.05); a small one from
+  4 to 6 frames, where its response is.
+- **Correction to the grid's reading.** "The clock moves the answer
+  more on frames that are further apart" holds up to about 10 px
+  between the frames and turns round above.
+- **Not known:** why. Limits as written before the run; the thirds
+  differ in videos and in what moves, the move shown is taken from the
+  label by proportion, and the curve is a description of twelve cells.
+
+### Check 2: the token last in a clip at an even frame rate, 2026-12-15 (commit `2f22e68`)
+
+Design, predictions and reading rules in §11 (2026-12-15, after the
+grid). `run pointtrack --layouts past --partitions 10` on eight models
+(Meta, `w12`, `w9`, `w14` at epoch 90, at epoch 30 and its two other
+seeds, `w16`); log `r3-past.log`; files
+`$L/pointtrack/g0_pointtrack_<run>_<checkpoint>_past.json` and
+`_rows.npz`. No encoder refused a clip of 8 frames; the fallback was not
+run. **6,526 labels in 24 videos** for every model, median move 13.9 px
+in 0.25 s; error of answering the mean 1.18 octaves. Every readout is
+readable by the rule of 2026-12-14 (sensitivity at least 0.25, interval
+above 0), Meta and `w9` narrowly at 1 frame (0.26 and 0.25).
+
+**Readout fitted at 1, 2, 4, 6 frames.**
+
+| Model | Slope | Sensitivity | Share | Intervals of the share |
+|---|---|---|---|---|
+| Meta | 0.20, 0.36, 0.43, 0.39 | 0.26, 0.40, 0.54, 0.57 | 0.77, 0.90, 0.80, 0.69 | [0.60, 1.08], [0.78, 1.16], [0.72, 0.99], [0.60, 0.91] |
+| `w12` | 0.12, 0.25, 0.31, 0.32 | 0.32, 0.42, 0.50, 0.59 | 0.37, 0.59, 0.62, 0.54 | [0.28, 0.55], [0.50, 0.78], [0.53, 0.77], [0.47, 0.71] |
+| `w9` | 0.03, 0.08, 0.15, 0.30 | 0.25, 0.32, 0.42, 0.57 | 0.12, 0.26, 0.36, 0.52 | [−0.05, 0.30], [0.14, 0.41], [0.28, 0.47], [0.46, 0.67] |
+| `w14`, epoch 90 | −0.19, −0.20, −0.24, −0.09 | 0.38, 0.42, 0.55, 0.58 | −0.50, −0.47, −0.43, −0.16 | [−0.77, −0.41], [−0.69, −0.40], [−0.58, −0.38], [−0.22, −0.12] |
+| `w14`, epoch 30 | −0.17, −0.20, −0.23, −0.08 | 0.40, 0.45, 0.56, 0.59 | −0.43, −0.44, −0.41, −0.14 | [−0.69, −0.35], [−0.64, −0.37], [−0.57, −0.35], [−0.21, −0.09] |
+| seed 1239 | −0.17, −0.20, −0.23, −0.08 | 0.40, 0.44, 0.55, 0.59 | −0.44, −0.45, −0.42, −0.14 | [−0.70, −0.35], [−0.68, −0.38], [−0.58, −0.36], [−0.21, −0.09] |
+| seed 2239 | −0.18, −0.20, −0.23, −0.08 | 0.40, 0.44, 0.55, 0.58 | −0.45, −0.45, −0.42, −0.14 | [−0.73, −0.36], [−0.68, −0.38], [−0.58, −0.36], [−0.22, −0.09] |
+| `w16`, epoch 90 | −0.18, −0.19, −0.22, −0.07 | 0.38, 0.43, 0.55, 0.58 | −0.46, −0.43, −0.40, −0.12 | [−0.72, −0.38], [−0.63, −0.36], [−0.56, −0.35], [−0.18, −0.09] |
+
+**Videos dealt into folds ten other ways, share, lowest to highest over
+the four fitted pairs.** Meta 0.63 to 1.22; `w12` 0.34 to 0.73; `w9`
+0.08 to 0.57; `w14` epoch 90 −0.68 to −0.09; the three other runs −0.62
+to −0.11; `w16` −0.60 to −0.10. Every scored value lies inside its
+range.
+
+**Direction, each pair with its own readout, median error in degrees at
+1, 2, 4, 6 frames.** Meta 44, 40, 35, 35; `w12` 38, 38, 33, 34; `w9` 36,
+32, 30, 34; `w14` epoch 90 36, 32, 31, 35; the three other runs 33, 29
+to 30, 30, 34 to 35; `w16` 35, 33, 29, 34.
+
+**Against the predictions.**
+- Rows 6,000 to 11,000 in 22 to 30 videos: **holds** (6,526 in 24).
+- Meta readable at 2, 4, 6 frames with share 0.60 to 1.10: **holds**
+  (0.90, 0.80, 0.69; also 0.77 at 1 frame).
+- `w12` 0.50 to 1.10: **holds at 2, 4, 6 frames, fails at 1** (0.37).
+- `w9` 0.40 to 1.00: **holds at 6 frames only; fails at 1, 2, 4**
+  (0.12, 0.26, 0.36).
+- `w14` (four runs) and `w16`, −0.40 to +0.30: **holds at 6 frames
+  (−0.16 to −0.12); fails at 1, 2, 4 on the side of a stronger effect**
+  (−0.50 to −0.40; `w16` at 4 frames is at the edge).
+- The lowest lower end of Meta, `w12`, `w9` above the highest upper end
+  of `w14` and `w16`: **holds, by 0.04 over all pairs** (−0.05, `w9` at
+  1 frame, against −0.09 at 6 frames); pair by pair the gap is 0.30 or
+  more (0.30, 0.50, 0.63, 0.55).
+
+**By the rule written before the run.** Meta is at 0.60 or more at
+every fitted pair and `w14` at 0.30 or less: **the token of `w14` is not
+a displacement code in a clip with real spacing between its tokens and
+no later frame to look up.** The lone-token result is not a property of
+the lone token only.
+
+**What else is found (description; none of it was predicted).**
+- `w14` lies further below 0 here (−0.50 to −0.43 at 1, 2, 4 frames)
+  than alone (−0.34 to −0.29), and its slopes are −0.19 to −0.24 where
+  alone they were −0.15 to −0.17. **Not on the same labels:** these are
+  6,526 of the 18,184, all at least 36 frames into their videos. The two
+  references that no model enters (0.98 to 1.17 and −0.03 to −0.02 on
+  the 18,184) were not computed on these labels, so what a perfect
+  rescaling scores here is not known; `run reference` has no option for
+  it.
+- **The two controls are no longer near Meta.** `w12` (no clock, fixed
+  target) is at 0.37 to 0.62 where alone it was 0.75 to 0.86; `w9`
+  (clock, target at the clip's own times) is at 0.12 to 0.52 where alone
+  it was 0.72 to 0.85, with intervals apart from Meta's at 1, 2 and 4
+  frames. In a clip the times of the tokens also reach the encoder
+  through the rotary position, which a lone token does not have. Whether
+  that is why is **not tested**: no false clock has been told in this
+  layout (the code allows one for lone tokens only). The first clip
+  layout, which could not be read, had the same order (Meta 0.25 to
+  0.45, `w9` 0.17 to 0.37, `w12` −0.02 to 0.26).
+- So the claim that needs care is the one about the controls: "the
+  released model and both controls are displacement codes" holds for
+  lone tokens; in this clip it holds for the released model, and the
+  controls sit between it and `w14`.
+- `w16` reads the direction in this clip at the two shortest pairs (35
+  and 33 degrees, against 93 and 94 for the lone token). Its loss of
+  direction is of the lone token.
+- The four runs of `w14` agree to 0.07 at every pair; they start from
+  one checkpoint, so this is less than four independent runs.
+- Limits as written before the run: a clip of 8 frames is a length no
+  model here was trained on; one dataset; fewer labels, all from the
+  later part of their videos.
 
 ## 12. Order and cost
 
