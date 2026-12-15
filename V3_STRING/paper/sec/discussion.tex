@@ -35,7 +35,10 @@ among seven. The models it is compared with were not trained on that term.
 The test therefore measures agreement with the teacher's description of
 $0.25$\,s of motion, not agreement with the motion itself. The test
 against human point tracks does not share the teacher, and has limits of
-its own: it works on lone tokens only, on 30 videos and about 650 tracks;
+its own: it works on lone tokens only, on 30 videos and about 650 tracks,
+which come from DAVIS as do the videos of the reading against the
+teacher; its
+intervals resample videos and do not fit the readouts again;
 its linear readout follows 0.35 to 0.62 of the label, so it is read as a
 ratio and not as a slope; the lines we wrote for it could not be judged;
 and the conversion it shows is too strong when the time told nears

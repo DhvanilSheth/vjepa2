@@ -558,7 +558,13 @@ not come from the clock, which was wrong. Why the response steepens near
 $1/4$\,s we do not know. The timed control steepens too (0.05 between 1
 and 2 frames, 0.58 between 4 and 6), so the fixed target alone does not
 make it; $1/4$\,s is also the longest time training drew, and a time of 5
-frames was not tested.
+frames was not tested. Three things limit this test. The four clock shares
+are not of one kind: with these dials the pair of 1 frame is told 2 frames
+only, and the pair of 6 frames 3 only. A clock that contradicts the frames
+is an input training did not give. And a lone token has no neighbour, so
+its rotary position carries no time: the clock reaches it only through the
+added embedding, whose input for the spacing between tokens is then zero,
+a value training never paired with a real interval.
 
 Three limits. The share of \method{} is below zero where a perfect
 rescaling gives $-0.02$: its readout answers a longer move the closer the
@@ -574,7 +580,10 @@ inside a clip of 8 tokens gives the released model a share of only 0.25 to
 from one token to the next spans the label's interval at every $k$, and
 the readout leans on it. In a clip this test separates no model from any
 other, and we read it on lone tokens only. The lines we had written for
-this test were for clips and could not be judged.
+this test were for clips and could not be judged. The frame rate of these
+videos is taken as 24 frames per second, as above; a rate off by a
+constant would multiply every time told by one factor, and both this test
+and the false clock compare times by their ratio.
 
 \paragraph{Frames that went through a video codec.}
 The training videos are H.264 files and the test frames are images. To

@@ -1127,6 +1127,246 @@ never gave. The readout is linear and follows 0.43 to 0.62 of the label.
 One dataset. The split b/a against g′/a holds for a code of that form
 and for steady motion.
 
+### 2026-12-15, R3 false clock: every time from 1 to 6 frames, before it is run
+
+**Why.** The first false-clock run (§11a, 2026-12-15) left two things
+open. (1) The response to the clock is about exact from 1 to 2 frames
+told and 2.45 times exact from 4 to 6; 5 frames was never told, so a
+jump at 0.25 s and a steep rise are not told apart. (2) That the frames
+act as a displacement code and the clock does the rest was a
+calculation after the run, from rounded means, with one step borrowed
+between readouts.
+
+**What is fed.** Each lone token (pair p of 1, 2, 4, 6 frames) is told
+every whole number of frames from 1 to 6 but its own: 20 cells where
+the first run had 8, which are among them. Nothing else changes.
+Command as before (`run pointtrack --false-clock`); files
+`g0_pointtrack_<run>_<checkpoint>_clockgrid.json`, so the first run's
+files stay.
+
+**What is measured, for the readout of each pair q.**
+- **Move** of the mean answer at each time told.
+- **Response** between two neighbouring times (1 to 2, 2 to 3, 3 to 4,
+  4 to 5, 5 to 6): the move of the answer per octave of the time told,
+  over the sensitivity. 1 is exact. Intervals from 1,000 resamples of
+  videos.
+- **Clock share** over three sets of times: those of the first run (to
+  have its number again), 1, 2, 4, 6 frames, and all six.
+- **Frame share**, the clock held and the frames changed: the answer to
+  pair p under its true clock, minus the answer to the readout's own
+  pair q told p frames, against log2(p / q), over the sensitivity. Both
+  inputs are told the same time; only the frames differ. 1 if the
+  frames are read as a displacement code at a given time told.
+- **Identity** (checked in the tests to 9 places): slope of the pair
+  test = frame slope − clock slope over 1, 2, 4, 6 frames. The pair
+  test changes frames and clock together; this splits it with no
+  assumption about the shape of the response.
+
+What the two shares say together:
+
+| Encoder | Frame share | Clock share | Pair share |
+|---|---|---|---|
+| Rescales what it sees by its clock | 1 | 1 | 0 |
+| Speed from the frames, no clock (blur) | 0 | 0 | 0 |
+| Displacement, whatever it is told | 1 | 0 | 1 |
+
+**Checks on the code.** 57 tests in the file (16 on the false clock; all 55 deliberate breaks of the new code caught):
+the three encoders of the table on hand-made rows; the identity; a
+clock followed exactly up to 5 frames and one octave too far at 6,
+which shows in the step from 5 to 6 only; from pixels to report with a
+stand-in that follows its clock and one that does not.
+
+**What training drew** (from `intervals.py` and `w9`'s config; `w14`'s
+config is on the server and was not read here). A quarter of the clips
+are V-JEPA 2.1's own choice of frames, 4 per second: at 24 fps the two
+frames of a token are 6 frames, 0.25 s, apart. A quarter show a frame
+twice. Half draw the pair log-uniformly from 1 to 6 frames: 36%, 21%,
+15%, 12%, 9%, 8% of those for 1 to 6. So about 29% of all clips have a
+pair of 0.25 s, and under 5% a pair of 5 frames. 0.25 s is also the
+interval of the target. This is a candidate for the steepening, not a
+finding.
+
+**How the clock reaches a lone token** (read in `timing.py` and
+`vision_transformer.py`). Time enters in two places: as the rotary
+position of a token along time (seconds over `time_unit_s`, in place of
+the token's index), and as an embedding added to the token, a small
+learned network over the interval inside the token and the spacing to
+its neighbour (each as a ratio, with sines and cosines of the ratio at
+six frequencies). A token fed alone has no other time-step, so its
+rotary position says nothing: **the clock reaches it through the added
+embedding only.** Its spacing input is 0, which training never gave
+together with a real pair. The interval enters as a ratio to 0.267 s on
+a linear scale, where the conversion asked is a logarithm. Both are
+candidates for the uneven response, not findings.
+
+**Predictions.**
+- Frame share, `w14` (all runs), `w16`, `w9`, every fitted pair:
+  **0.85 to 1.20.** (The calculation after the first run gives 0.98 to
+  1.15 for `w14`, 0.90 to 1.03 for `w9`.)
+- Response of `w14` at epoch 90: 1 to 2 frames 0.90 to 1.05; 2 to 3
+  0.95 to 1.20; 3 to 4 1.20 to 1.50 (these three were measured);
+  **4 to 5: 1.4 to 2.2; 5 to 6: 2.6 to 4.0**, the second larger than
+  the first. I expect a rise that keeps steepening, not a single jump.
+- The readouts of two pairs give the same response for the same step
+  within 0.15.
+- Clock share over the times of the first run: the numbers of
+  2026-12-15 within 0.01.
+- Seeds 1239 and 2239 (not run with a false clock before), over the
+  times of the first run: 0.75 to 1.10 at pairs of 1 and 2 frames, 1.45
+  to 2.10 at 4 and 6.
+- `w9`: response under 0.25 up to 4 frames told, 0.3 to 0.9 from 4 to
+  6.
+
+**How it will be read.**
+- Frame share 0.85 to 1.20 at every fitted pair: at a given time told
+  the frames are read as a displacement code, and the pair test's
+  result for `w14` is the clock's doing alone. Outside that range at a
+  pair: something beside the clock moves with the frames there, and the
+  paper's sentence on the rebuilt slopes is withdrawn for it.
+- Steps: 4 to 5 at most 1.5 and 5 to 6 at least 3.5: a jump at 0.25 s.
+  Both within 0.5 of 2.45: an even steep rise from 4 frames. Between:
+  a rise that steepens. None of the three says why.
+
+**Limits.** As for the first run. The cause of the steepening is not
+tested by this; that needs a training run (for instance without the
+reference clips), which is not planned before the tests on the existing
+models are done.
+
+### 2026-12-15, the grid after a list of its flaws and an outside review, before it is run
+
+Asked for a list of the flaws of R3, the references and the two
+false-clock tests, I gave one (in the conversation of this date), and
+the user passed on a written review from outside. What changed, all
+before any run. The cells fed are as in the entry above; the changes
+are in what is computed from them and in how it is read.
+
+**Added to the analysis.**
+1. **The frame share a second way.** The entry above holds the clock,
+   for each pair p, at p frames: answer to (shown p, told p) minus
+   answer to (shown q, told p). The second holds it at the readout's
+   own time for every pair: answer to (shown p, told q) minus answer to
+   (shown q, told q). The two differ only if what the clock does
+   depends on the frames shown. Given: both, their mean (the split that
+   favours neither order), and their difference with its interval (the
+   interaction). The outside review proposed the mean; the difference
+   with an interval is what tests the assumption.
+2. **Wider steps**: the response from 1 to 2, 2 to 4 and 4 to 6 frames
+   told, beside the five neighbouring steps. The step from 5 to 6 is a
+   quarter of an octave, and a move divided by it is noisy.
+3. **Where the answer told 5 frames lies between those told 4 and 6**:
+   0 at the first, 1 at the second, a ratio of two moves with an
+   interval from resampling videos. A response even in the logarithm of
+   the time gives 0.55; a jump at 6 frames gives less. This answers the
+   question of the step from 5 to 6 without dividing by it.
+4. **Direction, each pair with a direction readout of its own** (so far
+   only the readout fitted at 6 frames was applied everywhere). `w16`
+   was off by 87 and 78 degrees at 1 and 2 frames with the readout of 6
+   frames; this says whether the direction is gone there or coded
+   another way.
+5. **Other partitions** (`--partitions 10`). The intervals resample
+   videos and do not fit the readouts again. The analysis of the lone
+   tokens is repeated with the videos dealt into five folds in 10 other
+   orders, and the lowest and highest of every headline number are
+   reported beside the one scored. This is not a full refit bootstrap;
+   it shows how much a number owes to which videos were fitted on.
+
+Checks: 68 tests in the file. 106 deliberate breaks of the false-clock
+code are written down; each was caught when it was run, the first 55
+before the later additions, so the whole list is run again after the
+commit. The whole suite: 823 passed, 4 skipped.
+
+**An independent reading of the code** (a second reader given the code
+and its docstring, not the results; 2026-12-15). No wrong number found.
+It refitted every fold's readout itself and matched every clock entry
+to 4e-14 on rows with a response that is uneven and depends on the
+pair, which also rules out a leak between folds; it derived the
+identity (pair slope = frame slope − clock slope over 1, 2, 4, 6
+frames) and matched it to 1e-16. What it found, and what was done:
+- **Where 5 frames lies between 4 and 6 is noise when the clock is
+  ignored**, and nothing said so (+1.18 [−4.51, +8.89] in its example).
+  Now the move from 4 to 6 frames is given with its interval, and the
+  ratio is read only if that interval leaves out 0; otherwise the table
+  says it is not read and the partitions get no number.
+- A negative `--partitions` crashed after the encoder had run. Now
+  refused before the encoder is loaded, and a failure in the repeat of
+  the analysis no longer loses the run.
+- The answers under the false clocks were not saved row by row. Now in
+  the `_rows.npz` (`told`, `other`), so any clock number can be had
+  again without the encoder.
+- `collect` took any time told. Now only whole frames from 1 to 6.
+- Keys of another kind or order in hand-made rows changed the names in
+  the report. Now made whole numbers in rising order.
+- The partitions gave no range for the clock share over 1, 2, 4, 6
+  frames. Added.
+- Eight things no test would have caught (the interval of the ratio,
+  rows never scored, which rows the partitions analyse, the lowest and
+  highest of a partition, two numbers printed under each other's name,
+  and others). Each has a test now.
+- Measured by it on rows of the real size: one analysis 14 s, the whole
+  command with 10 partitions about 5 minutes after the encoder, 3 GB.
+- Not checked by it: the real encoder and file, the intervals of the
+  entries that come from `_transfer`.
+
+**Reading rules corrected.**
+- The first run's rule (clock share at least 0.85) had no upper end: 2.00,
+  a conversion twice too far, passed it. From here a response is
+  **exact from 0.85 to 1.15**, too weak under, too strong over, step by
+  step. No single clock share is a pass mark.
+- The four clock shares of the first run are not of one kind: the pair
+  of 1 frame was told 2 frames only and the pair of 6 frames 3 only.
+  They are kept as measured and not compared with one another.
+
+**Predictions added** (`w14` at epoch 90 unless said).
+- Frame share the second way: 0.85 to 1.20. Difference of the two
+  ways: within 0.15 of 0 at every fitted pair, for every model. (Two
+  readouts with their own frames gave the same response for the same
+  step within 0.11 in the first run.)
+- Wider steps: 1 to 2, 0.90 to 1.05; 2 to 4, 1.05 to 1.25; 4 to 6, 2.2
+  to 2.7.
+- The move from 4 to 6 frames told leaves out 0 for `w14`, `w16` and
+  `w9` at every pair, so the ratio below is read for all of them.
+- The answer told 5 frames, between 4 and 6: **0.30 to 0.50.** Read:
+  under 0.25 a jump at 0.25 s; 0.45 to 0.65 even between 4 and 6
+  frames; between, a rise that steepens. This replaces the reading of
+  the two narrow steps in the entry above, whose predictions stand.
+- Direction with its own readout: `w14` within 6 degrees of the number
+  with the readout of 6 frames at every pair; `w16` at 1 and 2 frames
+  **35 to 55 degrees** (there, coded another way), not near 90.
+- Partitions: for `w14` the pair share stays under −0.05 in all 10 at
+  every fitted pair; the range of any share is at most 0.15 wide; the
+  range of a narrow step may be wider.
+
+**The outside review, point by point.**
+- Both orders of the split and their mean: taken (item 1), with the
+  difference added. Its first formula for the clock's part along the
+  first order has the sign turned; its symmetric formula is right.
+- Wider steps and the whole curve in place of the step from 5 to 6:
+  taken (items 2, 3); the narrow steps are still printed, with their
+  intervals.
+- Frame rate: the paper already takes 24 frames per second from the
+  DAVIS-2016 paper and says the other sequences are undocumented. A
+  search of 2026-12-15 found 24 in a survey and 25 in a table of the
+  TAP-Vid paper as summarised by the search; not settled at the source.
+  A rate off by a constant multiplies every time told by one factor;
+  the pair test and the false clock compare times by ratio and do not
+  change. Stated in the paper.
+- **A clip with a real spacing between tokens: not built yet.** As
+  proposed (the labelled token inside a clip whose tokens are one pair
+  apart) the clip contains the frame 0.25 s after the token's first
+  frame for pairs of 1 and 2 frames, which is the lookup found on
+  2026-12-13. A version without it puts the labelled token last, with
+  the seven tokens before it one pair apart. It needs 42 frames before
+  the label at the pair of 6 frames, which leaves a part of the labels
+  of the 24 longer videos (count not known here), and a second set of
+  rows, tests and predictions. To be agreed before it is built. Until
+  then the limit stands: a lone token has no neighbour, and its spacing
+  input is 0.
+- Its account of why earlier work did not find this, the figure of 3.4
+  for a change of input norm, and the papers it names are not ours and
+  were not checked. None of it went into the paper.
+- "Watertight": no. One dataset of 30 videos, the same footage as R1
+  and R2, a linear readout, lone tokens, one run past epoch 30.
+
 ### 2026-12-13, two assumptions of the real-video tests found unverified
 
 Found by an independent check of every statement the paper attributes to

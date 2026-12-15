@@ -627,6 +627,14 @@ def _point_labels(args):
     return data, fold, order, order_check, videos, counts
 
 
+def _spread(values):
+    """(lowest, highest, mean) of the numbers that are numbers; NaN if none is."""
+    found = [value for value in values if value is not None and np.isfinite(value)]
+    if not found:
+        return float("nan"), float("nan"), float("nan")
+    return float(min(found)), float(max(found)), float(np.mean(found))
+
+
 def run_pointtrack(args):
     """Test R3 of V3_STRING/EVAL_PROTOCOL.md (pointtrack.py): against point
     tracks that people annotated, does a readout of how far a point moves in
@@ -635,6 +643,8 @@ def run_pointtrack(args):
     The labels are read, checked and counted before an encoder is loaded:
     which of a point's two numbers is x is decided on the pixels, and a file
     that leaves fewer than `pointtrack.MIN_LABELS` moving labels is refused."""
+    if args.partitions < 0:
+        raise SystemExit("--partitions: a number of other partitions, 0 or more")
     data, fold, order, order_check, videos, counts = _point_labels(args)
     encoder, geometry, stem, device = load_encoder(args, args.size)
     if geometry["tubelet_size"] != realvideo.TUBELET or geometry["patch_size"] != args.patch_size:
@@ -645,7 +655,7 @@ def run_pointtrack(args):
     if args.false_clock and not timed:
         raise SystemExit("--false-clock: this encoder takes no frame times, so there is no clock to falsify")
     layouts = ("alone",) if args.false_clock else pointtrack.LAYOUTS
-    dials = pointtrack.dial_cells() if args.false_clock else None
+    told = pointtrack.told_cells() if args.false_clock else None
 
     @torch.no_grad()
     def student(clip, times):
@@ -664,7 +674,7 @@ def run_pointtrack(args):
         args.batch_size,
         log=logger.info,
         layouts=layouts,
-        dials=dials,
+        told=told,
     )
     report = {
         "settings": {
@@ -689,7 +699,8 @@ def run_pointtrack(args):
             "point_order_check": order_check,
             "takes_frame_times": timed,
             "layouts": list(layouts),
-            "false_clock_dials": {str(pair): list(several) for pair, several in dials.items()} if dials else None,
+            "partitions": args.partitions,
+            "false_clock_frames_told": {str(pair): list(several) for pair, several in told.items()} if told else None,
             **geometry,
         },
         "videos": counts,
@@ -703,17 +714,59 @@ def run_pointtrack(args):
         if layout == pointtrack.MOTION:
             rows = pointtrack.without_appearance(rows)
         row_fold = np.array([fold[collected["videos"][v]] for v in rows["video"]])
-        report[layout], prediction = pointtrack.analyse(rows, row_fold, seed=args.seed, places=layout == "clip")
+        kept = {}
+        report[layout], prediction = pointtrack.analyse(
+            rows, row_fold, seed=args.seed, places=layout == "clip", keep=kept
+        )
         logger.info(f"{layout}: readouts fitted and scored")
         for key in ("video", "point", "frame", "dx", "dy", "position"):
             arrays[f"{layout}_{key}"] = rows[key]
         arrays[f"{layout}_fold"] = row_fold.astype(np.int8)
         arrays[f"{layout}_prediction"] = prediction  # [rows, fitted pair, tested pair], log2 px
+        for key, value in kept.items():
+            # false clocks: "told" [rows, fitted pair, frames told 1..6], "other" [rows, fitted pair, pair shown]
+            arrays[f"{layout}_{key}"] = value
+        if args.partitions and layout != "clip":
+            # the same analysis with the videos dealt into folds other ways: the intervals above resample
+            # videos without fitting the readouts again, and this shows what they leave out
+            try:
+                names = collected["videos"]
+                draws = []
+                for draw in range(args.partitions):
+                    dealt = pointtrack.fold_draw(names, pointtrack.N_FOLDS, seed=args.seed + 1 + draw)
+                    other_fold = np.array([dealt[names[v]] for v in rows["video"]])
+                    other, _ = pointtrack.analyse(rows, other_fold, n_boot=2, seed=args.seed)
+                    draws.append(pointtrack.headline(other))
+                by_name = pointtrack.headline(report[layout])
+                report[layout]["partitions"] = {
+                    "draws": args.partitions,
+                    "numbers": {
+                        name: {
+                            "by_name": value,
+                            **dict(zip(("low", "high", "mean"), _spread([draw[name] for draw in draws]))),
+                        }
+                        for name, value in by_name.items()
+                    },
+                }
+            except Exception as error:  # the run above is not to be lost to a repeat of its analysis
+                report[layout]["partitions"] = {"draws": 0, "numbers": {}, "error": repr(error)}
+                logger.info(f"{layout}: the other partitions failed and are left out: {error!r}")
+                continue
+            logger.info(f"{layout}: analysed again for {args.partitions} other ways of dealing the videos into folds")
     report["seconds"] = time.time() - start
     for line in pointtrack.format_table(report).split("\n"):
         logger.info(line)
+    for layout in (*layouts, pointtrack.MOTION):
+        found = (report.get(layout) or {}).get("partitions")
+        if found and "error" in found:
+            logger.info(f"{layout}, other partitions: failed, {found['error']}")
+        elif found:
+            logger.info(f"{layout}, videos dealt into folds {found['draws']} other ways: lowest to highest (as scored above)")
+            for name, value in found["numbers"].items():
+                logger.info(f"  {name}: {value['low']:+.2f} to {value['high']:+.2f} ({value['by_name']:+.2f})")
     if args.false_clock:
-        stem += "_clock"  # lone tokens only, with the false clocks: never replaces the result of the full run
+        # lone tokens only, with the false clocks: replaces neither the full run nor the first false-clock run
+        stem += "_clockgrid"
     if args.max_videos:
         stem += f"_first{args.max_videos}"  # a quick check never overwrites a full run
     if args.tag:
@@ -1311,9 +1364,15 @@ def build_parser():
         help="which of a point's two numbers is x: only used when the check on the pixels cannot tell",
     )
     p.add_argument(
+        "--partitions",
+        type=int,
+        default=0,
+        help="analyse the lone tokens again for this many other ways of dealing the videos into folds",
+    )
+    p.add_argument(
         "--false-clock",
         action="store_true",
-        help="lone tokens only, fed again with their times multiplied by a dial: does the encoder convert by its clock",
+        help="lone tokens only, fed again told every number of frames from 1 to 6: does the encoder convert by its clock",
     )
     p.set_defaults(fn=run_pointtrack)
 

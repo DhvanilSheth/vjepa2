@@ -55,16 +55,55 @@ lowers the share of a displacement code below 1.  A third analysis
 feature of its first frame shown twice, and fits the readouts on the
 difference.
 
-A false clock (`dial_cells`, lone tokens of an encoder that takes times).
+A false clock (`told_cells`, lone tokens of an encoder that takes times).
 That the readout's answer does not move with the pair says the feature is in
 units of time; it does not say the encoder got there by its clock.  So the
-same two frames are fed again with their times multiplied by a dial c.  An
-encoder that converts by its clock then describes a video c times slower,
-whose point moves 1 / c as far in 0.25 s: the answer of the readout fitted
-under the true clock should fall by log2(c) times its sensitivity.  The
-CLOCK SHARE is the slope of the answer against -log2(c), over the
-sensitivity: 1 if the clock is followed, 0 if it is ignored.  Only the times
-change between the cells compared, never the frames.
+same two frames are fed again and the encoder is told another number of
+frames lies between them: every whole number from 1 to 6, the range training
+drew.  Only the times change, never the frames.  An encoder that converts by
+its clock, told t frames where p are shown, describes a video t / p times
+slower, whose point moves p / t as far in 0.25 s: the answer of the readout
+fitted at p under the true clock should fall by log2(t / p) times its
+sensitivity.  For the readout of each pair:
+
+  clock share   slope of the answer against -log2(frames told), over the
+                sensitivity: 1 if the clock is followed, 0 if it is ignored.
+                Given over three sets of times: those of the first run
+                (`first_cells`), 1, 2, 4, 6 frames, and all six.
+  move          the mean answer told t frames minus the mean answer under
+                the true clock, in octaves.
+  response      the clock share between two neighbouring times told (1 to 2,
+                2 to 3, ...): the clock need not be followed alike
+                everywhere.  Also over the wider steps 1 to 2, 2 to 4 and 4
+                to 6, which are not divided by a fraction of an octave.
+  frame share   the clock held, the frames changed: the answer to the pair p
+                under its true clock minus the answer to the readout's own
+                pair told p frames, against log2(p / fitted pair), over the
+                sensitivity.  1 if, at a given time told, the frames are
+                read as a displacement code.  Given a second way, with every
+                input told the readout's own time: the answer to the pair p
+                told q frames minus the answer to the pair q under its true
+                clock.  The first holds the clock at a different time for
+                each pair, the second at one time for all; they differ only
+                if what the clock does depends on the frames shown.  Their
+                mean, and their difference (the interaction), are given too.
+  5 between     where the answer told 5 frames lies between those told 4 and
+  4 and 6       6: 0 at the first, 1 at the second.  A response that is even
+                in the logarithm of the time gives log(5/4) / log(6/4) =
+                0.55; a jump at 6 frames gives less.  A ratio of two moves,
+                so it does not divide by the quarter octave from 5 to 6.
+                Read only if the answer does move from 4 to 6 frames told
+                (the interval of that move leaves out 0); if it does not,
+                the ratio is of two noises.
+
+The slope of the pair test is exactly the first frame slope minus the clock
+slope over 1, 2, 4, 6 frames: the pair test changes frames and clock together.
+
+Dealing the videos into folds another way (`fold_draw`, `headline`).  The
+intervals resample videos and do not fit the readouts again, so they leave
+out how much a number owes to which videos a readout was fitted on.  The
+command can repeat the whole analysis for other partitions of the videos and
+report the range of each headline number.
 
 Videos are split into 5 folds by sorted name.  A readout is fitted on four
 folds (one of them chooses the ridge strength, then all four are refitted)
@@ -102,24 +141,28 @@ ORDER_HALF = 4  # the check compares squares of 9 x 9 pixels
 ORDER_MOST = 4000  # labels the check reads, spread evenly over the file
 
 
-def dial_cells():
-    """{pair: dials}: the false clocks a lone token of each pair can be told.
-    A dial c tells the encoder that its two frames are c x pair frames apart.
-    Kept: the dials of R2 for which that is a whole number of frames inside
-    the range training drew (1 to 6), so that the encoder is never given a
-    time it could not have seen.  The true clock, c = 1, is not listed."""
+def told_cells():
+    """{pair: the frames a lone token of that pair is told lie between its two
+    frames}: every whole number in the range training drew, but the pair
+    itself, which is the true clock."""
+    low, high = (int(round(value)) for value in realvideo.TRAINED_PAIR_FRAMES)
+    return {pair: tuple(told for told in range(low, high + 1) if told != pair) for pair in PAIR_FRAMES}
+
+
+def first_cells():
+    """The false clocks of the first run (2026-12-15), a part of `told_cells`:
+    the dials of R2 for which dial x pair is a whole number of frames in the
+    range training drew.  Kept so that its clock share can be had again."""
     low, high = realvideo.TRAINED_PAIR_FRAMES
     cells = {}
     for pair in PAIR_FRAMES:
-        dials = tuple(
-            dial
+        cells[pair] = tuple(
+            int(round(dial * pair))
             for dial in realvideo.DIALS
             if dial != 1.0
             and low - 1e-9 <= dial * pair <= high + 1e-9
             and abs(dial * pair - round(dial * pair)) < 1e-9
         )
-        if dials:
-            cells[pair] = dials
     return cells
 
 
@@ -273,6 +316,43 @@ def labels_of(points, occluded, width, height, size, patch, order="xy"):
     }
 
 
+def fold_draw(names, n_folds=N_FOLDS, seed=0):
+    """{name: fold}: the videos dealt into folds of equal size in an order
+    drawn with `seed`, in place of the order of their names (`fold_of`)."""
+    ordered = sorted(names)
+    order = np.random.default_rng(seed).permutation(len(ordered))
+    return {ordered[int(i)]: k % n_folds for k, i in enumerate(order)}
+
+
+def headline(report):
+    """{name: value}: the numbers of a report that are read, flat, for
+    comparing one way of dealing the videos into folds with another."""
+    out = {}
+    for fitted, entry in report["readout"].items():
+        out[f"pair share, fitted at {fitted}"] = entry["share"]["value"]
+        out[f"sensitivity, fitted at {fitted}"] = entry["sensitivity"]["value"]
+    for fitted, entry in report.get("clock", {}).items():
+        out[f"clock share over all times, pair {fitted}"] = entry["all"]["share"]["value"]
+        for key, name in (("pairs", "over 1, 2, 4, 6 frames"), ("first", "over the times of the first run")):
+            if key in entry:
+                out[f"clock share {name}, pair {fitted}"] = entry[key]["share"]["value"]
+        for kind in ("steps", "wide_steps"):
+            for step, found in entry.get(kind, {}).items():
+                out[f"response {step.replace('-', ' to ')}, pair {fitted}"] = found["share"]["value"]
+        for key, name in (
+            ("frames", "frame share"),
+            ("frames_own_time", "frame share at the readout's time"),
+            ("frames_mean", "frame share, mean of the two"),
+            ("frames_difference", "frame share, first less second"),
+        ):
+            if key in entry:
+                out[f"{name}, pair {fitted}"] = entry[key]["share"]["value"]
+        if "five_between_four_and_six" in entry:
+            found = entry["five_between_four_and_six"]
+            out[f"5 frames between 4 and 6, pair {fitted}"] = found["value"] if found["read"] else float("nan")
+    return out
+
+
 def clip_starts(n_frames):
     """First frames of the clips a video gives: every frame from which the 8
     tokens and the widest pair of the last one still exist."""
@@ -302,14 +382,14 @@ def _checked(features, clips, steps, tokens_per_step):
     return features
 
 
-def _alone(student, frames, firsts, pair, timed, batch_size, tokens_per_step, dial=1.0):
+def _alone(student, frames, firsts, pair, timed, batch_size, tokens_per_step, told_frames=None):
     """Features of the tokens (first, first + pair), each fed as a clip of two
     frames: [len(firsts), P, D] on the CPU.  pair = STATIC feeds the first
     frame twice; an encoder that takes times is told they are 0.25 s apart,
-    which is how it is told that nothing moved.  `dial` multiplies the time
-    told for the second frame of a real pair: a false clock."""
+    which is how it is told that nothing moved.  `told_frames`, for a real
+    pair: the frames the encoder is told lie between the two, a false clock."""
     firsts = torch.as_tensor(np.asarray(firsts), dtype=torch.long)
-    told = CANONICAL_FRAMES / FPS if pair == STATIC else dial * pair / FPS
+    told = CANONICAL_FRAMES / FPS if pair == STATIC else (pair if told_frames is None else told_frames) / FPS
     out = []
     for i in range(0, len(firsts), batch_size):
         first = firsts[i : i + batch_size]
@@ -332,7 +412,7 @@ def _clips(student, frames, starts, pair, timed, batch_size, tokens_per_step):
     return torch.cat(out)
 
 
-def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=None, layouts=LAYOUTS, dials=None):
+def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=None, layouts=LAYOUTS, told=None):
     """Run the encoder over the labelled tokens.
 
     student(clip [b, 3, T, H, W], times [b, T] seconds or None) -> [b, tokens, D]
@@ -348,14 +428,18 @@ def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=No
     (place of the token in its clip; 0 when alone), "x": {pair: float32 [rows,
     D]}}.  The rows of a layout are the same at every pair, in the same
     order.  "alone" also holds pair STATIC.  Only the layouts named are run;
-    the others are None.  With `dials` ({pair: dials}, see `dial_cells`; the
-    encoder must take times) "alone" also holds "x_dial": {pair: {dial:
-    float32 [rows, D]}}, the same tokens told a false clock."""
-    if dials and not timed:
+    the others are None.  With `told` ({pair: frames told}, see `told_cells`;
+    the encoder must take times) "alone" also holds "x_told": {pair: {frames
+    told: float32 [rows, D]}}, the same tokens told a false clock."""
+    if told and not timed:
         raise ValueError("an encoder that takes no times cannot be told a false clock")
-    if dials and "alone" not in layouts:
+    if told and "alone" not in layouts:
         raise ValueError("a false clock is told to tokens fed alone")
-    dialled = {(pair, dial): [] for pair, several in (dials or {}).items() for dial in several}
+    if told and any(pair not in PAIR_FRAMES or pair in several for pair, several in told.items()):
+        raise ValueError("a false clock is told to a pair of the test, and is not that pair's own time")
+    if told and any(t not in told_cells()[pair] for pair, several in told.items() for t in several):
+        raise ValueError("a time told is a whole number of frames in the range training drew")
+    falsified = {(pair, frames_told): [] for pair, several in (told or {}).items() for frames_told in several}
     parts = {layout: {key: [] for key in ("video", "point", "frame", "dx", "dy", "position")} for layout in LAYOUTS}
     features = {"clip": {pair: [] for pair in PAIR_FRAMES}, "alone": {pair: [] for pair in (STATIC,) + PAIR_FRAMES}}
     names = []
@@ -380,9 +464,9 @@ def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=No
             for pair in features["alone"]:
                 out = _alone(student, frames, firsts, pair, timed, batch_size * N_TOKENS, tokens_per_step)
                 features["alone"][pair].append(out[torch.as_tensor(where), torch.as_tensor(token)].numpy())
-            for pair, dial in dialled:
-                out = _alone(student, frames, firsts, pair, timed, batch_size * N_TOKENS, tokens_per_step, dial)
-                dialled[(pair, dial)].append(out[torch.as_tensor(where), torch.as_tensor(token)].numpy())
+            for pair, frames_told in falsified:
+                out = _alone(student, frames, firsts, pair, timed, batch_size * N_TOKENS, tokens_per_step, frames_told)
+                falsified[(pair, frames_told)].append(out[torch.as_tensor(where), torch.as_tensor(token)].numpy())
 
         starts = clip_starts(len(frames)) if "clip" in layouts else []
         picks = []  # (row of `keep`, clip, place in the clip), in the order the rows are written
@@ -412,10 +496,10 @@ def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=No
             continue
         rows = {key: np.concatenate(values) for key, values in part.items()}
         rows["x"] = {pair: np.concatenate(values).astype(np.float32) for pair, values in features[layout].items()}
-        if layout == "alone" and dialled:
-            rows["x_dial"] = {pair: {} for pair in dials}
-            for (pair, dial), values in dialled.items():
-                rows["x_dial"][pair][dial] = np.concatenate(values).astype(np.float32)
+        if layout == "alone" and falsified:
+            rows["x_told"] = {pair: {} for pair in told}
+            for (pair, frames_told), values in falsified.items():
+                rows["x_told"][pair][frames_told] = np.concatenate(values).astype(np.float32)
         out[layout] = rows
     return out
 
@@ -485,10 +569,10 @@ def reference_rows(videos, squares, kind, floor=REFERENCE_FLOOR):
 
 def take(rows, mask):
     """The rows of a layout picked by `mask`."""
-    out = {key: value[mask] for key, value in rows.items() if key not in ("x", "x_dial")}
+    out = {key: value[mask] for key, value in rows.items() if key not in ("x", "x_told")}
     out["x"] = {pair: x[mask] for pair, x in rows["x"].items()}
-    if "x_dial" in rows:
-        out["x_dial"] = {pair: {dial: x[mask] for dial, x in several.items()} for pair, several in rows["x_dial"].items()}
+    if "x_told" in rows:
+        out["x_told"] = {pair: {t: x[mask] for t, x in several.items()} for pair, several in rows["x_told"].items()}
     return out
 
 
@@ -497,11 +581,11 @@ def without_appearance(rows):
     that of the token's first frame shown twice (`MOTION`)."""
     if STATIC not in rows["x"]:
         raise ValueError("no features of the first frame shown twice: only tokens fed alone have them")
-    out = {key: value for key, value in rows.items() if key not in ("x", "x_dial")}
+    out = {key: value for key, value in rows.items() if key not in ("x", "x_told")}
     out["x"] = {pair: x - rows["x"][STATIC] for pair, x in rows["x"].items() if pair != STATIC}
-    if "x_dial" in rows:
-        out["x_dial"] = {
-            pair: {dial: x - rows["x"][STATIC] for dial, x in several.items()} for pair, several in rows["x_dial"].items()
+    if "x_told" in rows:
+        out["x_told"] = {
+            pair: {t: x - rows["x"][STATIC] for t, x in several.items()} for pair, several in rows["x_told"].items()
         }
     return out
 
@@ -545,6 +629,21 @@ def _interval(value, draws, groups):
         return {"value": float("nan"), "low": float("nan"), "high": float("nan"), "groups": int(groups)}
     low, high = np.percentile(draws, [2.5, 97.5])
     return {"value": float(value), "low": float(low), "high": float(high), "groups": int(groups)}
+
+
+def _ratio(numerator, denominator, video, rows, n_boot, seed):
+    """Sum of the numerator over the sum of the denominator, over the rows
+    picked, with an interval from resampling videos."""
+    groups = np.unique(video[rows])
+    if len(groups) == 0:
+        return _interval(float("nan"), np.array([]), 0)
+    sums = np.array([[numerator[rows & (video == g)].sum(), denominator[rows & (video == g)].sum()] for g in groups])
+    picks = np.random.default_rng(seed).integers(0, len(groups), size=(n_boot, len(groups)))
+    drawn = sums[picks].sum(axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        value = sums[:, 0].sum() / sums[:, 1].sum() if sums[:, 1].sum() != 0 else float("nan")
+        draws = np.where(drawn[:, 1] != 0, drawn[:, 0] / drawn[:, 1], np.nan)
+    return _interval(value, draws, len(groups))
 
 
 def _slope(signed, shift, video, rows, n_boot, seed):
@@ -622,13 +721,19 @@ def _transfer(signed, shift, answer, target, video, fold, rows, n_boot, seed):
     return out
 
 
-def analyse(rows, fold, n_folds=N_FOLDS, n_boot=1000, seed=0, places=False):
+def analyse(rows, fold, n_folds=N_FOLDS, n_boot=1000, seed=0, places=False, keep=None):
     """Fit and score the readouts of one layout.
 
     rows: a layout of `collect` (or of `without_appearance`, or part of one).
     fold: [rows] the fold of each row's video.  Returns the report of the
     layout and the predictions [rows, fitted pair, tested pair] of log2 length
     (NaN for a row no readout was scored on).
+
+    With `keep`, a dict, the answers under the false clocks are put in it, so
+    that they can be saved with the predictions: "told" [rows, fitted pair,
+    frames told 1..6] (the true clock at the pair's own time) and "other"
+    [rows, fitted pair, pair shown] (the frames of another pair, told the
+    fitted pair's time; the true clock where the two are the same pair).
 
     With `places`, the same again for the first, the middle and the last
     tokens of the clips, each with readouts FITTED AND SCORED on the rows of
@@ -643,12 +748,20 @@ def analyse(rows, fold, n_folds=N_FOLDS, n_boot=1000, seed=0, places=False):
     angle = np.arctan2(rows["dy"], rows["dx"])
     prediction = np.full((len(target), len(pairs), len(pairs)), np.nan)
     direction = np.full((len(target), len(pairs)), np.nan)
+    direction_own = np.full((len(target), len(pairs)), np.nan)
     of_mean = np.full(len(target), np.nan)
     static = np.full(len(target), np.nan) if STATIC in rows["x"] else None
     unit = np.stack([np.cos(angle), np.sin(angle)], axis=1)
     strengths = {str(fitted): [] for fitted in pairs}
-    dialled = {pair: several for pair, several in rows.get("x_dial", {}).items() if pair in pairs}
-    told = {pair: np.full((len(target), len(several)), np.nan) for pair, several in dialled.items()}
+    # whole numbers as keys, pairs and times in rising order, however the rows were put together
+    falsified = {
+        int(pair): {int(t): rows["x_told"][pair][t] for t in sorted(rows["x_told"][pair], key=int)}
+        for pair in sorted(rows.get("x_told", {}), key=int)
+        if int(pair) in pairs
+    }
+    told = {pair: np.full((len(target), len(several)), np.nan) for pair, several in falsified.items()}
+    # other[q][:, p]: the readout of pair q on the frames of pair p, told q frames
+    other = {pair: np.full((len(target), len(pairs)), np.nan) for pair in falsified}
     for test, validation, train in _folds(fold, n_folds):
         of_mean[test] = np.abs(target[test] - target[train | validation].mean())
         for q, fitted in enumerate(pairs):
@@ -656,11 +769,19 @@ def analyse(rows, fold, n_folds=N_FOLDS, n_boot=1000, seed=0, places=False):
             strengths[str(fitted)].append(strength)
             for p, tested in enumerate(pairs):
                 prediction[test, q, p] = predict(rows["x"][tested][test])[:, 0]
-            for j, dial in enumerate(dialled.get(fitted, ())):  # the same frames, told another clock
-                told[fitted][test, j] = predict(dialled[fitted][dial][test])[:, 0]
+            for j, frames_told in enumerate(falsified.get(fitted, ())):  # the same frames, told another clock
+                told[fitted][test, j] = predict(falsified[fitted][frames_told][test])[:, 0]
+            for p, shown in enumerate(pairs):  # other frames, told this readout's time
+                if fitted in other and fitted in falsified.get(shown, {}):
+                    other[fitted][test, p] = predict(falsified[shown][fitted][test])[:, 0]
         predict, _ = _readout(rows["x"][CANONICAL_FRAMES], unit, train, validation)
         for p, tested in enumerate(pairs):
             direction[test, p] = probes.angular_error_deg(predict(rows["x"][tested][test]), angle[test])
+            if tested == CANONICAL_FRAMES:
+                direction_own[test, p] = direction[test, p]
+            else:  # each pair with a direction readout of its own
+                own, _ = _readout(rows["x"][tested], unit, train, validation)
+                direction_own[test, p] = probes.angular_error_deg(own(rows["x"][tested][test]), angle[test])
         if static is not None:
             predict, _ = _readout(rows["x"][STATIC], target, train, validation)
             static[test] = np.abs(predict(rows["x"][STATIC][test])[:, 0] - target[test])
@@ -701,6 +822,13 @@ def analyse(rows, fold, n_folds=N_FOLDS, n_boot=1000, seed=0, places=False):
             )
             for p, tested in enumerate(pairs)
         },
+        # the same, each pair read with a direction readout fitted at that pair
+        "direction_error_own_deg": {
+            str(tested): probes.bootstrap_mean(
+                probes.group_reduce(direction_own[scored, p], video[scored], np.median), n_boot, seed
+            )
+            for p, tested in enumerate(pairs)
+        },
     }
     if static is not None and CANONICAL_FRAMES in pairs:
         at = pairs.index(CANONICAL_FRAMES)
@@ -711,19 +839,74 @@ def analyse(rows, fold, n_folds=N_FOLDS, n_boot=1000, seed=0, places=False):
             # how much the second frame adds: positive when motion is read
             "gain": _video_mean(static[scored] - moving, video[scored], n_boot, seed),
         }
-    if dialled:
+    if falsified:
         report["clock"] = {}
-        for fitted, several in dialled.items():
+        for fitted, several in falsified.items():
             q = pairs.index(fitted)
             true_clock = prediction[:, q, q]
-            answers = np.concatenate([true_clock[:, None], told[fitted]], axis=1)  # the true clock first
-            shift = -np.log2(np.array((1.0,) + tuple(several), dtype=np.float64))
-            entry = _transfer(answers - target[:, None], shift, true_clock, target, video, fold, scored, n_boot, seed)
-            entry["dials"] = [float(dial) for dial in several]
-            entry["mean_shift"] = {  # octaves the answer moves when the clock is multiplied by the dial
-                f"{dial:g}": float(np.mean(told[fitted][scored, j] - true_clock[scored])) if scored.any() else float("nan")
-                for j, dial in enumerate(several)
+            answer = {frames_told: told[fitted][:, j] for j, frames_told in enumerate(several)}
+            answer[fitted] = true_clock
+
+            def over(times):
+                """Clock slope, sensitivity and clock share over these times told."""
+                signed_error = np.stack([answer[t] for t in times], axis=1) - target[:, None]
+                shift = -np.log2(np.array(times, dtype=np.float64))
+                return _transfer(signed_error, shift, true_clock, target, video, fold, scored, n_boot, seed)
+
+            times = sorted(answer)
+            entry = {
+                "told": times,
+                # octaves the answer moves when the encoder is told this many frames
+                "move": {
+                    str(t): float(np.mean(answer[t][scored] - true_clock[scored])) if scored.any() else float("nan")
+                    for t in times
+                },
+                "all": over(times),
+                "steps": {f"{low}-{high}": over([low, high]) for low, high in zip(times[:-1], times[1:])},
             }
+            first = [t for t in first_cells().get(fitted, ()) if t in answer]
+            if len(first) == len(first_cells().get(fitted, ())):
+                entry["first"] = over(sorted(first + [fitted]))
+            if all(pair in answer for pair in pairs):
+                entry["pairs"] = over(list(pairs))
+                # the clock held at each pair's time, the frames changed: prediction[:, q, p] is the pair p
+                # under its true clock, answer[p] the readout's own pair told p frames
+                frames = np.stack([prediction[:, q, p] - answer[tested] for p, tested in enumerate(pairs)], axis=1)
+                shift = np.log2(np.array(pairs, dtype=np.float64) / fitted)
+                entry["frames"] = _transfer(frames, shift, true_clock, target, video, fold, scored, n_boot, seed)
+                entry["wide_steps"] = {f"{low}-{high}": over([low, high]) for low, high in zip(pairs[:-1], pairs[1:])}
+                if all(shown == fitted or shown in falsified and fitted in falsified[shown] for shown in pairs):
+                    # every input told this readout's time: the frames of pair p against its own frames
+                    own_time = np.stack(
+                        [
+                            np.zeros(len(target)) if shown == fitted else other[fitted][:, p] - true_clock
+                            for p, shown in enumerate(pairs)
+                        ],
+                        axis=1,
+                    )
+                    for key, moved in (
+                        ("frames_own_time", own_time),
+                        ("frames_mean", (frames + own_time) / 2.0),  # the split that favours neither way
+                        ("frames_difference", frames - own_time),  # 0 unless the clock's doing depends on the frames
+                    ):
+                        entry[key] = _transfer(moved, shift, true_clock, target, video, fold, scored, n_boot, seed)
+            if all(t in answer for t in (4, 5, 6)):
+                found = _ratio(answer[5] - answer[4], answer[6] - answer[4], video, scored, n_boot, seed)
+                found["even"] = float(np.log(5 / 4) / np.log(6 / 4))
+                # the move the ratio is taken over; if it may be 0 the ratio is of two noises
+                span = _ratio(answer[6] - answer[4], np.ones(len(target)), video, scored, n_boot, seed)
+                found["move_4_to_6"] = span
+                found["read"] = bool(span["groups"] > 0 and (span["low"] > 0 or span["high"] < 0))
+                entry["five_between_four_and_six"] = found
+            if keep is not None:
+                frames_told = range(1, int(round(realvideo.TRAINED_PAIR_FRAMES[1])) + 1)
+                keep.setdefault("told", np.full((len(target), len(pairs), len(frames_told)), np.nan, dtype=np.float32))
+                keep.setdefault("other", np.full((len(target), len(pairs), len(pairs)), np.nan, dtype=np.float32))
+                for j, t in enumerate(frames_told):
+                    if t in answer:
+                        keep["told"][:, q, j] = answer[t]
+                keep["other"][:, q] = other[fitted]
+                keep["other"][:, q, q] = true_clock
             report["clock"][str(fitted)] = entry
     if places:
         report["by_place"] = {}
@@ -788,6 +971,13 @@ def format_table(report):
             "  direction, readout fitted at 6 frames, median error in degrees at "
             + ", ".join(f"{tested}: {part['direction_error_deg'][str(tested)]['value']:.0f}" for tested in part["pairs"])
         )
+        if "direction_error_own_deg" in part:
+            lines.append(
+                "  direction, each pair with its own readout, median error in degrees at "
+                + ", ".join(
+                    f"{tested}: {part['direction_error_own_deg'][str(tested)]['value']:.0f}" for tested in part["pairs"]
+                )
+            )
         if "appearance" in part:
             a = part["appearance"]
             lines.append(
@@ -795,12 +985,53 @@ def format_table(report):
                 f"{a['error_pair_of_0.25s']['value']:.2f}; the second frame takes off {cell(a['gain'])}"
             )
         for fitted, entry in part.get("clock", {}).items():
-            share = cell(entry["share"]) if entry["readable"] else "not read: the readout follows the label too little"
+            readable = entry["all"]["readable"]
+
+            def share(found):
+                return cell(found["share"]) if readable else "not read"
+
             lines.append(
-                f"  false clock, pair of {fitted} frames and its own readout: slope {cell(entry['slope'])}  "
-                f"clock share {share}   (follows the clock 1, ignores it 0); answer moves by "
-                + ", ".join(f"{value:+.2f} at {dial} x" for dial, value in entry["mean_shift"].items())
+                f"  false clock, pair of {fitted} frames and its own readout (sensitivity {cell(entry['all']['sensitivity'])}):"
             )
+            lines.append(
+                "      answer moves by, frames told "
+                + ", ".join(f"{t}: {entry['move'][str(t)]:+.2f}" for t in entry["told"] if str(t) != str(fitted))
+            )
+            lines.append(
+                "      response per octave of the clock over the sensitivity (exact 1), frames told "
+                + ", ".join(f"{name.replace('-', ' to ')}: {share(found)}" for name, found in entry["steps"].items())
+            )
+            if "wide_steps" in entry:
+                lines.append(
+                    "      the same over wider steps, frames told "
+                    + ", ".join(f"{name.replace('-', ' to ')}: {share(found)}" for name, found in entry["wide_steps"].items())
+                )
+            shares = [f"all times {share(entry['all'])}"]
+            if "pairs" in entry:
+                shares.append(f"1, 2, 4, 6 frames {share(entry['pairs'])}")
+            if "first" in entry:
+                shares.append(f"the times of the first run {share(entry['first'])}")
+            lines.append("      clock share (follows the clock 1, ignores it 0) over " + "; ".join(shares))
+            if "frames" in entry:
+                lines.append(
+                    f"      frame share (the clock held, the frames changed; displacement code 1): {share(entry['frames'])}"
+                    f"; frame slope {cell(entry['frames']['slope'])} minus clock slope {cell(entry['pairs']['slope'])}"
+                    " is the slope of the pair test (exactly, for the values)"
+                )
+            if "frames_own_time" in entry:
+                lines.append(
+                    "      frame share with every input told this pair's time (the same, if what the clock does"
+                    f" does not depend on the frames): {share(entry['frames_own_time'])}"
+                    f"; mean of the two {share(entry['frames_mean'])}; first less second {share(entry['frames_difference'])}"
+                )
+            if "five_between_four_and_six" in entry:
+                found = entry["five_between_four_and_six"]
+                where = cell(found) if found["read"] else "not read: the answer may not move from 4 to 6 frames"
+                lines.append(
+                    f"      the answer told 5 frames, between those told 4 (0) and 6 (1): {where}"
+                    f"   (even in the logarithm of the time: {found['even']:.2f}; the move from 4 to 6: "
+                    f"{cell(found['move_4_to_6'])})"
+                )
         for name, place in part.get("by_place", {}).items():
             lines.append(f"  {name}, fitted and scored on its own rows ({place['rows']} rows):")
             for fitted in part["pairs"]:
