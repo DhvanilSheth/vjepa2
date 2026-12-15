@@ -44,6 +44,15 @@ Two ways of showing the token (as in realvideo.py):
           that leaves room for the clip starts one, so a label is scored at
           each of the places in a clip it can take.
   alone   the token's two frames by themselves, a clip of T = 2.
+  past    the token LAST in a short clip sampled at an even rate: with
+          `PAST_TOKENS` = 4 and `PAST_STRIDE` = 2 the clip is the 8 frames
+          s - 6 pair, s - 5 pair, ..., s, s + pair, a video at 24 / pair frames
+          per second that ends with the token's own two frames.  Nothing in
+          it is later than the token's second frame, so the frame 0.25 s
+          after s is not there to be looked up (it is, in "clip"), and the
+          tokens before it are spaced in proportion to the pair, so nothing
+          in it spans 0.25 s at every pair (it does, in "clip", from one
+          token to the next).  Run only when asked for (`collect`).
 
 One more input, for the readout and not for the encoder (`STATIC`): the token's
 first frame shown twice.  A readout fitted on those features can only use what
@@ -105,6 +114,16 @@ out how much a number owes to which videos a readout was fitted on.  The
 command can repeat the whole analysis for other partitions of the videos and
 report the range of each headline number.
 
+The response to the clock by how far the point moves (`by_motion`, from the
+rows a false-clock run saved, no encoder).  The response differs between
+pairs.  What differs between the inputs of two pairs told the same time is
+the picture alone, mostly how far things move between the two frames.  The
+rows of one pair are split into thirds by the label (the length of the move
+in 0.25 s), and the clock slope is given for each third.  Inside a pair the
+readout is the same for every row, so a response that changes from the
+slowest third to the fastest is the motion's doing, and one that changes
+only between pairs is the readouts'.
+
 Videos are split into 5 folds by sorted name.  A readout is fitted on four
 folds (one of them chooses the ridge strength, then all four are refitted)
 and scored on the fifth, so no readout is scored on a video it was fitted on.
@@ -130,7 +149,13 @@ N_FOLDS = 5
 MIN_LABELS = 5000  # fewer moving labels than this and no model is run
 FAST_MOVE = 12.0  # pixels over 0.25 s, 2 px per frame: labels whose motion is not under a pixel at the shortest pair
 MIN_SENSITIVITY = 0.25  # below this the readout follows the label too little for its slope to be read
-LAYOUTS = ("clip", "alone")  # what `collect` runs
+LAYOUTS = ("clip", "alone")  # what `collect` runs unless told otherwise
+PAST = "past"  # the token last in a clip sampled at an even rate (see the module's text)
+EVERY_LAYOUT = LAYOUTS + (PAST,)
+PAST_TOKENS = 4  # tokens of that clip: 8 frames
+PAST_STRIDE = 2  # frames between its tokens, in pairs: 2 makes every frame one pair after the last
+MOTION_BINS = 3  # `by_motion`: the rows of a pair are split into this many parts by the label
+MOTION_STEPS = ((1, 2), (2, 4), (4, 6))  # frames told between which `by_motion` gives the response
 MOTION = "alone_motion"  # analysed from "alone": the feature minus the feature of the first frame twice
 REFERENCES = ("displacement", "rescaled")  # encoders that do not exist: their feature is read off the annotations
 REFERENCE_FLOOR = 0.25  # pixels: a shorter move between two frames is taken as this long
@@ -353,6 +378,27 @@ def headline(report):
     return out
 
 
+def past_reach(n_tokens=PAST_TOKENS, stride=PAST_STRIDE):
+    """Frames a "past" clip needs before the labelled token's first frame, at
+    the widest pair.  Refuses a clip training could not have drawn: tokens
+    closer than a pair, or further apart than the longest spacing drawn."""
+    if n_tokens < 2:
+        raise ValueError("a clip that ends at the token needs at least one token before it")
+    if stride < 1 or stride * max(PAIR_FRAMES) > realvideo.TRAINED_SPACING_FRAMES:
+        raise ValueError(
+            f"tokens {stride} pairs apart: training drew spacings from one pair up to "
+            f"{realvideo.TRAINED_SPACING_FRAMES:g} frames, and the widest pair is {max(PAIR_FRAMES)}"
+        )
+    return (n_tokens - 1) * stride * max(PAIR_FRAMES)
+
+
+def past_frames(first, pair, n_tokens=PAST_TOKENS, stride=PAST_STRIDE):
+    """[2 * n_tokens] frame numbers of the "past" clip whose last token is
+    (first, first + pair): the tokens before it start `stride` pairs apart."""
+    starts = first - (n_tokens - 1 - np.arange(n_tokens)) * stride * pair
+    return np.stack([starts, starts + pair], axis=1).reshape(-1)
+
+
 def clip_starts(n_frames):
     """First frames of the clips a video gives: every frame from which the 8
     tokens and the widest pair of the last one still exist."""
@@ -412,7 +458,34 @@ def _clips(student, frames, starts, pair, timed, batch_size, tokens_per_step):
     return torch.cat(out)
 
 
-def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=None, layouts=LAYOUTS, told=None):
+def _past(student, frames, firsts, pair, timed, batch_size, tokens_per_step, n_tokens, stride):
+    """Features of the tokens (first, first + pair), each the last token of
+    its "past" clip (`past_frames`): [len(firsts), P, D] on the CPU.  An
+    encoder that takes times is told the true ones."""
+    out = []
+    for i in range(0, len(firsts), batch_size):
+        index = np.stack([past_frames(first, pair, n_tokens, stride) for first in firsts[i : i + batch_size]])
+        if index.min() < 0 or index.max() >= len(frames):
+            raise ValueError("a clip that ends at the token reaches outside its video")
+        clip = frames[torch.as_tensor(index)].permute(0, 2, 1, 3, 4)  # [b, 3, 2 n_tokens, H, W]
+        times = torch.from_numpy(np.stack([realvideo.claimed_times(row, 1.0) for row in index])) if timed else None
+        features = _checked(student(clip, times), len(index), n_tokens, tokens_per_step).float().cpu()
+        out.append(features.reshape(len(index), n_tokens, tokens_per_step, features.shape[2])[:, -1])
+    return torch.cat(out)
+
+
+def collect(
+    student,
+    videos,
+    load,
+    timed,
+    tokens_per_step,
+    batch_size=16,
+    log=None,
+    layouts=LAYOUTS,
+    told=None,
+    past=(PAST_TOKENS, PAST_STRIDE),
+):
     """Run the encoder over the labelled tokens.
 
     student(clip [b, 3, T, H, W], times [b, T] seconds or None) -> [b, tokens, D]
@@ -428,9 +501,16 @@ def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=No
     (place of the token in its clip; 0 when alone), "x": {pair: float32 [rows,
     D]}}.  The rows of a layout are the same at every pair, in the same
     order.  "alone" also holds pair STATIC.  Only the layouts named are run;
-    the others are None.  With `told` ({pair: frames told}, see `told_cells`;
+    the others are None.  "past" (`past` = (tokens, stride in pairs), see
+    `past_frames`) holds the labels with room for the clip before them, each
+    at the last place of its clip.  With `told` ({pair: frames told}, see `told_cells`;
     the encoder must take times) "alone" also holds "x_told": {pair: {frames
     told: float32 [rows, D]}}, the same tokens told a false clock."""
+    unknown = [layout for layout in layouts if layout not in EVERY_LAYOUT]
+    if unknown or not layouts:
+        raise ValueError(f"layouts are among {EVERY_LAYOUT}, and at least one: got {tuple(layouts)}")
+    past_tokens, past_stride = past
+    reach = past_reach(past_tokens, past_stride) if PAST in layouts else 0
     if told and not timed:
         raise ValueError("an encoder that takes no times cannot be told a false clock")
     if told and "alone" not in layouts:
@@ -440,8 +520,14 @@ def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=No
     if told and any(t not in told_cells()[pair] for pair, several in told.items() for t in several):
         raise ValueError("a time told is a whole number of frames in the range training drew")
     falsified = {(pair, frames_told): [] for pair, several in (told or {}).items() for frames_told in several}
-    parts = {layout: {key: [] for key in ("video", "point", "frame", "dx", "dy", "position")} for layout in LAYOUTS}
-    features = {"clip": {pair: [] for pair in PAIR_FRAMES}, "alone": {pair: [] for pair in (STATIC,) + PAIR_FRAMES}}
+    parts = {
+        layout: {key: [] for key in ("video", "point", "frame", "dx", "dy", "position")} for layout in EVERY_LAYOUT
+    }
+    features = {
+        "clip": {pair: [] for pair in PAIR_FRAMES},
+        "alone": {pair: [] for pair in (STATIC,) + PAIR_FRAMES},
+        PAST: {pair: [] for pair in PAIR_FRAMES},
+    }
     names = []
     for number, (name, labels) in enumerate(videos):
         keep = np.flatnonzero(labels["moving"])
@@ -468,6 +554,14 @@ def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=No
                 out = _alone(student, frames, firsts, pair, timed, batch_size * N_TOKENS, tokens_per_step, frames_told)
                 falsified[(pair, frames_told)].append(out[torch.as_tensor(where), torch.as_tensor(token)].numpy())
 
+        behind = np.flatnonzero(frame >= reach) if PAST in layouts else np.array([], dtype=np.int64)
+        if len(behind):
+            add(PAST, behind, past_tokens - 1)
+            ends, which = np.unique(frame[behind], return_inverse=True)
+            for pair in PAIR_FRAMES:
+                out = _past(student, frames, ends, pair, timed, batch_size, tokens_per_step, past_tokens, past_stride)
+                features[PAST][pair].append(out[torch.as_tensor(which), torch.as_tensor(token[behind])].numpy())
+
         starts = clip_starts(len(frames)) if "clip" in layouts else []
         picks = []  # (row of `keep`, clip, place in the clip), in the order the rows are written
         for place in range(N_TOKENS):
@@ -487,9 +581,10 @@ def collect(student, videos, load, timed, tokens_per_step, batch_size=16, log=No
             log(
                 f"{number + 1}/{len(videos)} {name}: {len(keep)} labels, {len(starts)} clips, "
                 f"{sum(len(rows) for rows, _, _ in picks)} rows in clips"
+                + (f", {len(behind)} at the end of a clip of their past" if PAST in layouts else "")
             )
     out = {"videos": names}
-    for layout in LAYOUTS:
+    for layout in EVERY_LAYOUT:
         part = parts[layout]
         if not part["video"]:
             out[layout] = None
@@ -919,6 +1014,201 @@ def analyse(rows, fold, n_folds=N_FOLDS, n_boot=1000, seed=0, places=False, keep
     return report, prediction.astype(np.float32)
 
 
+def _difference(values, first, second, video, fold, n_boot, seed):
+    """Mean of `values` over the rows `first` minus their mean over the rows
+    `second`, taken INSIDE each fold and averaged over the folds by the rows
+    they hold of the two; interval from resampling the videos of each fold.
+    A fold with rows of one of the two only is left out, as is a resample in
+    which a fold loses one of them."""
+    value, weight, groups = 0.0, 0.0, 0
+    draws = np.zeros(n_boot)
+    rng = np.random.default_rng(seed)
+
+    def of(total):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where(
+                (total[..., 1] > 0) & (total[..., 3] > 0),
+                total[..., 0] / total[..., 1] - total[..., 2] / total[..., 3],
+                np.nan,
+            )
+
+    for k in np.unique(fold[first | second]):
+        a, b = first & (fold == k), second & (fold == k)
+        if not a.any() or not b.any():
+            continue
+        names = np.unique(video[a | b])
+        sums = np.array(
+            [
+                [values[a & (video == g)].sum(), (a & (video == g)).sum(),
+                 values[b & (video == g)].sum(), (b & (video == g)).sum()]
+                for g in names
+            ],
+            dtype=np.float64,
+        )  # fmt: skip
+        picks = rng.integers(0, len(names), size=(n_boot, len(names)))
+        rows = float(a.sum() + b.sum())
+        value += rows * float(of(sums.sum(axis=0)))
+        draws += rows * of(sums[picks].sum(axis=1))
+        weight += rows
+        groups += len(names)
+    if weight == 0:
+        return _interval(float("nan"), np.array([]), 0)
+    return _interval(value / weight, draws / weight, groups)
+
+
+def by_motion(arrays, layout="alone", bins=MOTION_BINS, n_boot=1000, seed=0):
+    """The response to a false clock, by how far the point moves.
+
+    arrays: the `_rows.npz` of a false-clock run ({layout}_video, _dx, _dy,
+    _fold, _prediction [rows, fitted pair, tested pair], _told [rows, fitted
+    pair, frames told 1..6]).  No encoder and no fit: the answers are those
+    the run saved.  For the readout of each pair the rows are split into
+    `bins` parts of equal size by the label, slowest first, and each part
+    gets
+
+      rows, videos, median_move_px     the label, px in 0.25 s
+      median_shown_px                  that times pair / 6: the move between
+                                       the two frames shown if the speed is even
+      all, steps                       clock slope, the part's OWN sensitivity
+                                       and their ratio (as `analyse`), over all
+                                       six times told and over `MOTION_STEPS`
+      response                         the same clock slopes over the
+                                       sensitivity of the readout on ALL its
+                                       rows (the number `analyse` divides by):
+                                       1 is exact
+
+    and, per pair, "fast_less_slow": the response of the fastest part minus
+    that of the slowest, TAKEN INSIDE EACH FOLD and averaged over the folds
+    (`_difference`).  Intervals resample videos.  The clock slope is in
+    octaves of the answer per octave of the time told.  Each fold is answered
+    by a readout of its own, with its own sensitivity, and the fast rows are
+    not spread evenly over the folds (videos differ in speed), so the
+    responses of two parts can differ by the folds alone; inside a fold the
+    readout is one, and an encoder whose rows all follow the clock alike gives
+    a difference of exactly 0.  Compare slow with fast by that number, not by
+    the parts' responses."""
+    names = [f"{layout}_{key}" for key in ("video", "dx", "dy", "fold", "prediction", "told")]
+    missing = [name for name in names if name not in arrays]
+    if missing:
+        raise ValueError(f"no {', '.join(missing)}: these are not the rows of a false-clock run")
+    video, dx, dy, fold, prediction, told = (np.asarray(arrays[name]) for name in names)
+    pairs = list(PAIR_FRAMES)
+    times = list(range(1, int(round(realvideo.TRAINED_PAIR_FRAMES[1])) + 1))
+    if prediction.shape != (len(video), len(pairs), len(pairs)) or told.shape != (len(video), len(pairs), len(times)):
+        raise ValueError(
+            f"predictions {prediction.shape} and answers under false clocks {told.shape} for {len(video)} rows: "
+            f"expected {len(pairs)} fitted pairs, {len(pairs)} tested pairs and {len(times)} times told"
+        )
+    if bins < 2:
+        raise ValueError("at least two parts are needed to compare slow with fast")
+    fold = fold.astype(np.int64)
+    length = np.hypot(dx.astype(np.float64), dy.astype(np.float64))
+    target = np.log2(length)
+    report = {"layout": layout, "bins": int(bins), "times": times, "steps": [list(step) for step in MOTION_STEPS], "pairs": {}}
+    for q, fitted in enumerate(pairs):
+        true_clock = prediction[:, q, q].astype(np.float64)
+        answer = told[:, q].astype(np.float64)  # [rows, time told]: the true clock at the pair's own time
+        scored = np.isfinite(true_clock) & np.isfinite(answer).all(axis=1)
+        if not scored.any():
+            continue
+        edges = np.quantile(target[scored], np.linspace(0.0, 1.0, bins + 1)[1:-1])
+        part = np.searchsorted(edges, target, side="right")  # 0 the slowest
+        signed = answer - target[:, None]
+
+        def over(chosen, pick):
+            shift = -np.log2(np.array(chosen, dtype=np.float64))
+            columns = [t - 1 for t in chosen]
+            return _transfer(signed[:, columns], shift, true_clock, target, video, fold, pick, n_boot, seed)
+
+        def row_slope(chosen):
+            """Per row, the clock slope of its own answers: the mean over rows is the slope of `over`."""
+            shift = -np.log2(np.array(chosen, dtype=np.float64))
+            centred = shift - shift.mean()
+            return (answer[:, [t - 1 for t in chosen]] * centred).sum(axis=1) / float((centred**2).sum())
+
+        chosen = {"all": times, **{f"{low}-{high}": [low, high] for low, high in MOTION_STEPS}}
+        whole = {name: over(several, scored) for name, several in chosen.items()}
+        sensitivity = whole["all"]["sensitivity"]["value"]
+        if not np.isfinite(sensitivity) or abs(sensitivity) < 1e-6:
+            continue  # a readout that follows nothing has no response to speak of
+        unit = {name: row_slope(several) / sensitivity for name, several in chosen.items()}
+        one = np.ones(len(target))
+        entry = {
+            "rows": int(scored.sum()),
+            "sensitivity": whole["all"]["sensitivity"],
+            "edges_px": [float(2.0**edge) for edge in edges],
+            "whole": whole,
+            "parts": [],
+            "fast_less_slow": {
+                name: _difference(unit[name], scored & (part == bins - 1), scored & (part == 0), video, fold, n_boot, seed)
+                for name in chosen
+            },
+        }
+        for b in range(bins):
+            pick = scored & (part == b)
+            found = {name: over(several, pick) for name, several in chosen.items()}
+            median = float(np.median(length[pick])) if pick.any() else float("nan")
+            entry["parts"].append(
+                {
+                    "rows": int(pick.sum()),
+                    "videos": int(len(np.unique(video[pick]))),
+                    "median_move_px": median,
+                    "median_shown_px": median * fitted / CANONICAL_FRAMES,
+                    "all": found["all"],
+                    "steps": {name: value for name, value in found.items() if name != "all"},
+                    "response": {name: _ratio(unit[name], one, video, pick, n_boot, seed) for name in chosen},
+                }
+            )
+        report["pairs"][str(fitted)] = entry
+    if not report["pairs"]:
+        raise ValueError("no row was scored under every clock")
+    return report
+
+
+def format_by_motion(report):
+    """A report of `by_motion` as text."""
+
+    def cell(entry):
+        if not entry.get("groups") or entry["value"] != entry["value"]:
+            return "n/a"
+        return f"{entry['value']:+.2f} [{entry['low']:+.2f}, {entry['high']:+.2f}]"
+
+    def wide(name):
+        return "all times" if name == "all" else name.replace("-", " to ")
+
+    names = ["slowest"] + [f"part {b + 1}" for b in range(1, report["bins"] - 1)] + ["fastest"]
+    lines = [
+        f"false clock by how far the point moves ({report['layout']}): the rows of each pair in {report['bins']} parts "
+        "by the label.",
+        "clock slope: octaves of the answer per octave of the time told.  response: that over the sensitivity, 1 if exact.",
+    ]
+    for fitted, entry in report["pairs"].items():
+        lines.append(
+            f"  pair of {fitted} frames and its own readout ({entry['rows']} rows, sensitivity {cell(entry['sensitivity'])}; "
+            f"parts divide at {', '.join(f'{edge:.1f}' for edge in entry['edges_px'])} px in 0.25 s):"
+        )
+        for name, part in zip(names, entry["parts"]):
+            lines.append(
+                f"      {name}: {part['rows']} rows in {part['videos']} videos, median {part['median_move_px']:.1f} px "
+                f"({part['median_shown_px']:.1f} between the two frames shown); its own sensitivity "
+                f"{cell(part['all']['sensitivity'])}"
+            )
+            both = {"all": part["all"], **part["steps"]}
+            lines.append(
+                "          clock slope, "
+                + "; ".join(f"{wide(key)} {cell(value['slope'])}" for key, value in both.items())
+            )
+            lines.append(
+                "          response (over the sensitivity of the readout on all its rows; exact 1), "
+                + "; ".join(f"{wide(key)} {cell(part['response'][key])}" for key in both)
+            )
+        lines.append(
+            "      fastest less slowest inside each fold, response: "
+            + "; ".join(f"{wide(key)} {cell(value)}" for key, value in entry["fast_less_slow"].items())
+        )
+    return "\n".join(lines)
+
+
 def format_table(report):
     """The numbers of a report as text, one layout after the other."""
 
@@ -933,6 +1223,7 @@ def format_table(report):
 
     titles = {
         "clip": "clip",
+        PAST: "past (the token last in a clip at an even frame rate)",
         "alone": "alone",
         MOTION: "alone, minus the feature of the first frame twice",
     }

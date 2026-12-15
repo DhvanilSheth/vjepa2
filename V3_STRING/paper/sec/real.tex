@@ -532,49 +532,72 @@ whole feature of the pair $1/4$\,s apart, and what the later frame looks
 like is not to be had from two frames $1/24$\,s apart.
 
 To see whether the clock is the cause, we feed the same lone tokens again
-with the time of the second frame multiplied by a dial $c$, so that the
-encoder is told its two frames are $c\,k$ frames apart ($c$ in 0.5, 0.75,
-1.5, 2, kept where $c\,k$ is a whole number from 1 to 6, the range
-training drew). Frames, labels and readouts do not change. An encoder
-that converts by its clock then describes a video $c$ times slower, and
-the answer of the readout fitted at $k$ should fall by $\log_2 c$ times
-its sensitivity. The clock share is the slope of the answer against
-$-\log_2 c$ over that sensitivity: 1 if the clock is followed, 0 if it is
-ignored. For \method{} after 27{,}000 updates it is 0.99 and 1.05 at
-$k = 1, 2$, and 1.60 and 2.00 at $k = 4, 6$ (0.84, 1.02, 1.59, 1.89 after
-9{,}000; 0.77, 1.01, 1.60, 1.89 with reversed clips). For the timed
-control without the fixed target it is 0.04, 0.11, 0.30, 0.32. A lone
-token of \method{} converts by the time it is given, and it converts too
-far when that time nears $1/4$\,s: between 1 and 2 frames told the answer
-moves by 0.94 to 1.00 of what the clock asks, between 4 and 6 frames by
-2.45 times that. This accounts for the negative share above. Taking the
-frames as a displacement code and adding the measured response to the
-clock gives slopes over the intervals of $-0.14$, $-0.16$, $-0.19$,
-$-0.20$ for the four fitted intervals, where we measured $-0.15$, $-0.15$,
-$-0.17$, $-0.11$ (a calculation made after the run). Before the run we
-had predicted a clock share of 0.6 to 1.1 at every interval, which holds
-at $k = 1, 2$ and not at $4, 6$, and that part of the conversion would
-not come from the clock, which was wrong. Why the response steepens near
-$1/4$\,s we do not know. The timed control steepens too (0.05 between 1
-and 2 frames, 0.58 between 4 and 6), so the fixed target alone does not
-make it; $1/4$\,s is also the longest time training drew, and a time of 5
-frames was not tested. Three things limit this test. The four clock shares
-are not of one kind: with these dials the pair of 1 frame is told 2 frames
-only, and the pair of 6 frames 3 only. A clock that contradicts the frames
-is an input training did not give. And a lone token has no neighbour, so
-its rotary position carries no time: the clock reaches it only through the
-added embedding, whose input for the spacing between tokens is then zero,
-a value training never paired with a real interval.
+and tell the encoder that the two frames are $j$ frames apart, for every
+whole $j$ from 1 to 6 (the range training drew) other than the true $k$.
+Frames, labels and readouts do not change. An encoder that converts by its
+clock then describes a video $j/k$ times slower, and the answer of the
+readout fitted at $k$ should fall by $\log_2 (j/k)$ times its sensitivity.
+The \emph{response} between two times told is the move of the answer per
+octave of the time, over that sensitivity; the \emph{clock share} is the
+same over all six times. Both are 1 if the clock is followed and 0 if it
+is ignored. The clock share of \method{} is 0.99 to 1.31 over the four
+intervals and four runs (three of 9{,}000 updates, one of 27{,}000; the
+intervals span 0.86 to 1.55), and 0.96 to 1.19 with reversed clips in
+training. For the timed control without the fixed target it is 0.16 to
+0.22. A lone token of \method{} converts by the time it is given.
+
+The conversion is not exact, and how it departs depends on the frames
+shown. After 27{,}000 updates the response of a pair $1/24$\,s apart is
+0.97 to 1.19 at each of the five steps from 1 to 6 frames told. That of a
+pair $1/4$\,s apart rises from 0.60 between 1 and 2 frames to 2.90
+between 5 and 6: its answer moves by about the same amount for each frame
+told (0.32 to 0.47 octaves), not for each octave. There is no jump at
+$1/4$\,s: the answer told 5 frames lies 0.47 to 0.56 of the way from the
+one told 4 to the one told 6 in all four runs, where a response even in
+the logarithm of the time gives 0.55 and one even in the time 0.50.
+
+These cells also split the pair test with no assumption. Its slope is
+the answer to (pair $k'$, told $k'$) less the answer to (pair $k$, told
+$k$); passing through (pair $k$, told $k'$) writes it as a slope over the
+frames with the clock held, less a slope over the clock with the frames
+held, an identity our code is tested for. As shares, the frames give 0.68
+to 1.03 and the clock takes 0.99 to 1.31, whose difference is the
+negative share above. Passing through (pair $k'$, told $k$) instead gives
+0.82 to 1.08 for the frames. The two orders agree at $k = 4$ and differ
+at the ends ($-0.37$ to $-0.34$ at $k = 1$, every interval leaving out
+0; $+0.14$ to $+0.20$ at $k = 6$, three of four leaving it out): the clock moves the answer more for frames that are
+further apart. How much of the negative share is the frames read short
+and how much the clock followed too far therefore depends on the order,
+and we do not attribute it. For the timed control the frames give 0.85 to
+1.13 in either order.
+
+Before these runs we had predicted that the response would be the same
+whatever pair is shown, which is wrong, and a frame share of 0.85 to 1.20
+at every interval, which fails at $k = 1$ in one order and at $k = 6$ in
+the other. A first run that told each pair two or three times near its
+own gave clock shares of 0.99, 1.05, 1.60 and 2.00, which we read as a
+conversion too strong near $1/4$\,s; with every time told that reading
+does not stand. Dealing the videos into the five folds in 10 other
+orders, the share of \method{} in the pair test stays at or below $-0.11$
+in every one; the frame shares at $k = 1, 2$ vary by up to 0.24. Three
+things limit this test. A clock that contradicts the frames is an input
+training did not give, and the split above is a difference of two such
+responses. A lone token has no neighbour, so its rotary position carries
+no time: the clock reaches it only through the added embedding, whose
+input for the spacing between tokens is then zero, a value training never
+paired with a real interval. And we do not know why the response depends
+on the frames.
 
 Three limits. The share of \method{} is below zero where a perfect
 rescaling gives $-0.02$: its readout answers a longer move the closer the
 two frames, by 0.11 to 0.17 octaves per octave of the interval, and from
 the shorter intervals to $1/4$\,s its error rises to 0.85 to 0.87 (0.60
-for the readout fitted there). The false clock places this in the response to the clock
-near $1/4$\,s, which we cannot explain. The model trained
+for the readout fitted there). The false clock writes this as a frame
+share at or under 1 less a clock share over 1, and explains neither. The model trained
 with reversed clips loses the direction of a lone token at the two
 shortest intervals (a direction readout fitted at $1/4$\,s is off by 87 and
-78 degrees, 35 and 32 for \method{}; 90 is chance). And the same token
+78 degrees, and one fitted at each of those intervals itself by 93 and
+94; 35 and 32, and 34 and 30, for \method{}; 90 is chance). And the same token
 inside a clip of 8 tokens gives the released model a share of only 0.25 to
 0.45: the tokens of that clip are always $1/4$\,s apart, so the motion
 from one token to the next spans the label's interval at every $k$, and

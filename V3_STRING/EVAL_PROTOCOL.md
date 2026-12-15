@@ -1367,6 +1367,204 @@ frames) and matched it to 1e-16. What it found, and what was done:
 - "Watertight": no. One dataset of 30 videos, the same footage as R1
   and R2, a linear readout, lone tokens, one run past epoch 30.
 
+### 2026-12-15, after the grid: a second outside review, and three checks before any is run
+
+The user passed on a second written review from outside, of the summary
+of the grid's findings, and then said to build what follows. Results of
+the grid are in §11a; nothing below has been run on a model.
+
+**The review, point by point.**
+- "The fixed target, not the time input, is the causal mechanism", which
+  it took from my summary: said too firmly there. It rests on one run of
+  `w9` (time, no fixed target) and one of `w12` (fixed target, no time)
+  against `w14`. It is a comparison of single runs.
+- Its account of the excess of the response (long pairs told long
+  times lie "at the edge of the trained distribution", where one part
+  of the network "saturates" and attention "takes over"): not measured
+  by anything here, and a pair of 6 frames told 6 frames is the most
+  frequent training clip (about 29%), not an edge. One part of it can
+  be tested and is check 1: a readout that follows small and large
+  moves unequally would make one sensitivity per readout misleading.
+- Its account of the clip layout (the later tokens hold the answer):
+  right, and already in §11a (2026-12-14) and in the paper.
+- What it says two papers state. Both PDFs are in `papers/` and were
+  read on this date by a second reader, with the quotes below checked
+  by me against the extracted text.
+  - V-JEPA-LM (Kim, Kim, Choi; arXiv 2611.17831v1, 13 Nov 2026), said
+    to note "that re-timing and speed changes require counterfactual
+    pairs because standard video encoders do not naturally normalize
+    temporal scale": **no such sentence, and none equivalent.** The
+    paper trains a language model on a frozen V-JEPA 2.1 and places
+    the missing piece in the language model ("The information reaches
+    the language model, but captions and questions do not require it,
+    and the answer does not use it", p. 5); for speed it uses no pairs
+    ("the speed sources have no explicit pairs", p. 5). What it does
+    say, and what bears on us: "In V-JEPA, reversing, mirroring or
+    re-timing a clip moves its tokens along a change component that
+    points the same way across videos" (p. 1), and a linear probe reads
+    a speed ratio from the frozen features at 86.7% (p. 5). That is a
+    measurement that the released encoder's features change with the
+    playback rate, as R3 finds for Meta's model. Cited in the paper's
+    related work for that, and for nothing else. It also says of
+    V-JEPA's pretraining that "the frame stride is random" (p. 13),
+    which the V-JEPA 2.1 paper does not say; not used.
+  - V-JEPA 2.1, said to highlight "temporal dynamics and variable
+    intervals as open bottlenecks": **no such statement.** It has no
+    limitations section; its future work is scale, world models and
+    robotics (p. 24). It states 16 frames at 4 frames per second
+    (p. 33, Table 12), as the paper already says.
+  - "DepState-JEPA (Oct 2026)": not in `papers/`, not read, not used.
+- "Low-cost" for its three checks and "eliminates the critique
+  completely" for a second dataset: neither. Costs are below, and a
+  second dataset can fail.
+
+**Check 1, built: the response to the clock by how far the point moves
+(`run pointtrack-rows`, no encoder).** The grid found that the response
+depends on the pair shown. Told the same time, the inputs of two pairs
+differ in the picture alone, mostly in how far things move between the
+two frames; but each pair also has a readout of its own. Inside one
+pair the readout is one. So the rows of each pair (as saved by the
+grid, `_clockgrid_rows.npz`) are split into thirds by the label, the
+length of the move in 0.25 s, and for each third are given: the clock
+slope over all six times and over 1 to 2, 2 to 4, 4 to 6 frames, its
+own sensitivity, and the response (the slope over the sensitivity of
+the readout on all its rows). The number read is **fastest less
+slowest**, the difference of the responses of the fastest and the
+slowest third, with an interval from resampling videos.
+- That difference is taken inside each fold and averaged over the
+  folds. Each fold is answered by a readout of its own and the fast
+  rows are not spread evenly over the folds, so the plain difference is
+  not 0 for an encoder whose rows all follow the clock alike (0.03 on a
+  noisy stand-in); taken inside folds it is 0 to four places. Found
+  while testing, before any real row was read.
+- Limits, known before the run. The label is the move over 0.25 s, not
+  between the two frames shown (in proportion only if the speed is
+  even). The thirds differ in videos and in what moves, not in speed
+  alone. Three parts, fixed here; `--bins` exists and is not to be
+  tuned.
+- Cost: no GPU; minutes per file.
+
+Predictions for check 1 (`w14` at epoch 90 unless said; I hold them at
+about 60%, not more):
+- Fastest less slowest over all six times: **above 0 at the pairs of 1
+  and 6 frames, interval leaving out 0, between +0.10 and +0.60 at
+  every pair.** (From the grid: one readout's answer moves more with
+  the clock on the frames of longer pairs.)
+- From 4 to 6 frames told: above 0 at every pair; at least +0.3 at the
+  pair of 6 frames.
+- From 1 to 2 frames told: within 0.3 of 0 at every pair; I do not
+  predict its sign.
+- The three other runs of `w14`: the same signs as epoch 90 over all
+  six times at every pair.
+- `w9`: within 0.15 of 0 everywhere.
+- If the move shown alone set the response, the slowest third of the
+  pair of 6 frames and the fastest third of the pair of 1 frame, whose
+  moves between the two frames shown are of one size, would respond
+  alike from 4 to 6 frames. **I predict they do not: the pair of 6
+  frames higher by more than 0.3** (55%).
+
+How check 1 will be read:
+- Interval leaving out 0, same sign, at three of four pairs in all
+  four runs of `w14`: the response depends on how far the point moves.
+- Every interval holding 0 and every value within 0.10 of 0: the
+  dependence on the pair does not go through the size of the move; it
+  lies between the pairs (their readouts, or something else in the
+  frames).
+- Anything between: said as found, no reading.
+
+**Check 2, built: a clip that ends at the token (`run pointtrack
+--layouts past`).** The "clip" layout cannot be read: the frame 0.25 s
+after the token is in it, and its tokens are 0.25 s apart at every
+pair. Its last token has no later frame, and was scored by place on
+2026-12-14 (Meta 0.34 to 0.45, not readable at 1 frame), but the
+tokens before it are still 0.25 s apart whatever the pair, so the move
+from the token before spans the label's interval at every pair. The new
+layout removes both: the labelled token is last, and the tokens before
+it are spaced in proportion to the pair. With 4 tokens 2 pairs apart
+the clip is 8 frames, each one pair after the last: a video at 24 / k
+frames per second (24, 12, 6, 4) that ends with the token's own two
+frames. Nothing in it is later than the token's second frame. Times
+told are the true ones. It needs 36 frames before the label at the pair
+of 6 frames, and the same labels are used at every pair.
+- Why 4 tokens: 8 tokens at an even rate need 84 frames before the
+  label, which almost no DAVIS video has. A spacing of 2 pairs is the
+  layout Meta's model was trained on (evenly sampled frames) and is
+  inside what training drew for ours (one pair to 12 frames).
+- **Said now, not after:** if an encoder refuses a clip of 8 frames,
+  the fallback is 8 tokens one pair apart (`--past-tokens 8
+  --past-stride 1`: 16 frames, each inner frame shown twice, 42 frames
+  before the label). It is not to be run otherwise.
+- Limits: a clip of 8 frames is a length no model here was trained on
+  (16, and for the lone token 2). Fewer labels, all from the later part
+  of their videos. Same 30 videos.
+- Cost: about 5 minutes of GPU per model; seven models (Meta and `w12`
+  can be run: no clock is falsified).
+
+Predictions for check 2 (share fitted at 1, 2, 4, 6 frames):
+- Rows: 6,000 to 11,000, in 22 to 30 videos (not known here).
+- Meta: readable at 2, 4 and 6 frames, **share 0.60 to 1.10** there.
+- `w12`: 0.50 to 1.10. `w9`: 0.40 to 1.00.
+- `w14` at epoch 90 and its three other runs, and `w16`: **−0.40 to
+  +0.30** at every fitted pair that is readable.
+- The lowest lower end of Meta, `w12`, `w9` is above the highest upper
+  end of `w14` and `w16`.
+
+How check 2 will be read:
+- Meta at 0.60 or more and `w14` at 0.30 or less: the conversion holds
+  for a token in a clip with real spacing between tokens and no later
+  frame to look up.
+- Meta under 0.50: the layout does not separate a displacement code
+  from a speed code, as "clip" did not, and is not read for any model.
+- `w14` over 0.50 with Meta over 0.60: in a clip at an even frame rate
+  the token of `w14` is not converted. The paper's claim then holds for
+  lone tokens only, and says so.
+
+**Check 3, not built: the lone-token test on a second set of point
+tracks.** Read on this date from the TAP-Vid pages of the tapnet
+repository (README and `tapnet/tapvid/README.md`):
+- RoboTAP: 265 real robot videos with hand annotation, one download
+  (`robotap.zip`), pickles in the format of the DAVIS file (a table by
+  video name of frames, points, occlusions), annotations and videos
+  under CC BY. Evaluation only.
+- TAP-Vid-Kinetics: about 1,000 videos, but the download holds labels
+  only; the clips are to be fetched from Kinetics-700-2020 validation
+  and put through the repository's own script. Heavier, and the videos
+  have their own licences.
+- TAP-Vid-RGB-Stacking: 50 synthetic videos; not real video.
+- **The frame rate is stated for none of them**, DAVIS included, on
+  those pages. For RoboTAP it has to be found before a clock is told;
+  a rate off by a constant leaves the pair test's ratios as they are,
+  but the times told would lie elsewhere in the range training drew.
+- Order: the user downloads RoboTAP into a folder of its own; the file
+  is read with the restricted loader and described (as for DAVIS on
+  2026-12-14: videos, frames, sizes, how far points move in 6 frames);
+  then the frame rate, the labels it gives and the predictions are
+  written down; then it is run. The loader takes one file; whether the
+  download is one file or several is not known until it is listed.
+  Robot videos have a still camera and slow, smooth moves: fewer
+  labels of 2 px or more per video are to be expected.
+
+**Not built, decided after these: a frozen probe on SSv2 at several
+frame spacings.** Already listed in `PROGRESS.md` as due. The runs
+were fine-tuned on SSv2 train, so it would test use, not transfer.
+Real frames cannot be played slower than they were shot, so it would
+be spacings of 1, 2 and 3 frames of the 12 per second. Hours per
+model.
+
+**Checks on the code.** 82 tests in the file (14 new: what the past
+clip feeds, clip by clip; its refusals; from pixels to report with a
+stand-in that stretches by its clock and one that does not; `by_motion`
+on rows whose response is the same everywhere, depends on the label,
+depends on the pair only, or is too strong at one step for fast rows
+only; the difference inside folds against a rebuild from the rows; the
+commands). The whole suite: 837 passed, 4 skipped. 67 deliberate breaks
+of the new code (the frames of the past clip, which rows it takes, which
+token is picked, the times told, the refusals, the file names; the
+parts, the columns read, the difference and its folds, what the table
+prints under which name): 64 caught at once; 3 survived (rows without
+an answer let into the difference; the clock slope and the response
+printed under each other's name), each has a test now and is caught.
+
 ### 2026-12-13, two assumptions of the real-video tests found unverified
 
 Found by an independent check of every statement the paper attributes to
@@ -2777,6 +2975,298 @@ is measured once per model.
   0.25 s is both the interval of the target and the longest time
   training drew.
 - Limits as written before the run; and one run per model.
+
+### R3 false clock over every time from 1 to 6 frames, 2026-12-15 (commit `b00f9a4`)
+
+Design, predictions and reading rules in §11 (two entries of
+2026-12-15). Six models: `w14` at epoch 90 and epoch 30, its seeds 1239
+and 2239 at epoch 30, `w16` at epoch 90, `w9`. Meta's model and `w12`
+have no time input and cannot be told a clock. Same 18,184 labels in 30
+videos, lone tokens. Files:
+`$L/pointtrack/g0_pointtrack_<run>_<checkpoint>_clockgrid.json` and
+`_rows.npz`; log `r3-grid.log`. The command was started twice by
+mistake; both copies were stopped during the encoder pass and the log
+and files are those of one run started after. About 33 minutes per
+model (6 for the encoder and the first analysis, 14 for the analysis
+with the first-frame feature subtracted, 12 for the 10 partitions); I
+had said 10. After the commit the 106 deliberate breaks were run again:
+102 caught, 4 no longer matched the code, were written again against
+it and were caught. Under the true clock every slope, sensitivity and
+share of 2026-12-14 came out again to the second decimal.
+
+Each table gives the pairs of 1, 2, 4, 6 frames in that order, each
+with its own readout. Numbers with the first-frame feature subtracted
+are in the files and are not copied here.
+
+**Response to the clock, step by step** (move of the answer per octave
+of the time told, over the sensitivity; 1 is exact).
+
+| Model | Pair | 1 to 2 | 2 to 3 | 3 to 4 | 4 to 5 | 5 to 6 |
+|---|---|---|---|---|---|---|
+| `w14`, epoch 90 | 1 | 0.99 | 0.97 | 1.01 | 1.19 | 1.13 |
+| | 2 | 0.95 | 1.08 | 1.32 | 1.79 | 1.86 |
+| | 4 | 0.73 | 0.96 | 1.36 | 2.26 | 2.72 |
+| | 6 | 0.60 | 0.87 | 1.29 | 2.19 | 2.90 |
+| `w14`, epoch 30 | 1 | 0.84 | 1.01 | 0.94 | 1.24 | 1.33 |
+| | 2 | 0.86 | 1.16 | 1.20 | 1.72 | 1.95 |
+| | 4 | 0.75 | 1.13 | 1.30 | 2.08 | 2.62 |
+| | 6 | 0.67 | 1.04 | 1.22 | 2.02 | 2.78 |
+| seed 1239 | 1 | 0.90 | 1.08 | 0.88 | 1.36 | 1.28 |
+| | 2 | 0.91 | 1.23 | 1.13 | 1.90 | 1.97 |
+| | 4 | 0.78 | 1.17 | 1.18 | 2.25 | 2.62 |
+| | 6 | 0.69 | 1.07 | 1.11 | 2.17 | 2.79 |
+| seed 2239 | 1 | 1.00 | 1.11 | 1.00 | 1.35 | 1.31 |
+| | 2 | 0.98 | 1.25 | 1.27 | 1.91 | 2.01 |
+| | 4 | 0.83 | 1.18 | 1.33 | 2.28 | 2.69 |
+| | 6 | 0.73 | 1.09 | 1.26 | 2.22 | 2.87 |
+| `w16`, epoch 90 | 1 | 0.77 | 1.26 | 0.59 | 1.20 | 1.41 |
+| | 2 | 0.79 | 1.45 | 0.80 | 1.79 | 2.32 |
+| | 4 | 0.62 | 1.27 | 0.79 | 2.08 | 3.35 |
+| | 6 | 0.45 | 1.02 | 0.68 | 1.97 | 3.68 |
+| `w9` | 1 | 0.04 | 0.25 | 0.09 | 0.49 | 0.96 |
+| | 2 | 0.04 | 0.23 | 0.08 | 0.44 | 0.88 |
+| | 4 | 0.03 | 0.21 | 0.08 | 0.41 | 0.81 |
+| | 6 | 0.03 | 0.18 | 0.07 | 0.35 | 0.69 |
+
+Intervals for `w14` at epoch 90 are 0.2 to 0.4 wide up to 4 frames told
+and 0.5 to 0.8 wide above; for example pair of 6 frames, 5 to 6:
+[2.65, 3.38]; pair of 1 frame, 5 to 6: [0.94, 1.53].
+
+**The same over wider steps** (1 to 2, 2 to 4, 4 to 6 frames told).
+
+| Model | Pair of 1 | Pair of 2 | Pair of 4 | Pair of 6 |
+|---|---|---|---|---|
+| `w14`, epoch 90 | 0.99, 0.99, 1.16 | 0.95, 1.18, 1.82 | 0.73, 1.13, 2.46 | 0.60, 1.04, 2.51 |
+| `w14`, epoch 30 | 0.84, 0.98, 1.28 | 0.86, 1.18, 1.82 | 0.75, 1.20, 2.32 | 0.67, 1.12, 2.36 |
+| seed 1239 | 0.90, 1.00, 1.32 | 0.91, 1.19, 1.93 | 0.78, 1.17, 2.41 | 0.69, 1.09, 2.45 |
+| seed 2239 | 1.00, 1.06, 1.33 | 0.98, 1.26, 1.96 | 0.83, 1.24, 2.47 | 0.73, 1.16, 2.51 |
+| `w16`, epoch 90 | 0.77, 0.98, 1.30 | 0.79, 1.18, 2.03 | 0.62, 1.07, 2.65 | 0.45, 0.88, 2.74 |
+| `w9` | 0.04, 0.19, 0.70 | 0.04, 0.17, 0.64 | 0.03, 0.15, 0.59 | 0.03, 0.13, 0.50 |
+
+**Clock share** (slope of the answer over the times told, over the
+sensitivity; 1 follows the clock, 0 ignores it).
+
+| Model | All six times | 1, 2, 4, 6 frames | Times of the first run |
+|---|---|---|---|
+| `w14`, epoch 90 | 1.02, 1.21, 1.22, 1.14 | 1.02, 1.21, 1.22, 1.14 | 0.99, 1.05, 1.60, 2.00 |
+| `w14`, epoch 30 | 0.99, 1.18, 1.23, 1.17 | 0.99, 1.18, 1.24, 1.18 | 0.84, 1.02, 1.59, 1.89 |
+| seed 1239 | 1.03, 1.22, 1.25, 1.18 | 1.02, 1.22, 1.25, 1.19 | 0.90, 1.05, 1.60, 1.89 |
+| seed 2239 | 1.09, 1.28, 1.31, 1.24 | 1.09, 1.28, 1.31, 1.24 | 1.00, 1.11, 1.67, 1.99 |
+| `w16`, epoch 90 | 0.96, 1.19, 1.17, 1.03 | 0.96, 1.19, 1.19, 1.06 | 0.77, 1.01, 1.60, 1.89 |
+| `w9` | 0.22, 0.20, 0.18, 0.16 | 0.23, 0.20, 0.19, 0.16 | 0.04, 0.11, 0.30, 0.32 |
+
+Over all six times the lowest lower end for the four runs of `w14` is
+0.86 and the highest upper end 1.55; for `w9` 0.14 and 0.27.
+
+**Frame share** (the clock held, the frames changed; 1 is a
+displacement code). First way: every pair told its own time, compared
+with the readout's pair told that time. Second way: every pair told the
+readout's time. Then their mean and the first less the second.
+
+| Model | First way | Second way | Mean | First less second |
+|---|---|---|---|---|
+| `w14`, epoch 90 | 0.68, 0.92, 0.93, 0.96 | 1.04, 1.07, 0.96, 0.82 | 0.86, 1.00, 0.95, 0.89 | −0.37, −0.16, −0.02, +0.14 |
+| `w14`, epoch 30 | 0.68, 0.93, 1.01, 1.03 | 1.02, 1.07, 0.96, 0.83 | 0.85, 1.00, 0.98, 0.93 | −0.34, −0.14, +0.04, +0.20 |
+| seed 1239 | 0.70, 0.95, 1.00, 1.02 | 1.05, 1.08, 0.97, 0.84 | 0.88, 1.01, 0.99, 0.93 | −0.36, −0.13, +0.03, +0.18 |
+| seed 2239 | 0.68, 0.93, 0.99, 1.00 | 1.04, 1.08, 0.97, 0.84 | 0.86, 1.01, 0.98, 0.92 | −0.36, −0.15, +0.02, +0.17 |
+| `w16`, epoch 90 | 0.75, 0.99, 0.97, 0.86 | 0.95, 1.07, 1.01, 0.82 | 0.85, 1.03, 0.99, 0.84 | −0.21, −0.08, −0.04, +0.04 |
+| `w9` | 1.07, 0.98, 0.90, 0.89 | 1.13, 1.01, 0.90, 0.85 | 1.10, 1.00, 0.90, 0.87 | −0.05, −0.03, +0.01, +0.05 |
+
+Intervals of the difference, `w14` at epoch 90: [−0.55, −0.20],
+[−0.22, −0.10], [−0.13, +0.07], [−0.00, +0.29]. At the pair of 1 frame
+the interval leaves out 0 for all four runs of `w14` and for `w16`; at
+the pair of 6 frames for three of the four runs of `w14` (epoch 30:
+[+0.08, +0.32]).
+
+**The identity, on the printed slopes** (frame slope, first way, minus
+clock slope over 1, 2, 4, 6 frames = slope of the pair test). `w14` at
+epoch 90: 0.29 − 0.44, 0.47 − 0.62, 0.56 − 0.73, 0.59 − 0.70 against
+−0.15, −0.15, −0.17, −0.11. `w9`: 0.39 − 0.08, 0.47 − 0.10, 0.56 −
+0.12, 0.55 − 0.10 against 0.31, 0.37, 0.44, 0.45. In shares, `w14` at
+epoch 90: 0.68 − 1.02, 0.92 − 1.21, 0.93 − 1.22, 0.96 − 1.14 against
+−0.34, −0.29, −0.29, −0.18.
+
+**Where the answer told 5 frames lies between those told 4 (0) and 6
+(1)**; a response even in the logarithm of the time gives 0.55, one
+even in the time 0.50. The move from 4 to 6 frames leaves out 0 for
+every model and pair, so all are read.
+
+| Model | Pair of 1, 2, 4, 6 | Interval at the pair of 1 frame, of 6 frames |
+|---|---|---|
+| `w14`, epoch 90 | 0.56, 0.54, 0.50, 0.48 | [0.55, 0.57], [0.46, 0.50] |
+| `w14`, epoch 30 | 0.53, 0.52, 0.49, 0.47 | [0.52, 0.55], [0.46, 0.48] |
+| seed 1239 | 0.56, 0.54, 0.51, 0.49 | [0.55, 0.58], [0.47, 0.50] |
+| seed 2239 | 0.56, 0.54, 0.51, 0.49 | [0.55, 0.57], [0.47, 0.50] |
+| `w16`, epoch 90 | 0.51, 0.49, 0.43, 0.40 | [0.49, 0.53], [0.37, 0.42] |
+| `w9` | 0.38, 0.38, 0.38, 0.38 | [0.38, 0.39], [0.37, 0.39] |
+
+**Direction, median error in degrees** (90 is chance), readout fitted
+at 6 frames, then each pair with a readout of its own.
+
+| Model | Readout of 6 frames | Own readout |
+|---|---|---|
+| `w14`, epoch 90 | 35, 32, 27, 29 | 34, 30, 25, 29 |
+| `w14`, epoch 30 | 33, 30, 27, 30 | 33, 28, 25, 30 |
+| seed 1239 | 33, 30, 27, 29 | 33, 28, 25, 29 |
+| seed 2239 | 33, 29, 27, 30 | 32, 27, 25, 30 |
+| `w16`, epoch 90 | 87, 78, 36, 27 | 93, 94, 35, 27 |
+| `w9` | 43, 37, 31, 31 | 48, 41, 32, 31 |
+
+**Other partitions** (the videos dealt into five folds in 10 other
+orders; lowest to highest, with the number scored in brackets). The
+same 10 orders are used for every model.
+
+| Number | `w14`, epoch 90 | `w9` |
+|---|---|---|
+| Pair share, fitted at 1 | −0.40 to −0.32 (−0.34) | 0.77 to 1.02 (0.85) |
+| Pair share, fitted at 2 | −0.37 to −0.30 (−0.29) | 0.73 to 0.86 (0.78) |
+| Pair share, fitted at 4 | −0.34 to −0.27 (−0.29) | 0.67 to 0.77 (0.72) |
+| Pair share, fitted at 6 | −0.18 to −0.14 (−0.18) | 0.68 to 0.78 (0.73) |
+| Frame share, first way, pair 1 | 0.66 to 0.82 (0.68) | 0.99 to 1.29 (1.07) |
+| Frame share, second way, pair 1 | 0.97 to 1.21 (1.04) | 1.04 to 1.35 (1.13) |
+| First less second, pair 1 | −0.40 to −0.31 (−0.37) | −0.06 to −0.05 (−0.05) |
+| Frame share, second way, pair 6 | 0.78 to 0.89 (0.82) | 0.79 to 0.90 (0.85) |
+| First less second, pair 6 | +0.10 to +0.15 (+0.14) | +0.04 to +0.05 (+0.05) |
+| Response 4 to 6, pair 1 | 1.14 to 1.39 (1.16) | 0.67 to 0.84 (0.70) |
+| Response 4 to 6, pair 6 | 2.31 to 2.59 (2.51) | 0.48 to 0.53 (0.50) |
+| 5 between 4 and 6, pair 1 | 0.55 to 0.56 (0.56) | 0.38 to 0.38 (0.38) |
+| 5 between 4 and 6, pair 6 | 0.48 to 0.49 (0.48) | 0.38 to 0.38 (0.38) |
+
+- Over the four runs of `w14` the pair share is at most −0.11 in every
+  partition at every fitted pair.
+- **The partition scored is at an end of the range, or just outside
+  it, in many numbers**: in the pair share fitted at 2 frames it is
+  above all 10 others for three of the four runs of `w14` (by 0.01), in the
+  response from 4 to 6 at the pair of 1 frame below all 10 for three of
+  them (by 0.02 to 0.04). The 10 orders are the same for every model,
+  so this is one comparison and not six. The scored partition deals the
+  videos in the order of their names; nothing else is known to set it
+  apart. No reading below changes inside these ranges.
+
+**Against the predictions.**
+- Frame share, first way, 0.85 to 1.20 at every pair: **fails at the
+  pair of 1 frame for `w14` (0.68 to 0.70, four runs) and `w16`
+  (0.75); holds at 2, 4, 6 and for `w9`.**
+- Frame share, second way, 0.85 to 1.20: **fails at the pair of 6
+  frames for `w14` (0.82 to 0.84) and `w16` (0.82); holds at 1, 2, 4
+  and for `w9`.**
+- Difference of the two ways within 0.15 of 0, every pair and model:
+  **fails** at 1 frame for `w14` (−0.34 to −0.37) and `w16` (−0.21), at
+  6 frames for three runs of `w14` (+0.17 to +0.20) and at 2 frames for
+  one (−0.16). Holds for `w9` and at 4 frames.
+- The readouts of two pairs give the same response for the same step
+  within 0.15: **wrong.** `w14` at epoch 90, 1 to 2 frames: 0.99 at the
+  pair of 1 frame, 0.60 at the pair of 6; 5 to 6 frames: 1.13 and 2.90.
+  The first run compared neighbouring pairs only (1 with 2, 2 with 4, 4
+  with 6), which do agree here too (0.99 and 0.95; 1.18 and 1.13).
+- Steps of `w14` at epoch 90: each range **holds at the pairs it had
+  been measured at and fails at others**, because of the line above. 1
+  to 2 (0.90 to 1.05): holds at 1, 2; 0.73 and 0.60 at 4, 6. 2 to 3
+  (0.95 to 1.20): holds at 1, 2, 4; 0.87 at 6. 3 to 4 (1.20 to 1.50):
+  holds at 2, 4, 6; 1.01 at 1. 4 to 5 (1.4 to 2.2): holds at 2, 6; 1.19
+  at 1, 2.26 at 4. 5 to 6 (2.6 to 4.0): holds at 4, 6; 1.13 and 1.86 at
+  1, 2. Wider steps the same: 2 to 4 (1.05 to 1.25) holds at 2, 4 (0.99
+  and 1.04 at 1, 6); 4 to 6 (2.2 to 2.7) holds at 4, 6 (1.16 and 1.82
+  at 1, 2).
+- The answer told 5 frames between 4 and 6, 0.30 to 0.50: **holds at
+  the pairs of 4 and 6 frames (0.50, 0.48), fails at 1 and 2 (0.56,
+  0.54).** I expected a rise that steepens between 4 and 6; it is even.
+- The move from 4 to 6 leaves out 0 everywhere: **holds.**
+- Clock share over the times of the first run within 0.01 of it:
+  **holds**, all four models, to the second decimal.
+- Seeds 1239 and 2239 over those times, 0.75 to 1.10 at 1 and 2 frames
+  and 1.45 to 2.10 at 4 and 6: **holds in seven of eight** (seed 2239
+  at 2 frames: 1.11).
+- `w9`, under 0.25 up to 4 frames and 0.3 to 0.9 from 4 to 6: **holds
+  on the wider steps at every pair** (0.03 to 0.19; 0.50 to 0.70). On
+  the narrow steps the pair of 1 frame is at 0.25 from 2 to 3 and 0.96
+  from 5 to 6.
+- Direction with its own readout: `w14` within 6 degrees of the readout
+  of 6 frames, **holds** (within 2). `w16` at 1 and 2 frames 35 to 55
+  degrees: **wrong; 93 and 94, chance.**
+- Partitions: pair share of `w14` under −0.05 in all 10, **holds**
+  (at most −0.11). Range of any share at most 0.15 wide: **fails for
+  the frame shares, most at the pairs of 1 and 2 frames** (up to 0.27
+  wide for `w14` and `w16`, 0.31 for `w9` at 1 frame) and for the pair share
+  of `w9` at 1 frame (0.25); holds for the pair shares of `w14` (at
+  most 0.09 wide).
+
+**By the rules written before the run.**
+- A response is exact from 0.85 to 1.15. `w14` at epoch 90, pair of 1
+  frame: exact at four of five steps (1.19 from 4 to 5). Pair of 6
+  frames: too weak from 1 to 2 (0.60), exact from 2 to 3 (0.87), too
+  strong from 3 frames on (1.29, 2.19, 2.90). The pairs of 2 and 4
+  frames lie between.
+- 5 frames between 4 and 6: 0.47 to 0.56 for the four runs of `w14`,
+  inside 0.45 to 0.65: **even between 4 and 6 frames; no jump at
+  0.25 s.** `w16` at 4 and 6 frames (0.43, 0.40) and `w9` (0.38): a
+  rise that steepens.
+- Frame share outside 0.85 to 1.20 at a pair: "something beside the
+  clock moves with the frames there, and the paper's sentence on the
+  rebuilt slopes is withdrawn for it." It is outside at the pair of 1
+  frame the first way and at 6 frames the second way. **The sentence is
+  withdrawn from the paper** and replaced by the measured split.
+
+**Reading.**
+- **A lone token of `w14` converts by its clock, over the whole range
+  training drew.** Told every time from 1 to 6 frames, its answer moves
+  by 0.99 to 1.31 of what the clock asks (four runs, four pairs; 1.02
+  to 1.22 at epoch 90). `w9`, with the time input and no fixed target:
+  0.16 to 0.22.
+- **The conversion is not exact, and how it departs depends on the
+  frames shown.** For the pair of 1 frame the answer follows the
+  logarithm of the time told (0.97 to 1.19 per step at epoch 90). For
+  the pair of 6 frames it moves by about the same amount per frame
+  told: 0.36, 0.32, 0.33, 0.43, 0.47 octaves for the five steps
+  (calculated after the run from the printed moves), where an exact
+  response gives 0.62, 0.36, 0.26, 0.20, 0.16. Per octave that is too
+  little at short times and too much at long ones. This fits the 0.48
+  to 0.50 at which 5 frames lies between 4 and 6 for the pairs of 4 and
+  6 frames (even in the time: 0.50; in its logarithm: 0.55; the
+  intervals at 6 frames leave out 0.55). That it is linear in the time
+  is a description made after the run, not a test.
+- **What I wrote after the first run is corrected.** "Too strong when
+  the time told nears 0.25 s" was read off cells that lay near each
+  pair's own time. With every time told there is no jump at 0.25 s, the
+  excess from 4 to 6 frames is 2.3 to 2.5 times for the pairs of 4 and
+  6 frames and 1.16 to 1.33 for the pair of 1 frame, and the same pairs
+  convert too little from 1 to 2 frames. "No effect of the pair beside
+  the clock" was wrong: what the clock does depends on the frames (the
+  difference of the two frame shares, −0.37 at the pair of 1 frame,
+  interval [−0.55, −0.20]).
+- **The negative share of R3, split with no assumption.** Pair share =
+  frame share − clock share over 1, 2, 4, 6 frames. For `w14` the
+  frames give 0.68 to 1.03 and the clock takes 0.99 to 1.31. The other
+  order of the split gives frames 0.82 to 1.08 and, by subtraction, a
+  clock share measured on the other pairs' frames of 1.38, 1.36, 1.25,
+  1.00 at epoch 90 (against 1.02, 1.21, 1.22, 1.14 on the pair's own
+  frames). At both ends the difference says the same: the clock moves
+  the answer more on frames that are further apart. The mean of the
+  two orders: frames 0.85 to 1.01, so clock 1.07 to 1.36.
+  How much of the negative share is "frames read short" and how much
+  "clock too strong" depends on the order at the pairs of 1 and 6
+  frames, and is not a fact about the model there.
+- `w9`: frames 0.85 to 1.13 either way, clock 0.16 to 0.22, nearly all
+  of it from 4 to 6 frames (0.50 to 0.70 there, at most 0.19 below).
+  Its distance under 1 in R3 is this response to the clock, and at the
+  longer pairs a frame share of 0.85 to 0.90.
+- **`w16` has lost the direction of a short pair, not moved it.** With
+  a direction readout fitted on the pair itself the error at 1 and 2
+  frames is 93 and 94 degrees. A linear readout finds no direction
+  there. At 4 and 6 frames it is as for `w14` (35, 27). Its response to
+  the clock is uneven step by step (2 to 3 high, 3 to 4 low at every
+  pair), which `w14` does not show. Neither is explained.
+- **Not known:** why the response depends on the frames, why it is
+  near linear in the time for the longer pairs, and why `w16` loses the
+  direction. Candidates written before the run stand untested: the
+  interval enters the embedding as a ratio on a linear scale; the
+  spacing input of a lone token is 0; 29% of training clips have a pair
+  of 0.25 s. Training always gave frames and clock that agree, so every
+  cell off the diagonal is an input it never saw, and the split of the
+  pair test is a difference of two such responses.
+- Limits as written before the run: lone tokens, a linear readout, 30
+  videos from DAVIS, one run of `w16` and of `w9`, epoch 90 of one seed
+  only.
 
 ## 12. Order and cost
 

@@ -6,7 +6,11 @@
 % described from their abstracts; two details were read in the full text:
 % DINO-world's "absolute timestamps in seconds" and Joseph et al.'s clips
 % "at 24 fps". Found by the search and not cited (not read beyond a search
-% summary): VFRTok (arXiv 2505.12053), Qwen2.5-VL, BulletTime, V-JEPA-LM.
+% summary): VFRTok (arXiv 2505.12053), Qwen2.5-VL, BulletTime.
+% V-JEPA-LM (kim2026vjepalm) was read in full on 2026-12-15 from the PDF;
+% the two facts cited are on its pages 1 and 5, and the claim an outside
+% review attributed to it (that encoders "do not normalize temporal
+% scale") is not in it.
 
 \section{Related work}
 \label{sec:related}
@@ -107,7 +111,14 @@ Section~\ref{sec:identify} is what separates the two. Zhang et
 al.~\cite{zhang2026frozen} show that the embedding of a single frame holds
 no velocity and add a code of the difference between frames. That is the
 ambiguity of one frame; ours is the ambiguity of two frames without their
-interval, and a difference between frames is a displacement.
+interval, and a difference between frames is a displacement. Kim et
+al.~\cite{kim2026vjepalm}, training a language model on a frozen
+V-JEPA~2.1 encoder, find that re-timing a clip moves the encoder's tokens
+along a direction shared across videos, and that a linear probe on them
+answers questions about the ratio of two playback speeds at 87\%. That
+encoder takes no times, so what its tokens hold of a playback rate is what
+the rate does to the frames: the dependence on the frame interval that we
+measure on the released encoder in Section~\ref{sec:real}.
 
 \paragraph{Frozen teachers.}
 Training a student toward the outputs of a fixed

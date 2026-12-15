@@ -645,6 +645,13 @@ def run_pointtrack(args):
     that leaves fewer than `pointtrack.MIN_LABELS` moving labels is refused."""
     if args.partitions < 0:
         raise SystemExit("--partitions: a number of other partitions, 0 or more")
+    if args.layouts and len(set(args.layouts)) != len(args.layouts):
+        raise SystemExit("--layouts: each layout once")
+    past = (args.past_tokens, args.past_stride)
+    try:
+        past_reach = pointtrack.past_reach(*past)
+    except ValueError as error:
+        raise SystemExit(f"--past-tokens {args.past_tokens} --past-stride {args.past_stride}: {error}")
     data, fold, order, order_check, videos, counts = _point_labels(args)
     encoder, geometry, stem, device = load_encoder(args, args.size)
     if geometry["tubelet_size"] != realvideo.TUBELET or geometry["patch_size"] != args.patch_size:
@@ -654,7 +661,11 @@ def run_pointtrack(args):
     logger.info(f"encoder takes frame times: {timed}")
     if args.false_clock and not timed:
         raise SystemExit("--false-clock: this encoder takes no frame times, so there is no clock to falsify")
-    layouts = ("alone",) if args.false_clock else pointtrack.LAYOUTS
+    layouts = tuple(args.layouts) if args.layouts else pointtrack.LAYOUTS
+    if args.false_clock:
+        if args.layouts and layouts != ("alone",):
+            raise SystemExit("--false-clock feeds lone tokens only: leave --layouts out")
+        layouts = ("alone",)
     told = pointtrack.told_cells() if args.false_clock else None
 
     @torch.no_grad()
@@ -675,6 +686,7 @@ def run_pointtrack(args):
         log=logger.info,
         layouts=layouts,
         told=told,
+        past=past,
     )
     report = {
         "settings": {
@@ -699,6 +711,9 @@ def run_pointtrack(args):
             "point_order_check": order_check,
             "takes_frame_times": timed,
             "layouts": list(layouts),
+            "past_tokens": args.past_tokens,
+            "past_stride_pairs": args.past_stride,
+            "past_frames_before_the_token": past_reach,
             "partitions": args.partitions,
             "false_clock_frames_told": {str(pair): list(several) for pair, several in told.items()} if told else None,
             **geometry,
@@ -767,6 +782,11 @@ def run_pointtrack(args):
     if args.false_clock:
         # lone tokens only, with the false clocks: replaces neither the full run nor the first false-clock run
         stem += "_clockgrid"
+    elif layouts != pointtrack.LAYOUTS:
+        # part of the layouts, or the clip of the past: never overwrites the full run
+        stem += "_" + "-".join(layouts)
+        if pointtrack.PAST in layouts and past != (pointtrack.PAST_TOKENS, pointtrack.PAST_STRIDE):
+            stem += f"_tokens{args.past_tokens}stride{args.past_stride}"
     if args.max_videos:
         stem += f"_first{args.max_videos}"  # a quick check never overwrites a full run
     if args.tag:
@@ -774,6 +794,34 @@ def run_pointtrack(args):
     path = write_report(args, "pointtrack", stem, without_nan(report))
     np.savez_compressed(path.replace(".json", "_rows.npz"), videos=np.array(collected["videos"]), **arrays)
     return report
+
+
+def run_pointtrack_rows(args):
+    """The response to a false clock by how far the point moves
+    (pointtrack.by_motion), from the rows a false-clock run saved.  No
+    encoder and no fit.  Writes `..._bymotion.json` beside each file."""
+    reports = {}
+    for path in args.rows:
+        if not path.endswith("_rows.npz"):
+            raise SystemExit(f"{path}: expected the `_rows.npz` a `pointtrack --false-clock` run wrote")
+        with np.load(path) as saved:
+            arrays = {name: saved[name] for name in saved.files}
+        found = {}
+        for layout in ("alone", pointtrack.MOTION):
+            if f"{layout}_told" in arrays:
+                found[layout] = pointtrack.by_motion(arrays, layout, bins=args.bins, seed=args.seed)
+        if not found:
+            raise SystemExit(f"{path}: no answers under false clocks in it; run `pointtrack --false-clock` first")
+        logger.info(f"=== {os.path.basename(path)}")
+        for part in found.values():
+            for line in pointtrack.format_by_motion(part).split("\n"):
+                logger.info(line)
+        out = path[: -len("_rows.npz")] + "_bymotion.json"
+        with open(out, "w") as f:
+            json.dump(without_nan({"rows": os.path.abspath(path), "seed": args.seed, **found}), f, indent=2, allow_nan=False)
+        logger.info(f"wrote {out}")
+        reports[path] = found
+    return reports
 
 
 def run_reference(args):
@@ -1374,7 +1422,28 @@ def build_parser():
         action="store_true",
         help="lone tokens only, fed again told every number of frames from 1 to 6: does the encoder convert by its clock",
     )
+    p.add_argument(
+        "--layouts",
+        nargs="+",
+        choices=pointtrack.EVERY_LAYOUT,
+        help="how the token is shown (default: clip alone); past is the token last in a clip at an even frame rate",
+    )
+    p.add_argument("--past-tokens", type=int, default=pointtrack.PAST_TOKENS, help="tokens of the past clip")
+    p.add_argument(
+        "--past-stride",
+        type=int,
+        default=pointtrack.PAST_STRIDE,
+        help="frames between the tokens of the past clip, in pairs: 2 is an even frame rate, 1 shows each frame twice",
+    )
     p.set_defaults(fn=run_pointtrack)
+
+    p = sub.add_parser(
+        "pointtrack-rows", help="the response to a false clock by how far the point moves, from saved rows: no encoder"
+    )
+    p.add_argument("rows", nargs="+", help="the `_rows.npz` files of `pointtrack --false-clock` runs")
+    p.add_argument("--bins", type=int, default=pointtrack.MOTION_BINS, help="parts the rows of a pair are split into")
+    p.add_argument("--seed", type=int, default=0)
+    p.set_defaults(fn=run_pointtrack_rows)
 
     p = sub.add_parser("reference", help="R3 for a perfect code of displacement and of speed: no encoder")
     p.add_argument("--tapvid", required=True, help="tapvid_davis.pkl (read with the restricted loader of tapvid.py)")
