@@ -1798,6 +1798,75 @@ to this file as a result:
   one file; five files of this size need it to take several, or one at a
   time. No prediction is written until the files are described.
 
+### 2026-12-15, later: RoboTAP described; check 3 designed, with what is written before its first step
+
+**What the five files hold** (read with the loader after commit
+`578b89d`; only the first four videos of each file were printed, the
+last lines were cut off by the paste filter I gave):
+- 265 videos, 53 in each file, each with `points` (shares of the frame
+  in [0, 1], as in the DAVIS file), `occluded` and `video`.
+- Frames per video among the 20 printed: 194 to 1,337. Points per video:
+  13 to 54. Frame sizes seen: 222 x 296 and 600 x 960 (the paper names
+  222 x 292, 480 x 640 and 768 x 1,024 as the main ones). The small ones
+  are enlarged to reach a short side of 256, which DAVIS never was.
+- Most points do not move. In 11 of the 20 videos the median move over 6
+  frames is 0.0000 and 2 to 31% of the labels move more than one pixel
+  of the square; in wrist-camera videos 59 to 74% do.
+- **Frame rate: not stated** in the download's README (licence only), on
+  the tapnet pages, or in the RoboTAP paper (arXiv 2308.15975, read
+  through a subagent on this date). The paper gives 10 Hz for the
+  authors' own robot and says some videos are "longer than 1000 frames
+  (e.g. 40 seconds)", which would be 25 a second by my division. The
+  videos come from three collections (Sketchy, S3K, NIST) and may not
+  share a rate.
+- So the test is run **in frames, at a nominal 24 a second**: a pair k
+  frames apart is told k/24 s and the label is the move over 6 frames.
+  The times told are then inside the range training drew, as on DAVIS,
+  and the test is the same test whatever the true rate. What is not
+  known is how the motion compares with video at 24 a second; if the
+  true rate is lower, the same number of frames holds more motion.
+
+**Built (no model needed).**
+- `tapvid.py --unpack FOLDER files...` writes every video as plain
+  arrays (no pickle in them), one file in memory at a time; `load` of
+  the folder gives the same table with the frames left on disk until
+  used. So the 38 GB are never in memory at once and the run commands
+  need no other change. A name in two files, a folder that is not empty,
+  an unfinished folder, an array of objects and a list of names that is
+  not one are refused.
+- `--every N` on `run pointtrack` and `run reference`: only labels that
+  start at a multiple of N frames. A label spans 6 frames, so labels at
+  every frame overlap; on 265 videos this is what bounds the encoder's
+  work. Default 1 (DAVIS as before). The file written carries
+  `_every{N}`.
+- Tests: 26 in `test_tapvid.py`, 86 in `test_pointtrack.py`. 20
+  deliberate breaks of the new code, all caught.
+
+**Order of check 3.** (1) Unpack. (2) `run reference` with `--every 12`
+and with `--every 6`: counts the labels and scores the two references
+that no model enters. (3) Predictions for the models, written after (2)
+and before (4). (4) `run pointtrack --layouts alone past` on the eight
+models; the false clock on the timed ones after that.
+
+**Predictions for step (2), written before it.**
+- The order of a point's two numbers is (x, y), as in the DAVIS file.
+- Labels moving at least 2 px at every 12th frame: 8,000 to 60,000, in
+  150 to 265 videos (a guess: the description gives no count).
+- Displacement reference: share 0.90 to 1.20 at every fitted pair.
+  Rescaled reference: −0.10 to +0.10. With `--every 6` both within 0.05
+  of `--every 12`.
+- More moves fall under the floor of 0.25 px at 1 frame than on DAVIS
+  (slow robot motion, small frames).
+
+**How step (2) will be read.**
+- Displacement reference within 0.80 to 1.30 and rescaled within ±0.20:
+  the labels carry the test; the models are run with the stride that
+  gives 15,000 labels or more (12 if it does, else 6).
+- Either outside: the test as built does not read these labels (motion
+  too slow or too unsteady for a 6-frame label), and no model is scored
+  on RoboTAP until that is understood.
+- Fewer than 5,000 labels at both strides: the same.
+
 ### 2026-12-15, later: a third outside review (the form of the paper), weighed against the source
 
 The review read a compiled PDF of the paper (16 pages) and asked for an

@@ -18,7 +18,17 @@ download's:
     python -I evals/input_format_study/tapvid.py /path/tapvid_davis.pkl
 
 which prints what the file holds and counts the labels R3 can use, without
-any model."""
+any model.
+
+RoboTAP is five such files of 6 to 9 GB.  `unpack` reads them one at a time
+and writes each video into a folder as plain arrays (no pickle in them), and
+`load` of that folder gives the same table with the frames left on disk
+until they are used:
+
+    python -I evals/input_format_study/tapvid.py --unpack /path/folder /path/a.pkl /path/b.pkl
+    python -I evals/input_format_study/tapvid.py /path/folder"""
+import json
+import os
 import pickle
 import sys
 
@@ -47,9 +57,11 @@ class _ArraysOnly(pickle.Unpickler):
 
 
 def load(path):
-    """{video name: {field: array}} from a TAP-Vid pickle.  Raises
-    pickle.UnpicklingError for a file that names any other class, and
-    ValueError for one that is not such a table."""
+    """{video name: {field: array}} from a TAP-Vid pickle, or from a folder
+    `unpack` wrote.  Raises pickle.UnpicklingError for a file that names any
+    other class, and ValueError for one that is not such a table."""
+    if os.path.isdir(path):
+        return load_folder(path)
     with open(path, "rb") as handle:
         data = _ArraysOnly(handle).load()
     if not isinstance(data, dict) or not data:
@@ -60,6 +72,63 @@ def load(path):
         for field, value in fields.items():
             if not isinstance(field, str) or not isinstance(value, np.ndarray) or value.dtype.kind not in PLAIN_KINDS:
                 raise ValueError(f"{video}.{field} is not an array of numbers")
+    return data
+
+
+NAMES = "names.json"  # written last by `unpack`: a folder without it is not read
+FIELDS = ("points", "occluded", "video")
+
+
+def unpack(paths, folder, out=print):
+    """Write every video of the TAP-Vid pickles `paths` into `folder`, which
+    must be new or empty: `0000_points.npy`, `0000_occluded.npy`,
+    `0000_video.npy`, ... and `names.json`, the videos' names in that order.
+    One pickle is in memory at a time.  A name that two files share, and a
+    video without points, occluded and video, are refused."""
+    if os.path.exists(folder) and os.listdir(folder):
+        raise ValueError(f"{folder} is not empty")
+    os.makedirs(folder, exist_ok=True)
+    names = []
+    for path in paths:
+        data = load(path)
+        for name, record in data.items():
+            if name in names:
+                raise ValueError(f"{name} is in two of the files")
+            if not set(FIELDS) <= set(record):
+                raise ValueError(f"{name} of {path} has no points, occluded and video")
+            for field in FIELDS:
+                np.save(os.path.join(folder, f"{len(names):04d}_{field}.npy"), np.asarray(record[field]), allow_pickle=False)
+            names.append(name)
+        out(f"{path}: {len(data)} videos written, {len(names)} in all")
+        del data
+    with open(os.path.join(folder, NAMES), "w") as handle:
+        json.dump(names, handle)
+    return names
+
+
+def load_folder(folder):
+    """{video name: {"points", "occluded", "video"}} from a folder `unpack`
+    wrote.  The frames stay on disk (a read-only memory map) until used.  No
+    pickle is read: an array of objects in the folder is refused."""
+    listed = os.path.join(folder, NAMES)
+    if not os.path.isfile(listed):
+        raise ValueError(f"{folder} has no {NAMES}: not a folder `unpack` finished writing")
+    with open(listed) as handle:
+        names = json.load(handle)
+    if not isinstance(names, list) or not names or len(set(map(str, names))) != len(names) or not all(
+        isinstance(name, str) for name in names
+    ):
+        raise ValueError(f"{listed}: expected a list of video names, each once")
+    data = {}
+    for number, name in enumerate(names):
+        record = {}
+        for field in FIELDS:
+            path = os.path.join(folder, f"{number:04d}_{field}.npy")
+            value = np.load(path, mmap_mode="r" if field == "video" else None, allow_pickle=False)
+            if value.dtype.kind not in PLAIN_KINDS:
+                raise ValueError(f"{path} is not an array of numbers")
+            record[field] = value
+        data[name] = record
     return data
 
 
@@ -115,6 +184,9 @@ def describe(data, gap=6, out=print):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) >= 4 and sys.argv[1] == "--unpack":
+        unpack(sys.argv[3:], sys.argv[2])
+    elif len(sys.argv) == 2:
+        describe(load(sys.argv[1]))
+    else:
         raise SystemExit(__doc__)
-    describe(load(sys.argv[1]))

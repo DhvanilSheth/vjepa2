@@ -21,7 +21,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from evals.input_format_study import pointtrack, realvideo, run
+from evals.input_format_study import pointtrack, realvideo, run, tapvid
 from src.models.utils.patch_embed import PatchEmbed3D
 
 SIZE, PATCH = 64, 16
@@ -2063,6 +2063,64 @@ class Command(unittest.TestCase):
                     self.assertEqual(part["floored"]["1"], 0.0)
                 written = json.loads((root / "out" / "g0_pointtrack_reference_check.json").read_text())
                 self.assertEqual(written["settings"]["floor_px"], 0.25)
+
+    def test_labels_at_every_nth_frame_and_a_folder_of_unpacked_videos(self):
+        """`--every 3` analyses exactly the rows of the full run whose label
+        starts at a multiple of 3 frames, and a folder `tapvid.unpack` wrote
+        gives what the file it was written from gives."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            path = root / "tapvid.pkl"
+            with open(path, "wb") as handle:
+                pickle.dump(_dot_file("xy"), handle)
+            tapvid.unpack([str(path)], str(root / "folder"), out=lambda line: None)
+            reports, rows = {}, {}
+            for source in (path, root / "folder"):
+                for every in (1, 3):
+                    argv = ["reference", "--tapvid", str(source), "--out", str(root / "out" / source.name), "--tag", "check"]
+                    analyse = mock.Mock(wraps=pointtrack.analyse)
+                    with mock.patch.object(run, "load_encoder", side_effect=AssertionError("no encoder is needed")):
+                        with mock.patch.object(pointtrack, "analyse", analyse):
+                            reports[source.name, every] = run.main(argv + (["--every", "3"] if every == 3 else []))
+                    seen = analyse.call_args_list[0].args[0]
+                    rows[source.name, every] = np.stack([seen["video"], seen["point"], seen["frame"]], axis=1)
+                    self.assertEqual(reports[source.name, every]["settings"]["labels_at_every_nth_frame"], every)
+            full, third = rows["tapvid.pkl", 1], rows["tapvid.pkl", 3]
+            self.assertTrue((third[:, 2] % 3 == 0).all())
+            self.assertFalse((full[:, 2] % 3 == 0).all())
+            np.testing.assert_array_equal(third, full[full[:, 2] % 3 == 0])  # those rows, in that order, and no other
+            self.assertEqual(
+                sum(c["moving"] for c in reports["tapvid.pkl", 3]["videos"].values()), len(third)
+            )
+            self.assertEqual(sum(c["moving"] for c in reports["tapvid.pkl", 1]["videos"].values()), len(full))
+            self.assertTrue((root / "out" / "tapvid.pkl" / "g0_pointtrack_reference_every3_check.json").exists())
+            self.assertTrue((root / "out" / "tapvid.pkl" / "g0_pointtrack_reference_check.json").exists())
+            for every in (1, 3):
+                np.testing.assert_array_equal(rows["folder", every], rows["tapvid.pkl", every])
+                one, other = reports["tapvid.pkl", every], reports["folder", every]
+                self.assertEqual(one["videos"], other["videos"])
+                self.assertEqual(one["settings"]["point_order"], other["settings"]["point_order"])
+                for kind in pointtrack.REFERENCES:
+                    self.assertEqual(json.dumps(one[kind], sort_keys=True), json.dumps(other[kind], sort_keys=True))
+            with self.assertRaisesRegex(SystemExit, "--every"):
+                run.main(["reference", "--tapvid", str(path), "--out", str(root / "out"), "--every", "0"])
+
+    def test_every_nth_frame_with_an_encoder_names_its_file(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            full = self._run(root, ["--layouts", "alone"])
+            third = self._run(root, ["--layouts", "alone", "--every", "4"])
+            self.assertTrue((root / "out" / "g0_pointtrack_run_latest_alone_every4.json").exists())
+            self.assertTrue((root / "out" / "g0_pointtrack_run_latest_alone.json").exists())  # not overwritten
+            with np.load(root / "out" / "g0_pointtrack_run_latest_alone_every4_rows.npz") as saved:
+                frames = saved["alone_frame"]
+                kept = np.stack([saved["alone_video"], saved["alone_point"], frames], axis=1)
+            with np.load(root / "out" / "g0_pointtrack_run_latest_alone_rows.npz") as saved:
+                every = np.stack([saved["alone_video"], saved["alone_point"], saved["alone_frame"]], axis=1)
+            self.assertTrue(len(frames) and (frames % 4 == 0).all())
+            np.testing.assert_array_equal(kept, every[every[:, 2] % 4 == 0])
+            self.assertEqual(third["settings"]["labels_at_every_nth_frame"], 4)
+            self.assertEqual(full["settings"]["labels_at_every_nth_frame"], 1)
 
     def test_too_few_labels_and_the_wrong_patch_are_refused(self):
         with tempfile.TemporaryDirectory() as tmp:

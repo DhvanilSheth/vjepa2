@@ -150,3 +150,88 @@ def test_describe_sums_up_the_lengths_of_the_videos():
     table["cat"] = _table(frames=30, points=4, seed=1)["dog"]
     tapvid.describe(table, gap=6, out=lines.append)
     assert lines[-2].startswith("frames per video: least 10, median 20, most 30; median over videos of the median move:")
+
+
+def _two_files(tmp_path):
+    """One file as RoboTAP writes it and one plain file, with three videos between them."""
+    first, plain = _robotap_file(tmp_path / "a.pkl")
+    others = {"cat": _table(frames=20, seed=1)["dog"], "emu": _table(frames=9, points=2, seed=2)["dog"]}
+    second = _write(tmp_path / "b.pkl", others)
+    table = {"dog": {**_table()["dog"], "video": plain}, **others}
+    return [first, second], table
+
+
+def test_unpacked_files_read_back_as_the_same_table_with_the_frames_left_on_disk(tmp_path):
+    paths, table = _two_files(tmp_path)
+    said = []
+    names = tapvid.unpack(paths, str(tmp_path / "folder"), out=said.append)
+    assert names == ["dog", "cat", "emu"] and len(said) == 2 and said[-1].endswith("3 in all")
+    read = tapvid.load(str(tmp_path / "folder"))  # `load` takes the folder as it takes a file
+    assert list(read) == names
+    for name, record in table.items():
+        assert set(read[name]) == {"points", "occluded", "video"}
+        for field, value in record.items():
+            assert read[name][field].dtype == value.dtype
+            np.testing.assert_array_equal(read[name][field], value)
+        video = read[name]["video"]
+        assert isinstance(video, np.memmap) and not video.flags.writeable
+        assert not isinstance(read[name]["points"], np.memmap)
+    assert "mediapy" not in sys.modules
+
+
+def test_unpack_refuses_a_name_in_two_files_and_a_folder_that_is_not_empty(tmp_path):
+    paths, _ = _two_files(tmp_path)
+    with pytest.raises(ValueError, match="cat is in two of the files"):
+        tapvid.unpack([paths[1], paths[1]], str(tmp_path / "twice"), out=lambda line: None)
+    # what was written before the refusal is not read as a finished folder
+    with pytest.raises(ValueError, match="no names.json"):
+        tapvid.load(str(tmp_path / "twice"))
+    with pytest.raises(ValueError, match="is not empty"):
+        tapvid.unpack(paths, str(tmp_path / "twice"), out=lambda line: None)
+    with pytest.raises(ValueError, match="no points, occluded and video"):
+        tapvid.unpack([_write(tmp_path / "c.pkl", {"owl": {"points": np.zeros((1, 8, 2))}})], str(tmp_path / "part"))
+
+
+def test_a_folder_holds_no_pickle_that_is_read(tmp_path, capfd):
+    paths, _ = _two_files(tmp_path)
+    folder = tmp_path / "folder"
+    tapvid.unpack(paths, str(folder), out=lambda line: None)
+    hidden = np.empty(1, dtype=object)
+    hidden[0] = _Runs()
+    np.save(folder / "0001_points.npy", hidden, allow_pickle=True)
+    with pytest.raises(ValueError):
+        tapvid.load(str(folder))
+    assert "should-not-run" not in capfd.readouterr().out
+
+
+@pytest.mark.parametrize("names", ['{"dog": 1}', "[]", '["dog", "dog", "emu"]', '["dog", 3, "emu"]'])
+def test_a_list_of_names_that_is_not_one_is_refused(tmp_path, names):
+    paths, _ = _two_files(tmp_path)
+    folder = tmp_path / "folder"
+    tapvid.unpack(paths, str(folder), out=lambda line: None)
+    (folder / "names.json").write_text(names)
+    with pytest.raises(ValueError, match="expected a list of video names"):
+        tapvid.load(str(folder))
+
+
+def test_text_in_place_of_numbers_in_a_folder_is_refused(tmp_path):
+    paths, _ = _two_files(tmp_path)
+    folder = tmp_path / "folder"
+    tapvid.unpack(paths, str(folder), out=lambda line: None)
+    np.save(folder / "0002_occluded.npy", np.array(["a", "b"]))
+    with pytest.raises(ValueError, match="is not an array of numbers"):
+        tapvid.load(str(folder))
+
+
+def test_unpacking_and_describing_run_by_path_in_an_isolated_interpreter(tmp_path):
+    paths, _ = _two_files(tmp_path)
+    script = os.path.join(os.path.dirname(tapvid.__file__), "tapvid.py")
+    folder = str(tmp_path / "folder")
+    done = subprocess.run([sys.executable, "-I", script, "--unpack", folder, *paths], capture_output=True, text=True, cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert "3 in all" in done.stdout
+    done = subprocess.run([sys.executable, "-I", script, folder], capture_output=True, text=True, cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert "3 videos" in done.stdout and "frames per video: least 9, median 12, most 20" in done.stdout
+    done = subprocess.run([sys.executable, "-I", script, "--unpack", folder], capture_output=True, text=True, cwd=tmp_path)
+    assert done.returncode != 0  # a folder and no file: the usage text, nothing written

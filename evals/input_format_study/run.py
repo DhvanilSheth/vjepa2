@@ -566,6 +566,8 @@ def _point_labels(args):
     [(video, labels)], {video: counts})."""
     if args.tag and not re.fullmatch(r"[A-Za-z0-9._-]+", args.tag):
         raise SystemExit(f"--tag {args.tag!r}: letters, digits, '.', '_' and '-' only")
+    if args.every < 1:
+        raise SystemExit("--every: a number of frames, 1 or more")
     data = tapvid.load(args.tapvid)
     missing = [name for name, record in data.items() if not {"points", "occluded", "video"} <= set(record)]
     if missing:
@@ -603,13 +605,18 @@ def _point_labels(args):
         )
     names = sorted(data)[: args.max_videos]
     videos, counts = [], {}
-    logger.info("video | frames | labels in the square | moving at least 2 px | clips")
+    kept = "moving at least 2 px" + (f", at every {args.every}th frame" if args.every > 1 else "")
+    logger.info(f"video | frames | labels in the square | {kept} | clips")
     for name in names:
         record = data[name]
         height, width = record["video"].shape[1:3]
         labels = pointtrack.labels_of(
             record["points"], record["occluded"], width, height, args.size, args.patch_size, order
         )
+        if args.every > 1:
+            # a label spans 6 frames, so labels at every frame overlap; this keeps those that start at a
+            # multiple of `every` and is what bounds the encoder's work on a large set of videos
+            labels["moving"] = labels["moving"] & (labels["frame"] % args.every == 0)
         videos.append((name, labels))
         counts[name] = {
             "frames": int(len(record["video"])),
@@ -694,6 +701,7 @@ def run_pointtrack(args):
             "dtype": args.dtype,
             "tapvid": os.path.abspath(args.tapvid),
             "max_videos": args.max_videos,
+            "labels_at_every_nth_frame": args.every,
             "size": args.size,
             "fps": pointtrack.FPS,
             "pair_frames": list(pointtrack.PAIR_FRAMES),
@@ -787,6 +795,8 @@ def run_pointtrack(args):
         stem += "_" + "-".join(layouts)
         if pointtrack.PAST in layouts and past != (pointtrack.PAST_TOKENS, pointtrack.PAST_STRIDE):
             stem += f"_tokens{args.past_tokens}stride{args.past_stride}"
+    if args.every > 1:
+        stem += f"_every{args.every}"
     if args.max_videos:
         stem += f"_first{args.max_videos}"  # a quick check never overwrites a full run
     if args.tag:
@@ -839,6 +849,7 @@ def run_reference(args):
         "settings": {
             "tapvid": os.path.abspath(args.tapvid),
             "max_videos": args.max_videos,
+            "labels_at_every_nth_frame": args.every,
             "size": args.size,
             "patch_size": args.patch_size,
             "fps": pointtrack.FPS,
@@ -879,6 +890,8 @@ def run_reference(args):
         for line in pointtrack.format_table({"alone": part}).split("\n")[2:]:
             logger.info(line)
     stem = "reference"
+    if args.every > 1:
+        stem += f"_every{args.every}"
     if args.max_videos:
         stem += f"_first{args.max_videos}"
     if args.tag:
@@ -1400,7 +1413,17 @@ def build_parser():
 
     p = sub.add_parser("pointtrack", help="R3 of EVAL_PROTOCOL.md: a readout of motion against human point tracks")
     common(p)
-    p.add_argument("--tapvid", required=True, help="tapvid_davis.pkl (read with the restricted loader of tapvid.py)")
+    p.add_argument(
+        "--tapvid",
+        required=True,
+        help="tapvid_davis.pkl (read with the restricted loader of tapvid.py), or a folder `tapvid.py --unpack` wrote",
+    )
+    p.add_argument(
+        "--every",
+        type=int,
+        default=1,
+        help="use only the labels that start at a multiple of this many frames (1: all of them)",
+    )
     p.add_argument("--size", type=int, default=256)
     p.add_argument("--patch-size", type=int, default=16, help="checked against the encoder once it is loaded")
     p.add_argument("--batch-size", type=int, default=8, help="clips per forward pass")
@@ -1446,7 +1469,17 @@ def build_parser():
     p.set_defaults(fn=run_pointtrack_rows)
 
     p = sub.add_parser("reference", help="R3 for a perfect code of displacement and of speed: no encoder")
-    p.add_argument("--tapvid", required=True, help="tapvid_davis.pkl (read with the restricted loader of tapvid.py)")
+    p.add_argument(
+        "--tapvid",
+        required=True,
+        help="tapvid_davis.pkl (read with the restricted loader of tapvid.py), or a folder `tapvid.py --unpack` wrote",
+    )
+    p.add_argument(
+        "--every",
+        type=int,
+        default=1,
+        help="use only the labels that start at a multiple of this many frames (1: all of them)",
+    )
     p.add_argument("--out", required=True, help="folder for the result file")
     p.add_argument("--size", type=int, default=256)
     p.add_argument("--patch-size", type=int, default=16)
