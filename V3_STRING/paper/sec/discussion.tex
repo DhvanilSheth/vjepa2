@@ -38,7 +38,8 @@ against human point tracks does not share the teacher, and has limits of
 its own: it works on lone tokens only, on 30 videos and about 650 tracks;
 its linear readout follows 0.35 to 0.62 of the label, so it is read as a
 ratio and not as a slope; the lines we wrote for it could not be judged;
-and it shows an overshoot of the conversion that we cannot explain.
+and the conversion it shows is too strong when the time told nears
+$0.25$\,s, for a reason we do not know.
 
 \paragraph{A token alone is a short clip.}
 Our measure of rescaling feeds the student two frames, and it was trained
@@ -157,6 +158,6 @@ token does not follow the frame interval at all, where it does for the
 released model and both controls. The effect stops when the clock runs backward unless reversed clips with
 their true times are in training. The open questions are whether the
 rest of the feature can be converted from a lone token on real video,
-why the conversion of the amount of motion overshoots, whether the same
+why the conversion by the clock is too strong near $0.25$\,s, whether the same
 holds when training from random weights without a pretrained teacher, and
 which tasks gain from an encoder whose features are in units of time.

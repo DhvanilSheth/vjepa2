@@ -2430,6 +2430,114 @@ lone-token test on the three other `w14` runs on disk. Files as above.
   6-frame readout is also the worst at 1 frame (0.81). It is a property
   of the method as trained, not of one run.
 
+### R3 with a false clock on lone tokens, 2026-12-15 (commit `2775962`)
+
+Design, predictions and reading rule in §11 (2026-12-15). Files:
+`$L/pointtrack/g0_pointtrack_<run>_<checkpoint>_clock.json`. Same 18,184
+labels in 30 videos. Under the true clock every slope, sensitivity and
+share of the run of 2026-12-14 came out again to the second decimal.
+
+**Clock share (1 = follows its clock, 0 = ignores it), pair of 1, 2, 4,
+6 frames, each with its own readout.**
+
+| Model | Clock share | Lowest lower end, highest upper end |
+|---|---|---|
+| `w14`, epoch 90 | 0.99, 1.05, 1.60, 2.00 | 0.88, 2.29 |
+| `w14`, epoch 30 | 0.84, 1.02, 1.59, 1.89 | 0.75, 2.14 |
+| `w16`, epoch 90 | 0.77, 1.01, 1.60, 1.89 | 0.66, 2.19 |
+| `w9` | 0.04, 0.11, 0.30, 0.32 | 0.04, 0.38 |
+
+With the first-frame feature subtracted: `w14` epoch 90 1.09, 1.15,
+1.58, 1.80; epoch 30 0.94, 1.12, 1.60, 1.80; `w16` 0.84, 1.08, 1.62,
+1.77; `w9` 0.04, 0.12, 0.34, 0.36.
+
+**Move of the answer in octaves, `w14` epoch 90** (sensitivity of the
+readout; what an exact follower would give):
+
+| Pair shown | Told | Move | Exact follower |
+|---|---|---|---|
+| 1 (0.43) | 2 | −0.43 | −0.43 |
+| 2 (0.51) | 1, 3, 4 | +0.48, −0.32, −0.60 | +0.51, −0.30, −0.51 |
+| 4 (0.60) | 2, 3, 6 | +0.67, +0.34, −0.86 | +0.60, +0.25, −0.35 |
+| 6 (0.62) | 3 | +1.23 | +0.62 |
+
+**The response to the clock is not the same everywhere.** Move of the
+answer over the sensitivity, per octave of the time told (1 = exact),
+between the frames told; where two readouts measure the same step both
+are given.
+
+| Model | 1 to 2 | 2 to 4 | 3 to 4 | 4 to 6 | 3 to 6 |
+|---|---|---|---|---|---|
+| `w14`, epoch 90 | 1.00, 0.94 | 1.18, 1.12 | 1.32, 1.37 | 2.45 | 1.98, 2.00 |
+| `w14`, epoch 30 | 0.84, 0.86 | 1.18, 1.20 | 1.20, 1.30 | 2.33 | 1.87, 1.90 |
+| `w16`, epoch 90 | 0.78, 0.80 | 1.18, 1.07 | 0.77, 0.80 | 2.65 | 1.89, 1.88 |
+| `w9` | 0.05, 0.04 | 0.17, 0.16 | 0.10, 0.08 | 0.58 | 0.32, 0.37 |
+
+- Two readouts fitted on different pairs agree on the same step to
+  within 0.11 in every case.
+- From 1 to 6 frames told the answer of `w14` moves by 3.55 octaves of
+  the label where the clock asks for 2.58. The excess is between 4 and 6
+  frames (1.43 against 0.58).
+
+**The overshoot of R3 rebuilt (calculated after the run, from the
+printed means).** Take the frames as a displacement code (the answer
+moves by the sensitivity times log2 of the pair shown) and add the
+response to the clock measured above. Slope over the pairs, readout
+fitted at 1, 2, 4, 6 frames, rebuilt against measured:
+
+| Model | Rebuilt | Measured |
+|---|---|---|
+| `w14`, epoch 90 | −0.14, −0.16, −0.19, −0.20 | −0.15, −0.15, −0.17, −0.11 |
+| `w14`, epoch 30 | −0.12, −0.14, −0.17, −0.17 | −0.13, −0.13, −0.14, −0.09 |
+| `w16`, epoch 90 | −0.12, −0.14, −0.17, −0.17 | −0.10, −0.10, −0.13, −0.12 |
+| `w9` | 0.30, 0.39, 0.50, 0.50 | 0.31, 0.37, 0.44, 0.45 |
+
+Within 0.04 at 1, 2, 4 frames for the three trained models, 0.05 to
+0.09 off at 6 frames, where the step from 4 to 6 is borrowed from
+another readout. The one step from 4 to 6 frames carries most of it and
+is measured once per model.
+
+**Against the predictions.**
+- `w14`, 0.60 to 1.10 at each pair: **holds at 1 and 2 frames, fails at
+  4 and 6 (above).** `w16`, 0.50 to 1.10: **the same.** `w9`, 0.00 to
+  0.30: **holds at 1, 2, 4; fails at 6 (0.32).**
+- Pair share + clock share − 1 for `w14` in −0.65 to −0.05: −0.35,
+  −0.24, +0.31, +0.82: **fails at 4 and 6.** The sum was written for a
+  response that is the same at every time told, and it is not, so the
+  sum is not read. The rebuilt slopes above replace it.
+- Part of the conversion does not come from the clock: **wrong.** The
+  frames as a displacement code plus the response to the clock give
+  the slopes that were measured.
+- Moves proportional to −log2(c) within 0.05: **fails** (pair of 4
+  frames: +0.67, +0.34, −0.86 against +0.96, +0.40, −0.56 on a line).
+- True-clock numbers within 0.01 of 2026-12-14: **holds.**
+
+**By the rule written before the run.**
+- `w14` at epoch 90: at least 0.85 at every pair. **A lone token
+  converts by its clock.** At epoch 30 it is 0.84 at the pair of 1
+  frame and `w16` 0.77 there, under the 0.85 by 0.01 and 0.08; at the
+  other three pairs both are over.
+- The second half of the rule (sum within 0.1 of 0) is not met as
+  written; see above.
+
+**Reading.**
+- What makes the answer of a lone token of `w14` independent of the
+  pair shown is the time it is given. Nothing else is needed to account
+  for R3: no cue in the frames, no effect of the pair beside the clock.
+- The negative share of R3 is a conversion by the clock that is too
+  strong when the time told nears 0.25 s. Between 1 and 2 frames it is
+  exact at epoch 90 (0.94 to 1.00) and a little short at epoch 30 and
+  for `w16` (0.78 to 0.86).
+- `w9`, which has the time input and no fixed target, follows its clock
+  a little (0.04 to 0.32), which is its distance below Meta in R3. Its
+  response steepens toward 6 frames too (0.05, then 0.58). The
+  steepening is therefore not made by the fixed target alone.
+- **Not known:** why the response steepens. 5 frames was not told, so a
+  step at 0.25 s and a steep rise from 4 to 6 frames are not told apart.
+  0.25 s is both the interval of the target and the longest time
+  training drew.
+- Limits as written before the run; and one run per model.
+
 ## 12. Order and cost
 
 | Step | GPU time | Needs |

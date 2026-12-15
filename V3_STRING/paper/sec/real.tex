@@ -531,12 +531,41 @@ lone token converts that. The reading against the teacher asks for the
 whole feature of the pair $1/4$\,s apart, and what the later frame looks
 like is not to be had from two frames $1/24$\,s apart.
 
+To see whether the clock is the cause, we feed the same lone tokens again
+with the time of the second frame multiplied by a dial $c$, so that the
+encoder is told its two frames are $c\,k$ frames apart ($c$ in 0.5, 0.75,
+1.5, 2, kept where $c\,k$ is a whole number from 1 to 6, the range
+training drew). Frames, labels and readouts do not change. An encoder
+that converts by its clock then describes a video $c$ times slower, and
+the answer of the readout fitted at $k$ should fall by $\log_2 c$ times
+its sensitivity. The clock share is the slope of the answer against
+$-\log_2 c$ over that sensitivity: 1 if the clock is followed, 0 if it is
+ignored. For \method{} after 27{,}000 updates it is 0.99 and 1.05 at
+$k = 1, 2$, and 1.60 and 2.00 at $k = 4, 6$ (0.84, 1.02, 1.59, 1.89 after
+9{,}000; 0.77, 1.01, 1.60, 1.89 with reversed clips). For the timed
+control without the fixed target it is 0.04, 0.11, 0.30, 0.32. A lone
+token of \method{} converts by the time it is given, and it converts too
+far when that time nears $1/4$\,s: between 1 and 2 frames told the answer
+moves by 0.94 to 1.00 of what the clock asks, between 4 and 6 frames by
+2.45 times that. This accounts for the negative share above. Taking the
+frames as a displacement code and adding the measured response to the
+clock gives slopes over the intervals of $-0.14$, $-0.16$, $-0.19$,
+$-0.20$ for the four fitted intervals, where we measured $-0.15$, $-0.15$,
+$-0.17$, $-0.11$ (a calculation made after the run). Before the run we
+had predicted a clock share of 0.6 to 1.1 at every interval, which holds
+at $k = 1, 2$ and not at $4, 6$, and that part of the conversion would
+not come from the clock, which was wrong. Why the response steepens near
+$1/4$\,s we do not know. The timed control steepens too (0.05 between 1
+and 2 frames, 0.58 between 4 and 6), so the fixed target alone does not
+make it; $1/4$\,s is also the longest time training drew, and a time of 5
+frames was not tested.
+
 Three limits. The share of \method{} is below zero where a perfect
 rescaling gives $-0.02$: its readout answers a longer move the closer the
 two frames, by 0.11 to 0.17 octaves per octave of the interval, and from
 the shorter intervals to $1/4$\,s its error rises to 0.85 to 0.87 (0.60
-for the readout fitted there). We cannot say whether it converts too far or
-carries something else that moves with the interval. The model trained
+for the readout fitted there). The false clock places this in the response to the clock
+near $1/4$\,s, which we cannot explain. The model trained
 with reversed clips loses the direction of a lone token at the two
 shortest intervals (a direction readout fitted at $1/4$\,s is off by 87 and
 78 degrees, 35 and 32 for \method{}; 90 is chance). And the same token
