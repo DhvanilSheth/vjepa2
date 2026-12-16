@@ -300,6 +300,29 @@ $-0.26$ to $-0.16$). Of the controls only the timed one falls in a clip
 (0.55 to 0.62, against 0.76 to 0.91 for the untimed one). We told no
 false clock on these videos.
 
+\paragraph{Moving against still.}
+One use of such a code is a map of what moves that does not depend on
+the frame rate. On RoboTAP we let the same readouts, fitted at $k = 6$
+on moving points only, also answer annotated points that stay within
+0.5 pixel over the frames shown (56{,}705 labels in the 265 videos, in
+patches that hold no moving label), and take for each video the mean
+answer at its moving points less that at its still points, in octaves.
+The six predictions and the rule for the claim were written before the
+run; all six held. Shown 6 frames apart, every model puts moving points
+1.75 to 1.86 octaves above still ones. Shown 1 frame apart, the released
+model keeps 0.56 (a change of $-1.23$, interval $[-1.26, -1.20]$) and the
+two controls 0.57 and 0.68; \method{} keeps 1.60 after 27{,}000 updates
+($-0.26$, $[-0.29, -0.22]$) and 1.78 in another run ($-0.05$). A moving
+point is answered above a still one of its video in 0.94 of the pairs for
+every model at 6 frames apart, and at 1 apart in 0.75 for the released
+model and 0.88 to 0.89 for \method{}. Two checks that this is motion and
+not the look of the patch: with the first frame shown twice the
+separation is 0.01 to 0.06 octaves for every model, and inside the
+2{,}098 points that both move and rest (215 videos) the change is $-1.03$
+for the released model and $-0.40$ and $-0.31$ for \method{}, smaller by
+60 to 70\% and not zero. On DAVIS only 7 videos hold still points, fewer
+than the 10 we had required, and we do not read it.
+
 \subsection{The sign of the clock, and compression}
 
 Proposition~\ref{prop:frames} at $c = -1$ says that a clip played

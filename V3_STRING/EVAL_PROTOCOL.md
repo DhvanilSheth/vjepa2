@@ -3997,6 +3997,88 @@ other sources.** The same in the clip (Meta at 0.50 or more).
   clock has not been told on these videos, so that the clock is the
   cause is shown on DAVIS only.
 
+### Check 4: moving against still, scored 2026-12-16 (commit `baa0d11`)
+
+Run once, by `run pointtrack-still`, lone tokens, readout fitted at 6
+frames; design, predictions and the rule for the claim are in §11 and
+were pushed before the command was given. Five models on each set of
+videos, one output pasted.
+
+**Rows.** RoboTAP: 39,903 moving rows and 56,705 still rows, each in
+all 265 videos; 2,098 points with rows of both kinds, in 215 videos.
+DAVIS: 18,184 moving rows in 30 videos, 401 still rows in 7 videos, 15
+points of both kinds in 6 videos.
+
+**RoboTAP, mean over videos, interval from resampling videos.**
+
+| | Meta | `w12` | `w9` | `w14` e90 | `w14` seed 1239 |
+|---|---|---|---|---|---|
+| answer at moving, px, shown 1, 2, 4, 6 | 3.9, 5.4, 8.5, 11.6 | 4.3, 5.7, 8.6, 11.5 | 4.6, 6.6, 10.0, 11.5 | 10.6, 12.6, 13.8, 11.5 | 12.8, 15.3, 15.9, 11.5 |
+| answer at still, px, shown 1, 2, 4, 6 | 2.6, 2.8, 3.1, 3.3 | 2.9, 3.0, 3.2, 3.4 | 2.9, 3.1, 3.3, 3.2 | 3.5, 3.5, 3.5, 3.2 | 3.7, 3.7, 3.7, 3.2 |
+| separation, octaves, shown 1 | +0.56 | +0.57 | +0.68 | +1.60 | +1.78 |
+| separation, shown 6 | +1.80 | +1.75 | +1.86 | +1.86 | +1.83 |
+| change of the separation, 6 to 1 | −1.23 [−1.26, −1.20] | −1.18 [−1.21, −1.15] | −1.17 [−1.20, −1.14] | −0.26 [−0.29, −0.22] | −0.05 [−0.09, −0.01] |
+| change of the still answer, 6 to 1 | −0.34 | −0.25 | −0.14 | +0.13 | +0.21 |
+| same point, change 6 to 1 | −1.03 [−1.11, −0.97] | −1.01 [−1.09, −0.95] | −0.99 [−1.07, −0.92] | −0.40 [−0.50, −0.31] | −0.31 [−0.40, −0.22] |
+| ranked above, shown 1 | 0.75 | 0.77 | 0.79 | 0.88 | 0.89 |
+| ranked above, shown 6 | 0.94 | 0.94 | 0.94 | 0.94 | 0.94 |
+| separation, first frame twice | +0.05 | +0.02 | +0.06 | +0.01 | +0.05 |
+| moving rows, shown 6 over first frame twice | +2.07 | +1.83 | +2.07 | +2.17 | +2.13 |
+| change of the separation by the pair fitted, 1, 2, 4, 6 | −0.76, −1.01, −1.17, −1.23 | −0.81, −0.98, −1.13, −1.18 | −0.77, −0.93, −1.05, −1.17 | +0.15, +0.17, +0.08, −0.26 | +0.21, +0.23, +0.20, −0.05 |
+
+**Against the six predictions: all met.**
+1. Still rows within 0.4 octaves between 1 and 6 apart, every model:
+   met (−0.34 to +0.21). Meta is the closest to the bound.
+2. Separation shown 6 apart at least 1 octave: met (1.75 to 1.86).
+3. Change of the separation: Meta −1.23 (range −0.8 to −1.8), `w12`
+   −1.18 and `w9` −1.17 (−0.5 to −1.8), `w14` −0.26 and −0.05 (within
+   ±0.4): met.
+4. Same point (215 videos): same sign as 3 and within 0.5 of it for
+   every model (largest gap 0.26, seed 1239): met.
+5. Ranked above shown 1 apart: `w14` 0.88 against Meta 0.75 (0.03 or
+   more asked); shown 6 apart 0.94 for both: met.
+6. First frame twice: Meta's moving rows 2.07 octaves below shown 6
+   apart (1 asked), `w14` 2.17 (0.5 asked, the least sure line);
+   separation with the first frame twice +0.05 and +0.01 (under 0.5
+   asked): met.
+
+**The rule for the claim, RoboTAP: all four hold.** Meta's change is
+−1.23 with its interval below 0; `w14` at epoch 90 is at −0.26, within
+±0.5; the intervals are 0.91 apart; `w14`'s separation with the first
+frame twice (0.01) is under half its separation shown 6 apart (0.93).
+Seed 1239 is inside ±0.5 too. So it is claimed, for RoboTAP: `w14` puts
+moving points above still ones by an amount that does not depend on the
+frame interval to within 0.3 octaves, and the released model and both
+controls lose 1.2 octaves of 1.8.
+
+**DAVIS: given and not read.** Only 7 videos have still rows, fewer
+than the 10 the rule asks. The numbers run the same way (change of the
+separation: Meta −0.52, `w12` −0.49, `w9` −0.55, `w14` −0.02 and
+−0.03).
+
+**What the run does not show, and what was not predicted.**
+- `w14`'s change is small and not zero. In the same-point reading,
+  which is the one free of what the surface looks like, its separation
+  falls by 0.40 and 0.31 octaves with intervals that exclude 0, against
+  1.03 for Meta: 60 to 70% of the dependence is gone, not all of it.
+  Its share ranked above falls from 0.94 to 0.88.
+- The sign of `w14`'s change depends on the pair the readout is fitted
+  at (+0.08 to +0.23 fitted at 1, 2, 4; −0.05 and −0.26 fitted at 6);
+  its size is under 0.3 in every case. Meta's is −0.76 to −1.23
+  whatever the fit.
+- `w14`'s answer at moving points is highest at 2 and 4 frames apart
+  (the overshoot of the lone-token share), and its answer at still
+  points rises by 0.13 to 0.21 octaves at the shorter pairs.
+- Both controls stand with Meta. Neither the clock alone (`w9`) nor
+  the fixed target alone (`w12`) gives the separation at 1 frame apart.
+- With the first frame twice every model answers its moving rows as it
+  answers still ones (separation 0.01 to 0.06): the readouts do not
+  tell a moving point from a still one by the look of its patch.
+- Limits. One set of videos (robots, frame rate not known, labels at
+  every 12th frame, at most 400 still labels a video); still points are
+  mostly background; a linear readout fitted on moving points only; one
+  run of the command; the false clock was not told here.
+
 ## 12. Order and cost
 
 | Step | GPU time | Needs |

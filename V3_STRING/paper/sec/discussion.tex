@@ -8,7 +8,8 @@
   \item \emph{A teacher is required.} The target comes from a frozen copy
     of a released encoder and the student starts from the same weights.
     The speed code is a re-expression of motion information the teacher
-    already holds; we have not trained from random weights.
+    already holds; we have not trained from random weights, nor under
+    an objective that needs no teacher~\cite{kuhn2026levjepa}.
   \item \emph{On real video the conversion is partial.} From a lone token
     the whole feature moves half of the way to a fixed interval, and both
     lines we wrote in advance are missed. The reading against the teacher
@@ -17,7 +18,10 @@
     DAVIS, and 265 of robots whose frame rate is not known), the clock
     was falsified on the first only, the conversion it shows is not
     exact, for a reason we do not know, and at the end of a clip the
-    timed control falls between the released model and ours.
+    timed control falls between the released model and ours. Moving
+    points are told from still ones on the robot videos only, and
+    within the same points a third of the dependence on the interval
+    remains.
   \item \emph{Range and sign.} Training drew pairs up to $0.25$\,s and
     increasing clocks. The effect stops under a decreasing clock unless
     reversed clips are trained, which one run shows. The rendered test is

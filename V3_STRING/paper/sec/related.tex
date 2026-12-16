@@ -17,6 +17,20 @@ two frame rates~\cite{feichtenhofer2019slowfast} also leave time
 unstated. We start from the released V-JEPA~2.1 encoder and change its
 inputs and its target.
 
+\paragraph{Training without a teacher.}
+LeJEPA~\cite{balestriero2025lejepa} replaces the moving-average target,
+the stop-gradient and the predictor by one encoder and a regulariser on
+the distribution of its embeddings, and LeVJEPA~\cite{kuhn2026levjepa}
+trains a video encoder this way: crops of one clip must agree on a
+summary token. All of its views hold the same frames, and the encoder is
+given no frame rate, so no term of its loss depends on the time between
+frames; its authors name motion as the axis with the most headroom and
+leave dense tasks unevaluated. Removing the teacher therefore does not
+answer the question of this paper. Our teacher is not a moving average
+either: it is a frozen copy of a released encoder, as in distillation. We
+have not tried the fixed-interval target without one
+(Section~\ref{sec:limits}).
+
 \paragraph{Speed and time as a training signal.}
 Playback speed and direction have served as pretext
 tasks~\cite{benaim2020speednet,yao2020prp,wang2020pace,wei2018arrow}, and
