@@ -1951,6 +1951,30 @@ frames.**
 - Anything else: said as found.
 - The clip is read by the same three lines with Meta at 0.50 or more.
 
+### 2026-12-16: a figure of the point-track test, and how its frame is chosen
+
+The user asked for the annotated frames and a dense picture of the test
+on both datasets, one sample drawn at random in each. Built:
+`run pointtrack-figure`.
+- **The frame is drawn, not picked.** With a seed (0), a video is drawn
+  among those that have a frame at which at least 5 moving labels start,
+  then one such frame of it. The draw depends on the labels only, so
+  every model is shown the same frame. If the frame drawn is poor to look
+  at, it stays, or the seed is changed and the caption says which seed.
+- **The dense picture is the test's own readout.** The lone-token test
+  is run in full; the readouts that score the drawn video in the test
+  (fitted on the folds its fold is not in) then answer every one of the
+  256 tokens of the drawn frame, at pairs of 1, 2, 4 and 6 frames. At
+  the labelled tokens these are the answers the test scored (tested to
+  1e-4 against the saved rows).
+- **Limit, to go in the caption:** the readouts were fitted on labelled
+  points that move 2 px or more, so their answers on patches that do
+  not move, or hold no annotated surface, are outside what they were
+  fitted on.
+- Tests: 3 new (87 in `test_pointtrack.py`; suite 855 passed, 4
+  skipped); 19 deliberate breaks, 18 caught at once and one after a
+  test was tightened (answers taken from another video's readouts).
+
 ### 2026-12-15, later: a third outside review (the form of the paper), weighed against the source
 
 The review read a compiled PDF of the paper (16 pages) and asked for an

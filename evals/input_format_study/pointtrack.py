@@ -658,6 +658,58 @@ def reference_rows(videos, squares, kind, floor=REFERENCE_FLOOR):
 
 
 # --------------------------------------------------------------------------- #
+# one frame for a figure
+# --------------------------------------------------------------------------- #
+
+FIGURE_POINTS = 5  # a frame is drawn from those at which at least this many moving labels start
+
+
+def figure_sample(videos, seed=0, min_points=FIGURE_POINTS):
+    """(name, frame) for a figure, drawn and not picked: a video at random
+    among those that have a frame at which at least `min_points` moving
+    labels start, then one such frame of it at random.  videos: [(name,
+    labels)] as for `collect`, in any order."""
+    found = {}
+    for name, labels in videos:
+        frames, counts = np.unique(labels["frame"][labels["moving"]], return_counts=True)
+        if (counts >= min_points).any():
+            found[name] = frames[counts >= min_points]
+    if not found:
+        raise ValueError(f"no frame at which {min_points} moving labels start")
+    rng = np.random.default_rng(seed)
+    name = sorted(found)[int(rng.integers(len(found)))]
+    return name, int(found[name][int(rng.integers(len(found[name])))])
+
+
+def dense_answers(rows, fold, video, dense, n_folds=N_FOLDS):
+    """The answers, on every token of one frame, of the readouts that score
+    that frame's video in `analyse`: those fitted on the folds its own fold
+    is not in, so the video is held out here as it is there.
+
+    rows, fold: as for `analyse`.  video: the video's number in rows["video"].
+    dense: {pair: [tokens, D]}, the features of all the tokens of the pair
+    (s, s + pair) fed alone.  Returns [fitted pair, tested pair, tokens] of
+    log2 px in 0.25 s, pairs in the order of PAIR_FRAMES."""
+    pairs = [pair for pair in PAIR_FRAMES if pair in rows["x"]]
+    mine = rows["video"] == video
+    if not mine.any():
+        raise ValueError("the video has no row")
+    target = np.log2(np.hypot(rows["dx"], rows["dy"]))
+    for test, validation, train in _folds(fold, n_folds):
+        if not (test & mine).any():
+            continue
+        if not (test | ~mine).all():
+            raise ValueError("the rows of a video are in more than one fold")
+        out = np.zeros((len(pairs), len(pairs), len(dense[pairs[0]])))
+        for q, fitted in enumerate(pairs):
+            predict, _ = _readout(rows["x"][fitted], target, train, validation)
+            for p, tested in enumerate(pairs):
+                out[q, p] = predict(np.asarray(dense[tested], dtype=np.float32))[:, 0]
+        return out
+    raise ValueError("no readout scores this video: fewer than three folds have rows")
+
+
+# --------------------------------------------------------------------------- #
 # analysis
 # --------------------------------------------------------------------------- #
 

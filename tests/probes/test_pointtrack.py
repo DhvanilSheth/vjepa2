@@ -1672,6 +1672,73 @@ def _dot_file(order="xy", n_videos=6, n_frames=56, seed=0):
     return data
 
 
+def _labels_at(frames, moving=None):
+    frames = np.asarray(frames)
+    return {"frame": frames, "moving": np.ones(len(frames), dtype=bool) if moving is None else np.asarray(moving)}
+
+
+def _figure_rows(seed=0, n_videos=10, per_video=40, dim=6):
+    """Rows of a layout whose feature is a noisy linear code of the move the
+    pair shows, with the videos dealt into folds in turn."""
+    rng = np.random.default_rng(seed)
+    video = np.repeat(np.arange(n_videos), per_video).astype(np.int32)
+    length, angle = 2 ** rng.uniform(1, 5, len(video)), rng.uniform(-np.pi, np.pi, len(video))
+    weights = rng.normal(size=dim)
+    rows = {
+        "video": video,
+        "point": np.tile(np.arange(per_video), n_videos).astype(np.int32),
+        "frame": np.zeros(len(video), dtype=np.int32),
+        "dx": length * np.cos(angle),
+        "dy": length * np.sin(angle),
+        "position": np.zeros(len(video), dtype=np.int8),
+        "x": {
+            pair: (np.log2(length * pair / 6)[:, None] * weights + 0.3 * rng.normal(size=(len(video), dim))).astype(np.float32)
+            for pair in pointtrack.PAIR_FRAMES
+        },
+    }
+    return rows, video % pointtrack.N_FOLDS
+
+
+class Figure(unittest.TestCase):
+    def test_the_frame_is_drawn_by_the_seed_among_frames_with_enough_labels(self):
+        videos = [
+            ("b", _labels_at([0, 0, 0, 4, 4, 9])),  # frame 0 has three labels
+            ("a", _labels_at([2, 2, 5, 5, 5, 7, 7, 7])),  # frames 5 and 7 have three
+            ("c", _labels_at([1, 1, 3, 3])),  # none has three
+            ("d", _labels_at([6, 6, 6], moving=[True, True, False])),  # three start, two of them moving
+        ]
+        allowed = {("a", 5), ("a", 7), ("b", 0)}
+        drawn = [pointtrack.figure_sample(videos, seed, 3) for seed in range(40)]
+        self.assertEqual(set(drawn), allowed)  # every allowed frame turns up, and no other
+        self.assertEqual(drawn, [pointtrack.figure_sample(videos[::-1], seed, 3) for seed in range(40)])
+        # a video is drawn first, then a frame of it: "b" has one frame and is drawn as often as "a" with two
+        self.assertGreater(sum(name == "b" for name, _ in drawn), 10)
+        self.assertEqual({name for name, _ in (pointtrack.figure_sample(videos, s, 2) for s in range(60))}, set("abcd"))
+        with self.assertRaisesRegex(ValueError, "no frame at which 4"):
+            pointtrack.figure_sample(videos, 0, 4)
+
+    def test_the_answers_on_a_frame_are_those_of_the_readouts_that_score_its_video(self):
+        rows, fold = _figure_rows()
+        _, prediction = pointtrack.analyse(rows, fold, n_boot=2)
+        for video in (3, 9):
+            mine = rows["video"] == video
+            dense = {pair: rows["x"][pair][mine] for pair in pointtrack.PAIR_FRAMES}
+            answers = pointtrack.dense_answers(rows, fold, video, dense)
+            self.assertEqual(answers.shape, (4, 4, int(mine.sum())))
+            np.testing.assert_allclose(answers, prediction[mine].transpose(1, 2, 0), atol=1e-5)
+        # the readouts of another fold are other readouts: the same features get other answers
+        elsewhere = pointtrack.dense_answers(rows, fold, 4, {pair: rows["x"][pair][rows["video"] == 3] for pair in pointtrack.PAIR_FRAMES})
+        self.assertGreater(np.abs(elsewhere - prediction[rows["video"] == 3].transpose(1, 2, 0)).max(), 1e-3)
+        with self.assertRaisesRegex(ValueError, "no row"):
+            pointtrack.dense_answers(rows, fold, 99, dense)
+        split = fold.copy()
+        split[np.flatnonzero(rows["video"] == 3)[:5]] = (fold[rows["video"] == 3][0] + 1) % pointtrack.N_FOLDS
+        with self.assertRaisesRegex(ValueError, "more than one fold"):
+            pointtrack.dense_answers(rows, split, 3, dense)
+        with self.assertRaisesRegex(ValueError, "fewer than three folds"):
+            pointtrack.dense_answers(rows, fold % 2, 3, dense)
+
+
 class Command(unittest.TestCase):
     def _run(self, root, extra=(), data=None, size="32", encoder=None):
         path = root / "tapvid.pkl"
@@ -1687,6 +1754,86 @@ class Command(unittest.TestCase):
         ]  # fmt: skip
         with mock.patch.object(run, "load_encoder", load_encoder):
             return run.main(argv)
+
+    def _figure(self, root, extra=(), size="32"):
+        def load_encoder(args, resolution, frames_per_clip=16):
+            return _FirstAndSecond(), {"patch_size": 16, "tubelet_size": 2}, "run_latest", torch.device("cpu")
+
+        argv = [
+            "pointtrack-figure", "--run", str(root / "run"), "--tapvid", str(root / "tapvid.pkl"),
+            "--out", str(root / "out"), "--size", size, "--batch-size", "4", *extra,
+        ]  # fmt: skip
+        with mock.patch.object(run, "load_encoder", load_encoder):
+            return run.main(argv)
+
+    def test_the_figure_command_writes_one_drawn_frame_with_the_tests_own_answers(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            data = _moving_patch_file(n_frames=60)
+            self._run(root, ["--layouts", "alone"], data=data)
+            with np.load(root / "out" / "g0_pointtrack_run_latest_alone_rows.npz") as saved:
+                rows = {key: saved[key] for key in saved.files}
+            done = self._figure(root, ["--min-points", "2"])
+            self.assertEqual(done["path"], str(root / "out" / "g0_pointtrack_run_latest_figure_seed0.npz"))
+            with np.load(done["path"]) as saved:
+                figure = {key: saved[key] for key in saved.files}
+            name, first = str(figure["video"]), int(figure["frame"])
+            self.assertEqual((done["video"], done["frame"]), (name, first))
+            again = self._figure(root, ["--min-points", "2", "--tag", "again"])
+            self.assertEqual((again["video"], again["frame"]), (name, first))  # the seed decides
+            others = {(d["video"], d["frame"]) for d in (self._figure(root, ["--min-points", "2", "--seed", str(s)]) for s in range(1, 6))}
+            self.assertGreater(len(others | {(name, first)}), 2)
+            # the labels of that frame, and for each the answers the test itself gave it
+            at_frame = (rows["videos"][rows["alone_video"]] == name) & (rows["alone_frame"] == first)
+            self.assertGreaterEqual(int(at_frame.sum()), 2)
+            self.assertEqual(sorted(figure["label_point"]), sorted(rows["alone_point"][at_frame]))
+            self.assertEqual(figure["answers"].shape, (4, 4, 4))  # a frame of 32 px has 2 x 2 tokens
+            for i, point in enumerate(figure["label_point"]):
+                row = np.flatnonzero(at_frame & (rows["alone_point"] == point))
+                self.assertEqual(len(row), 1)
+                np.testing.assert_allclose(
+                    figure["answers"][:, :, figure["label_token"][i]], rows["alone_prediction"][row[0]], atol=1e-4
+                )
+                np.testing.assert_allclose(figure["label_dx"][i], rows["alone_dx"][row[0]], atol=1e-5)
+                # the points are in pixels of the picture: the label is their move over 6 frames, the token their patch
+                start, end = figure["points"][point, first], figure["points"][point, first + 6]
+                np.testing.assert_allclose(end - start, [figure["label_dx"][i], figure["label_dy"][i]], atol=1e-3)
+                self.assertEqual(int(start[1] // 16) * 2 + int(start[0] // 16), int(figure["label_token"][i]))
+            # the pictures are the frames the encoder was fed, as pictures
+            self.assertEqual(figure["pictures"].shape, (5, 32, 32, 3))
+            self.assertEqual(figure["pictures"].dtype, np.uint8)
+            self.assertEqual(list(figure["shown_frames"]), [first + k for k in (0, 1, 2, 4, 6)])
+            for k, frame in enumerate(figure["shown_frames"]):
+                source = Image.fromarray(data[name]["video"][frame])
+                scale = 32 / min(source.size)
+                width, height = max(32, round(source.width * scale)), max(32, round(source.height * scale))
+                resized = source.resize((width, height), Image.BICUBIC)
+                left, top = (width - 32) // 2, (height - 32) // 2
+                expected = np.asarray(resized.crop((left, top, left + 32, top + 32)))
+                self.assertLessEqual(int(np.abs(figure["pictures"][k].astype(int) - expected.astype(int)).max()), 1)
+            self.assertEqual(figure["occluded"].shape, figure["points"].shape[:2])
+            # a frame named in place of the one drawn
+            named = self._figure(root, ["--video", name, "--frame", str(first), "--tag", "named", "--seed", "3"])
+            self.assertEqual((named["video"], named["frame"]), (name, first))
+            # every video is answered by the readouts of its own fold, not by those of the first video
+            for other in sorted(data)[1:4]:
+                of_video = rows["videos"][rows["alone_video"]] == other
+                frame = int(rows["alone_frame"][of_video][0])
+                path = self._figure(root, ["--video", other, "--frame", str(frame), "--tag", other])["path"]
+                with np.load(path) as saved:
+                    for i, point in enumerate(saved["label_point"]):
+                        row = np.flatnonzero(of_video & (rows["alone_frame"] == frame) & (rows["alone_point"] == point))
+                        np.testing.assert_allclose(
+                            saved["answers"][:, :, saved["label_token"][i]], rows["alone_prediction"][row[0]], atol=1e-4
+                        )
+            with self.assertRaisesRegex(SystemExit, "comes with --frame"):
+                self._figure(root, ["--video", name])
+            with self.assertRaisesRegex(SystemExit, "comes with --frame"):
+                self._figure(root, ["--video", "no-such-video", "--frame", "3"])
+            with self.assertRaisesRegex(SystemExit, "no moving label starts"):
+                self._figure(root, ["--video", name, "--frame", "58"])
+            with self.assertRaisesRegex(SystemExit, "no frame at which 99"):
+                self._figure(root, ["--min-points", "99"])
 
     def test_the_command_writes_the_three_analyses(self):
         with tempfile.TemporaryDirectory() as tmp:

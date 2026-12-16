@@ -834,6 +834,89 @@ def run_pointtrack_rows(args):
     return reports
 
 
+def run_pointtrack_figure(args):
+    """One frame for a figure of R3: a video and a frame drawn at random
+    (`pointtrack.figure_sample`), and on every token of that frame the answer
+    of the readouts that score its video in the test.  The whole test is run
+    for the lone tokens first, so the readouts are the test's own.  Writes one
+    `.npz`: the frames as pictures, the points, the labels, the answers."""
+    data, fold, order, order_check, videos, counts = _point_labels(args)
+    if args.video or args.frame is not None:
+        if args.video not in dict(videos) or args.frame is None:
+            raise SystemExit("--video names a video of the file and comes with --frame")
+        name, first = args.video, args.frame
+    else:
+        try:
+            name, first = pointtrack.figure_sample(videos, args.seed, args.min_points)
+        except ValueError as error:
+            raise SystemExit(str(error))
+    labels = dict(videos)[name]
+    here = np.flatnonzero(labels["moving"] & (labels["frame"] == first))
+    if len(here) == 0:
+        raise SystemExit(f"{name}: no moving label starts at frame {first}")
+    logger.info(f"figure: {name}, frame {first}, {len(here)} moving labels (seed {args.seed})")
+    encoder, geometry, stem, device = load_encoder(args, args.size)
+    if geometry["tubelet_size"] != realvideo.TUBELET or geometry["patch_size"] != args.patch_size:
+        raise SystemExit(f"this test needs tubelets of {realvideo.TUBELET} frames and patches of {args.patch_size} px")
+    timed = bool(getattr(encoder, "takes_frame_times", False))
+    dtype = tracking.DTYPES[args.dtype]
+    tokens = (args.size // args.patch_size) ** 2
+
+    @torch.no_grad()
+    def student(clip, times):
+        return tracking.encode(encoder, clip, times, dtype)
+
+    def load(video):
+        return pointtrack.square_frames(data[video]["video"], args.size).to(device)
+
+    collected = pointtrack.collect(
+        student, videos, load, timed, tokens, args.batch_size, log=logger.info, layouts=("alone",)
+    )
+    rows = collected["alone"]
+    row_fold = np.array([fold[collected["videos"][v]] for v in rows["video"]])
+    frames = load(name)
+    dense = {
+        pair: pointtrack._alone(student, frames, [first], pair, timed, 1, tokens)[0].numpy()
+        for pair in pointtrack.PAIR_FRAMES
+    }
+    answers = pointtrack.dense_answers(rows, row_fold, collected["videos"].index(name), dense)
+    shown = [first + offset for offset in pointtrack.SHOWN]
+    mean = torch.tensor(realvideo.IMAGENET_MEAN).view(1, 3, 1, 1)
+    std = torch.tensor(realvideo.IMAGENET_STD).view(1, 3, 1, 1)
+    pictures = ((frames[shown].float().cpu() * std + mean) * 255.0).round().clamp(0, 255).permute(0, 2, 3, 1)
+    height, width = data[name]["video"].shape[1:3]
+    stem += f"_figure_seed{args.seed}"
+    if args.every > 1:
+        stem += f"_every{args.every}"
+    if args.tag:
+        stem += f"_{args.tag}"
+    os.makedirs(args.out, exist_ok=True)
+    path = os.path.join(args.out, f"g0_pointtrack_{stem}.npz")
+    np.savez_compressed(
+        path,
+        video=np.array(name),
+        frame=np.array(first),
+        seed=np.array(args.seed),
+        min_points=np.array(args.min_points),
+        every=np.array(args.every),
+        takes_frame_times=np.array(timed),
+        pairs=np.array(pointtrack.PAIR_FRAMES),
+        shown_frames=np.array(shown),
+        pictures=pictures.numpy().astype(np.uint8),  # [5, size, size, 3]: frames s, s + 1, s + 2, s + 4, s + 6
+        points=pointtrack.to_square(data[name]["points"], width, height, args.size, order).astype(np.float32),
+        occluded=np.asarray(data[name]["occluded"], dtype=bool),
+        label_point=labels["point"][here],
+        label_token=labels["token"][here],
+        label_dx=labels["dx"][here],
+        label_dy=labels["dy"][here],
+        answers=answers.astype(np.float32),  # [fitted pair, tested pair, tokens], log2 px in 0.25 s
+        rows_fitted_on=np.array(int((row_fold != fold[name]).sum())),
+        mean_label=np.array(float(np.log2(np.hypot(rows["dx"], rows["dy"]))[row_fold != fold[name]].mean())),
+    )
+    logger.info(f"wrote {path}")
+    return {"path": path, "video": name, "frame": first, "labels": int(len(here))}
+
+
 def run_reference(args):
     """R3 for encoders that do not exist (pointtrack.reference_rows): a code
     of displacement and a code of speed read off the annotations themselves,
@@ -1459,6 +1542,26 @@ def build_parser():
         help="frames between the tokens of the past clip, in pairs: 2 is an even frame rate, 1 shows each frame twice",
     )
     p.set_defaults(fn=run_pointtrack)
+
+    p = sub.add_parser("pointtrack-figure", help="one frame of R3 for a figure: the readout's answer on every token")
+    common(p)
+    p.add_argument("--tapvid", required=True, help="a TAP-Vid file, or a folder `tapvid.py --unpack` wrote")
+    p.add_argument("--every", type=int, default=1, help="as for pointtrack: the labels the readouts are fitted on")
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--patch-size", type=int, default=16)
+    p.add_argument("--batch-size", type=int, default=8)
+    p.add_argument("--max-videos", type=int, help="first N videos by name (a quick check)")
+    p.add_argument("--tag", help="added to the name of the file written")
+    p.add_argument("--point-order", choices=("xy", "yx"), help="only used when the check on the pixels cannot tell")
+    p.add_argument(
+        "--min-points",
+        type=int,
+        default=pointtrack.FIGURE_POINTS,
+        help="the frame is drawn among those at which at least this many moving labels start",
+    )
+    p.add_argument("--video", help="with --frame: this video and frame, in place of the ones drawn with --seed")
+    p.add_argument("--frame", type=int)
+    p.set_defaults(fn=run_pointtrack_figure)
 
     p = sub.add_parser(
         "pointtrack-rows", help="the response to a false clock by how far the point moves, from saved rows: no encoder"
