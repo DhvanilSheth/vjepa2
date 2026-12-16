@@ -13,10 +13,11 @@
     the whole feature moves half of the way to a fixed interval, and both
     lines we wrote in advance are missed. The reading against the teacher
     shares its reference with the training target. The point-track test
-    does not, but it is one dataset (30 DAVIS videos, about 650 tracks)
-    with a linear readout; the conversion it shows is not exact, for a
-    reason we do not know; and at the end of a clip the controls fall
-    between the released model and ours.
+    does not; it uses a linear readout on two sets of videos (30 from
+    DAVIS, and 265 of robots whose frame rate is not known), the clock
+    was falsified on the first only, the conversion it shows is not
+    exact, for a reason we do not know, and at the end of a clip the
+    timed control falls between the released model and ours.
   \item \emph{Range and sign.} Training drew pairs up to $0.25$\,s and
     increasing clocks. The effect stops under a decreasing clock unless
     reversed clips are trained, which one run shows. The rendered test is
@@ -29,7 +30,7 @@
   \item \emph{Scale.} All results are for one ViT-B, itself distilled, and
     at most 27{,}000 updates. The three seeds of the method share their
     initial weights, and the controls are single runs. Rendered images,
-    real video and tracking all come from DAVIS. Speed is in pixels per
+    tracking and all but one real-video test come from DAVIS. Speed is in pixels per
     second of playback time, not a speed in the world.
 \end{itemize}
 The supplement gives each of these in full, with the other limits we
@@ -44,10 +45,11 @@ indifferent to the scale of time. Making the target the feature of a
 fixed interval, with time supplied, turns a released displacement code
 into a speed code on rendered translations in a short fine-tuning run,
 keeps per-frame features to within a point of tracking, and fails without
-time as predicted. On real video the amount of motion read from a token
-against human point tracks no longer follows the frame interval and
-follows the clock, where it does not for the released model and both
-controls; the whole feature, read against the teacher, is converted by
+time as predicted. On two sets of real videos the amount of motion read
+from a token against human point tracks no longer follows the frame
+interval, where it does for the released model and both controls, and on
+the set where we falsified the clock it follows the clock. The whole
+feature, read against the teacher, is converted by
 half from a lone token, and the other half comes from neighbouring
 frames placed by their times. The open questions are why the conversion
 by the clock depends on the displacement shown, whether the rest of the

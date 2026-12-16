@@ -1867,6 +1867,90 @@ models; the false clock on the timed ones after that.
   on RoboTAP until that is understood.
 - Fewer than 5,000 labels at both strides: the same.
 
+### 2026-12-15, later: check 3, step (2) scored (no model), and what is written before the models are run
+
+`run reference` on the unpacked RoboTAP folder (36 GB), commit
+`44c7ca8`; log `r3-robotap-ref.log`; files
+`$L/pointtrack_robotap/g0_pointtrack_reference_every12.json` and
+`_every6.json`.
+
+| | Labels | Videos | Displacement reference, share at 1, 2, 4, 6 | Its sensitivity | Rescaled reference |
+|---|---|---|---|---|---|
+| every 12th frame | 39,903 | 265 | 1.35 [1.30, 1.41], 1.14, 1.01, 1.05 | 0.33, 0.47, 0.74, 1.00 | 0.06, 0.05, 0.04, 0.05 |
+| every 6th frame | 78,048 | 265 | 1.39, 1.18, 1.03, 1.05 | 0.33, 0.45, 0.70, 1.00 | 0.06, 0.05, 0.05, 0.05 |
+| DAVIS, every frame | 18,184 | 30 | 1.17, 1.10, 1.01, 0.98 | 0.60, 0.69, 0.88, 1.00 | −0.03, −0.03, −0.02, −0.02 |
+
+Mean of the displacement code minus the label at 1, 2, 4 frames: −2.71,
+−1.70, −0.64 octaves (steady motion: −2.58, −1.58, −0.58; DAVIS −2.52,
+−1.54, −0.56). Moves under the 0.25 px floor: 11.2% at 1 frame, 5.6% at
+2 (DAVIS 1.9%, 0.4%). 22,666 of the 39,903 labels move 12 px or more in
+6 frames. The order of a point's two numbers is (x, y): following the
+point beats staying in 0.90 of 3,994 labels (0.31 the other way).
+
+**Against the predictions.** Order (x, y): **holds.** 8,000 to 60,000
+labels in 150 to 265 videos: **holds** (39,903 in 265). Displacement
+reference 0.90 to 1.20: **holds at 2, 4, 6 frames, fails at 1** (1.35).
+Rescaled within ±0.10: **holds.** The two strides within 0.05:
+**holds.** More moves under the floor than on DAVIS: **holds.**
+
+**By the rule written before.** The rule put the displacement reference
+inside 0.80 to 1.30; at 1 frame it is outside, by 0.05 at this stride.
+At 2, 4 and 6 frames both references are inside. What is understood of
+the pair of 1 frame: the same thing as on DAVIS, stronger. The move
+over one frame says less about the move over six on these videos (the
+reference readout fitted there follows 0.33 of the label, 0.60 on
+DAVIS; a ninth of the moves are under the floor), so a share fitted at
+1 frame is stretched for any code. I assumed slow motion; more than
+half the moving labels are fast, which a true rate under 24 a second
+would give. **Decided now, before any model: on RoboTAP the models are
+read at 2, 4 and 6 frames. The pair of 1 frame is reported, as its
+place between the two references ((share − rescaled) / (displacement −
+rescaled), as on DAVIS on 2026-12-14), and is not counted for or
+against any line.** Stride: 12 (39,903 labels, over the 15,000 asked).
+A reference run with the floor at 0.05 px goes with the model runs, to
+see how much of the 1.35 the floor makes; no prediction is attached to
+it.
+
+**Step (4): `run pointtrack --layouts alone past --every 12
+--partitions 3`** on Meta, `w14` at epoch 90, `w9`, `w12`, `w16`, then
+`w14` at epoch 30 and its two other seeds; files in
+`$L/pointtrack_robotap`. Three other partitions, not ten: the intervals
+here resample 265 videos. The false clock is not in this step.
+
+**Predictions for step (4), lone token, readout fitted at 2, 4, 6
+frames.**
+- Readable (sensitivity at least 0.25) for every model at 2, 4, 6;
+  sensitivity 0.30 to 0.70.
+- Meta: share 0.70 to 1.20. `w12` and `w9`: 0.55 to 1.10, each at or
+  below Meta by up to 0.25.
+- `w14` at epoch 90: **−0.50 to +0.20** at all three. I put 70% on
+  that and 85% on at most +0.40: robot video is further from the
+  training video than DAVIS, and the small frames are enlarged.
+  The three other runs of `w14` within 0.10 of it; `w16` −0.50 to
+  +0.25.
+- At each of 2, 4, 6 frames the lowest lower end of Meta, `w12`, `w9`
+  is above the highest upper end of `w14` and `w16`.
+- Direction, each pair with its own readout: `w16` 70 degrees or more
+  at 1 and 2 frames alone, and under 50 in the clip; every other model
+  under 55 everywhere.
+
+**Predictions for step (4), the token last in a clip.**
+- Rows: 30,000 to 39,903 in 250 to 265 videos.
+- Meta 0.50 to 1.10; `w14` and `w16` −0.60 to +0.20; `w12` 0.20 to
+  0.80; `w9` 0.00 to 0.70, both between Meta and `w14`.
+
+**How step (4) will be read (lone token, 2, 4, 6 frames).**
+- Meta at 0.60 or more at all three, and `w14` at epoch 90 at 0.30 or
+  less at all three with its intervals apart from Meta's: the result on
+  DAVIS holds on a second set of videos from other sources.
+- Meta under 0.50 at two of the three: the readout does not read these
+  videos for the released model, and no model is read on them.
+- `w14` over 0.50 at two of the three with Meta at 0.60 or more: the
+  conversion does not carry over to these videos. The paper's claim is
+  then for DAVIS only, and says so.
+- Anything else: said as found.
+- The clip is read by the same three lines with Meta at 0.50 or more.
+
 ### 2026-12-15, later: a third outside review (the form of the paper), weighed against the source
 
 The review read a compiled PDF of the paper (16 pages) and asked for an
@@ -3625,6 +3709,127 @@ the lone token only.
 - Limits as written before the run: a clip of 8 frames is a length no
   model here was trained on; one dataset; fewer labels, all from the
   later part of their videos.
+
+### Check 3: the lone token and the clip that ends at the token on RoboTAP, 2026-12-16 (commit `44c7ca8`)
+
+Design, predictions and reading rules in §11 (two entries of
+2026-12-15). `run pointtrack --layouts alone past --every 12
+--partitions 3` on eight models; log `r3-robotap.log`; files in
+`$L/pointtrack_robotap`. 265 robot videos; frames told at a nominal 24
+a second (the true rate is stated nowhere). 39,903 labels alone and
+32,643 at the end of a clip, in 265 videos both; median move 13.7 px in
+6 frames; error of answering the mean 0.98 octaves; a readout that sees
+the first frame twice 0.88 to 0.90, a real pair 6 frames apart 0.40 to
+0.43.
+
+**On the record of the predictions.** They were written into this file
+before the run was started and were **not pushed before its results
+came back**: I asked for the push in the message that gave the command,
+and the results were pasted next. The commit that carries them carries
+the results too, so their order rests on this file's own account.
+
+**Lone token, readout fitted at 1, 2, 4, 6 frames** (read at 2, 4, 6;
+the pair of 1 frame is given and not counted, as decided before the
+run).
+
+| Model | Sensitivity | Share | Place between the two references |
+|---|---|---|---|
+| Displacement reference | 0.33, 0.47, 0.74, 1.00 | 1.35, 1.14, 1.01, 1.05 | 1 |
+| Rescaled reference | as above | 0.06, 0.05, 0.04, 0.05 | 0 |
+| Meta | 0.38, 0.49, 0.68, 0.79 | 0.91, 0.98, 0.84, 0.81 | 0.66, 0.85, 0.82, 0.76 |
+| `w12` | 0.40, 0.49, 0.69, 0.79 | 0.81, 0.90, 0.79, 0.74 | 0.58, 0.78, 0.77, 0.69 |
+| `w9` | 0.39, 0.50, 0.70, 0.80 | 0.71, 0.77, 0.68, 0.67 | 0.50, 0.66, 0.66, 0.62 |
+| `w14`, epoch 90 | 0.42, 0.54, 0.71, 0.80 | −0.19, −0.17, −0.10, +0.10 | −0.19, −0.20, −0.14, +0.05 |
+| `w14`, epoch 30 | 0.43, 0.54, 0.72, 0.81 | −0.17, −0.16, −0.12, −0.01 | −0.18, −0.19, −0.16, −0.06 |
+| seed 1239 | 0.43, 0.54, 0.71, 0.81 | −0.18, −0.18, −0.14, −0.02 | −0.19, −0.21, −0.19, −0.07 |
+| seed 2239 | 0.43, 0.54, 0.72, 0.81 | −0.25, −0.25, −0.20, −0.09 | −0.24, −0.28, −0.25, −0.14 |
+| `w16`, epoch 90 | 0.43, 0.54, 0.71, 0.81 | −0.14, −0.15, −0.08, +0.08 | −0.16, −0.18, −0.12, +0.03 |
+
+Intervals over the 265 videos are within 0.04 of every share. At 2, 4
+and 6 frames the lowest lower end of Meta, `w12`, `w9` is 0.75, 0.66,
+0.66 and the highest upper end of `w14` and `w16` is −0.14, −0.06,
++0.12. Three other partitions move no share by more than 0.03.
+
+**The token last in a clip at an even frame rate.**
+
+| Model | Sensitivity | Share at 1, 2, 4, 6 |
+|---|---|---|
+| Meta | 0.39, 0.48, 0.67, 0.78 | 1.01, 1.02, 0.91, 0.85 |
+| `w12` | 0.42, 0.50, 0.69, 0.79 | 0.80, 0.91, 0.84, 0.76 |
+| `w9` | 0.41, 0.49, 0.67, 0.78 | 0.49, 0.62, 0.58, 0.55 |
+| `w14`, epoch 90 | 0.45, 0.53, 0.70, 0.80 | −0.29, −0.20, −0.12, +0.02 |
+| `w14`, epoch 30 | 0.45, 0.53, 0.69, 0.80 | −0.20, −0.18, −0.15, −0.02 |
+| seed 1239 | 0.45, 0.53, 0.68, 0.80 | −0.17, −0.16, −0.14, −0.01 |
+| seed 2239 | 0.45, 0.53, 0.68, 0.80 | −0.18, −0.17, −0.13, −0.02 |
+| `w16`, epoch 90 | 0.46, 0.53, 0.69, 0.79 | −0.27, −0.19, −0.11, +0.04 |
+
+Intervals within 0.05 of every share; other partitions within 0.08
+(`w14` epoch 90 at 4 frames: −0.20 to −0.15 against −0.12 as scored).
+
+**Direction, each pair with its own readout, at 1, 2, 4, 6 frames.**
+Alone: Meta 38, 32, 24, 21; `w12` 30, 25, 21, 17; `w9` 32, 26, 20, 18;
+`w14` (four runs) 27 to 28, 22, 18, 17 to 18; **`w16` 55, 45, 21, 16**.
+In the clip: Meta 32, 28, 22, 19; the others 28 to 30, 25, 19 to 20, 17
+to 19, `w16` among them (29, 25, 19, 19).
+
+**The reference with the floor at 0.05 px** (no prediction): 9.5% of
+the moves over 1 frame are still under it, so a tenth of the moving
+labels show no move at all between the first two frames (motion that
+starts and stops, or annotations held between frames). Displacement
+reference 1.24, 1.12, 1.05, 1.14; rescaled 0.13 to 0.14. The floor
+accounts for 0.11 of the 1.35 at 1 frame and not for the rest. The
+references of record are those with the floor of 0.25 px, as on DAVIS.
+
+**Against the predictions, lone token at 2, 4, 6 frames.**
+- Readable for every model: **holds.** Sensitivity 0.30 to 0.70:
+  **holds at 2 frames; exceeded at 4 by up to 0.02 and at 6** (0.79 to
+  0.81).
+- Meta 0.70 to 1.20: **holds** (0.98, 0.84, 0.81).
+- `w12`, `w9` 0.55 to 1.10 and at or below Meta by up to 0.25:
+  **holds** (`w12` below by 0.05 to 0.08, `w9` by 0.14 to 0.21).
+- `w14` at epoch 90, −0.50 to +0.20: **holds** (−0.17, −0.10, +0.10).
+- The three other runs within 0.10 of it: **holds at 2 and 4 frames,
+  fails at 6** (apart by 0.11, 0.12, 0.19; epoch 90 is the higher).
+- `w16` −0.50 to +0.25: **holds.**
+- Intervals of Meta, `w12`, `w9` above those of `w14`, `w16` at each of
+  2, 4, 6: **holds**, by 0.89, 0.72, 0.54.
+- `w16` off by 70 degrees or more at 1 and 2 frames alone: **fails**
+  (55, 45; still 17 to 27 degrees worse than every other model). Under
+  50 in the clip: **holds.** Every other model under 55: **holds.**
+
+**Against the predictions, the clip.** Rows 30,000 to 39,903 in 250 to
+265 videos: **holds.** Meta 0.50 to 1.10: **holds.** `w14`, `w16` −0.60
+to +0.20: **holds.** `w9` 0.00 to 0.70 and between: **holds.** `w12`
+0.20 to 0.80: **fails at 2 and 4 frames, on the side of the released
+model** (0.91, 0.84); it is under Meta by 0.07 to 0.11 only.
+
+**By the rules written before the run.** Meta is at 0.60 or more at 2,
+4 and 6 frames and `w14` at epoch 90 at 0.30 or less, their intervals
+far apart: **the result on DAVIS holds on a second set of videos from
+other sources.** The same in the clip (Meta at 0.50 or more).
+
+**What else is found (description).**
+- `w14` sits nearer the perfect rescaling here than on DAVIS: −0.20 to
+  +0.05 of the way between the references, where on DAVIS it was −0.26
+  to −0.16. The overshoot below zero is smaller, and at 6 frames the
+  run of 27,000 updates is just above the rescaled reference (+0.10
+  [+0.08, +0.12] against 0.05 [0.03, 0.06]).
+- **The controls in a clip, corrected.** On DAVIS both controls fell
+  between Meta and `w14` in the clip. Here the untimed one does not
+  (`w12` 0.76 to 0.91, Meta 0.85 to 1.02); the timed one does (`w9`
+  0.55 to 0.62, where alone it is 0.67 to 0.77). So what replicates is
+  that the model with a clock and no fixed target loses part of its
+  displacement code in a clip, where its rotary position carries the
+  times. The fall of `w12` on DAVIS (6,526 labels, 24 videos) does not
+  replicate. Whether the clock is why `w9` falls is still not tested.
+- `w16` reads the direction of a lone token worse than every other
+  model at the two shortest pairs on this set too (55 and 45 degrees
+  against 27 to 38 and 22 to 32), by less than on DAVIS (93, 94), and
+  not in a clip.
+- Limits. The frame rate is not known; the test is in frames. Small
+  frames are enlarged. Labels start at every 12th frame. The false
+  clock has not been told on these videos, so that the clock is the
+  cause is shown on DAVIS only.
 
 ## 12. Order and cost
 

@@ -631,6 +631,63 @@ trained with reversed clips reads the direction in this clip at the two
 shortest intervals (35 and 33 degrees), so its loss of direction is of the
 lone token.
 
+\paragraph{Point tracks on a second set of videos (added 2026-12-16).}
+RoboTAP~\cite{vecerik2023robotap} is 265 videos of robot manipulation
+from three collections, with hand-annotated tracks in the format of
+TAP-Vid-DAVIS; frames are 222 to 768 pixels high and the smallest are
+enlarged for the model. Neither the download, the dataset pages nor the
+paper states a frame rate, so the test is run in frames: a pair $k$ frames
+apart is told $k/24$\,s and the label is the move over 6 frames. Labels
+start at every 12th frame, which gives 39{,}903 labels of at least 2
+pixels in 265 videos (78{,}048 at every 6th frame). The two references
+were scored first, with bounds written before (displacement 0.80 to 1.30,
+rescaled within 0.20 of 0). Fitted at $k = 1, 2, 4, 6$ the displacement
+reference scores 1.35, 1.14, 1.01 and 1.05 and the rescaled one 0.06,
+0.05, 0.04 and 0.05; at every 6th frame 1.39, 1.18, 1.03, 1.05 and 0.05
+to 0.06. At $k = 1$ the displacement reference is outside the bound: its
+readout follows 0.33 of the label (0.60 on DAVIS), and 11.2\% of the
+moves over one frame are under the floor of 0.25 pixels, 9.5\% under 0.05
+(1.9\% under 0.25 on DAVIS). We decided before any model was run to read
+the models at $k = 2, 4, 6$ and to report $k = 1$ without counting it.
+
+For a token alone, the shares fitted at $k = 1, 2, 4, 6$ are 0.91, 0.98,
+0.84, 0.81 for the released model; 0.81, 0.90, 0.79, 0.74 for the untimed
+control; 0.71, 0.77, 0.68, 0.67 for the timed control; $-0.19$, $-0.17$,
+$-0.10$, $+0.10$ for \method{} after 27{,}000 updates; $-0.17$, $-0.16$,
+$-0.12$, $-0.01$, then $-0.18$, $-0.18$, $-0.14$, $-0.02$ and $-0.25$,
+$-0.25$, $-0.20$, $-0.09$ for its three runs of 9{,}000 updates; and
+$-0.14$, $-0.15$, $-0.08$, $+0.08$ with reversed clips in training.
+Sensitivities are 0.38 to 0.81, and the intervals over the 265 videos are
+within 0.04 of every share; dealing the videos into folds three other
+ways moves no share by more than 0.03. At $k = 2, 4, 6$ the lowest lower
+end of the first three models is 0.75, 0.66, 0.66 and the highest upper
+end of the others $-0.14$, $-0.06$, $+0.12$. As places between the two
+references, \method{} after 27{,}000 updates is at $-0.19$, $-0.20$,
+$-0.14$, $+0.05$ and the released model at 0.66, 0.85, 0.82, 0.76. For
+the token last in a clip of eight frames at an even rate (32{,}643 labels
+in 265 videos) the shares are 1.01, 1.02, 0.91, 0.85 for the released
+model; 0.80, 0.91, 0.84, 0.76 and 0.49, 0.62, 0.58, 0.55 for the two
+controls; $-0.29$, $-0.20$, $-0.12$, $+0.02$ for \method{} after 27{,}000
+updates; $-0.20$ to $-0.01$ for its three other runs; and $-0.27$,
+$-0.19$, $-0.11$, $+0.04$ with reversed clips.
+
+Before the run we predicted, at $k = 2, 4, 6$ for a token alone, 0.70 to
+1.20 for the released model, 0.55 to 1.10 for the controls and $-0.50$ to
+$+0.20$ for \method{}, and wrote that a released model at 0.60 or more
+with \method{} at 0.30 or less would mean that the result on DAVIS holds
+on these videos. All of these hold. Three predictions failed: the other
+runs of \method{} are not within 0.10 of the longest one at $k = 6$
+(apart by 0.11 to 0.19), the model trained with reversed clips loses the
+direction of a lone token by less than we said (55 and 45 degrees at $k =
+1, 2$, against 27 to 38 and 22 to 32 for the other models, where we said
+70 or more), and the untimed control in a clip is above the 0.20 to 0.80
+we gave it. That last one corrects a reading: on DAVIS both controls fell
+between the released model and \method{} in a clip, and here only the
+timed one does. These predictions were written to our file before the
+run was started, but the file was not pushed to the public repository
+until the results were in, so for this run the order rests on our own
+account. The false clock was not told on these videos.
+
 \paragraph{Frames that went through a video codec.}
 The training videos are H.264 files and the test frames are images. To
 see whether that difference matters, we encode each DAVIS video with

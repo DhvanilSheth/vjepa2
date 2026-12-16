@@ -9,7 +9,8 @@ We ask the same question on real video with two tests
 (Figure~\ref{fig:tests}b,c). The first reads a feature against the frozen
 teacher's features and needs no labels and no readout of speed. The second
 uses human point tracks and no teacher. Video is
-DAVIS~\cite{ponttuset2017davis}, of which training used none; we take its
+DAVIS~\cite{ponttuset2017davis}, of which training used none, and for the
+second test also robot video; we take the
 frame rate as 24 frames per second, the rate stated for
 DAVIS-2016~\cite{perazzi2016davis}, and on the DAVIS-2016 videos alone no
 slope of the first test changes by more than 0.03. Pass lines and predictions were
@@ -156,41 +157,45 @@ annotated displacement between the two frames shown scores 0.98 to 1.17,
 and the same displacement multiplied by $\delta^\star / \delta$, a
 perfect rescaling, scores $-0.03$ to $-0.02$.
 
-\begin{table}[t]
+\begin{table*}[t]
   \centering
   \footnotesize
-  \setlength{\tabcolsep}{3pt}
-  \begin{tabular}{@{}lccc@{}}
+  \setlength{\tabcolsep}{5pt}
+  \begin{tabular}{@{}lccccc@{}}
     \toprule
-    & \multicolumn{2}{c}{Interval share $\downarrow$} & Clock share $\uparrow$ \\
-    \cmidrule(lr){2-3}\cmidrule(l){4-4}
-    Model & token alone & last in a clip & token alone \\
+    & \multicolumn{3}{c}{TAP-Vid-DAVIS (30 videos)} & \multicolumn{2}{c}{RoboTAP (265 videos)} \\
+    \cmidrule(lr){2-4}\cmidrule(l){5-6}
+    & \multicolumn{2}{c}{Interval share $\downarrow$} & Clock share $\uparrow$ & \multicolumn{2}{c}{Interval share $\downarrow$} \\
+    \cmidrule(lr){2-3}\cmidrule(lr){4-4}\cmidrule(l){5-6}
+    Model & token alone & last in a clip & token alone & token alone & last in a clip \\
     \midrule
-    Displacement shown (reference)    & .98 to 1.17 & -- & -- \\
-    Perfect rescaling (reference)     & $-$.03 to $-$.02 & -- & -- \\
+    Displacement shown (reference)    & .98 to 1.17 & -- & -- & 1.01 to 1.14 & -- \\
+    Perfect rescaling (reference)     & $-$.03 to $-$.02 & -- & -- & .04 to .05 & -- \\
     \midrule
-    Released ViT-B                    & .84 to 1.03 & .69 to .90 & -- \\
-    Canonical targets, no time        & .75 to .86  & .37 to .62 & -- \\
-    Varied intervals, time            & .72 to .85  & .12 to .52 & .16 to .22 \\
+    Released ViT-B                    & .84 to 1.03 & .69 to .90 & -- & .81 to .98 & .85 to 1.02 \\
+    Canonical targets, no time        & .75 to .86  & .37 to .62 & -- & .74 to .90 & .76 to .91 \\
+    Varied intervals, time            & .72 to .85  & .12 to .52 & .16 to .22 & .67 to .77 & .55 to .62 \\
     \midrule
-    \method{}, 9{,}000 (three seeds)  & $-$.41 to $-$.15 & $-$.45 to $-$.14 & .99 to 1.31 \\
-    \method{}, 27{,}000               & $-$.34 to $-$.18 & $-$.50 to $-$.16 & 1.02 to 1.22 \\
-    \quad + reversed clips            & $-$.22 to $-$.20 & $-$.46 to $-$.12 & .96 to 1.19 \\
+    \method{}, 9{,}000 (three seeds)  & $-$.41 to $-$.15 & $-$.45 to $-$.14 & .99 to 1.31 & $-$.25 to $-$.01 & $-$.18 to $-$.01 \\
+    \method{}, 27{,}000               & $-$.34 to $-$.18 & $-$.50 to $-$.16 & 1.02 to 1.22 & $-$.17 to .10 & $-$.20 to .02 \\
+    \quad + reversed clips            & $-$.22 to $-$.20 & $-$.46 to $-$.12 & .96 to 1.19 & $-$.15 to .08 & $-$.19 to .04 \\
     \bottomrule
   \end{tabular}
-  \caption{Human point tracks (TAP-Vid-DAVIS), no teacher. A readout of
-  how far a point moves in $0.25$\,s is fitted at one frame interval and
-  used at the others. Interval share: 1 for a displacement code, 0 for a
-  code of motion per fixed time. Clock share: 1 if the answer follows a
-  false clock in full. Ranges are over the four fitted intervals (and
-  seeds). \emph{Token alone}: 18{,}184 labels in 30 videos. \emph{Last in
-  a clip}: the token ends a clip of eight frames at an even frame rate,
-  with no later frame (6{,}526 labels in 24 videos). Among the intervals
-  over videos for a token alone, the highest upper end of the rows of
-  \method{} is $-0.11$ and the lowest lower end of the three rows above
-  them is 0.66.}
+  \caption{Human point tracks, no teacher. A readout of how far a point
+  moves in $0.25$\,s is fitted at one frame interval and used at the
+  others. Interval share: 1 for a displacement code, 0 for a code of
+  motion per fixed time. Clock share: 1 if the answer follows a false
+  clock in full. Ranges are over the fitted intervals (and seeds): all
+  four on DAVIS, and $k = 2, 4, 6$ on RoboTAP, where at $k = 1$ the
+  displacement reference is itself at 1.35. \emph{Token alone}: 18{,}184
+  labels on DAVIS, 39{,}903 on RoboTAP. \emph{Last in a clip}: the token
+  ends a clip of eight frames at an even frame rate, with no later frame
+  (6{,}526 and 32{,}643 labels). On either set the intervals over videos
+  of the rows of \method{} for a token alone end at or below $-0.11$
+  (DAVIS) and $0.12$ (RoboTAP), and those of the three rows above them
+  begin at or above $0.66$.}
   \label{tab:tracks}
-\end{table}
+\end{table*}
 
 \paragraph{The amount of motion no longer follows the frame interval.}
 The released model and both controls are displacement codes by this test
@@ -239,10 +244,33 @@ and \method{} at $-0.40$ to $+0.30$. The released model is at 0.69 to
 interval ending at or below $-0.09$, also when the videos are dealt into
 folds ten other ways. The token of \method{} is not a displacement code
 in a clip either. Its share is below our range at the three shorter
-intervals. The two controls no longer stand with the released model (0.37
-to 0.62 and 0.12 to 0.52): in a clip the times also reach a timed encoder
-through the rotary position, and we told no false clock in this clip, so
-the cause is not tested.
+intervals. On DAVIS the two controls no longer stand with the released
+model (0.37 to 0.62 and 0.12 to 0.52); on the second set of videos, below,
+only the timed one falls. In a clip the times also reach a timed encoder
+through the rotary position; we told no false clock in a clip, so the
+cause is not tested.
+
+\paragraph{A second set of videos.}
+To see whether this rests on DAVIS, we repeat the test on
+RoboTAP~\cite{vecerik2023robotap}: 265 videos of robot manipulation from
+three collections, with hand-annotated tracks. Their frame rate is not
+stated, so the test is in frames, told at a nominal 24 per second, and
+labels start at every 12th frame (39{,}903 labels). We scored the two
+references first, against bounds written in advance. At $k = 2, 4, 6$
+they are at 1.01 to 1.14 and 0.04 to 0.05; at $k = 1$ the displacement
+reference is at 1.35, outside our bound, because a tenth of the moving
+points do not move over one frame. We therefore read the models at $k =
+2, 4, 6$, a choice made before any model was run. We had predicted 0.70
+to 1.20 for the released model and $-0.50$ to $+0.20$ for \method{}. The
+released model is at 0.81 to 0.98, the controls at 0.67 to 0.90, and
+\method{} at $-0.25$ to $+0.10$ over five runs
+(Table~\ref{tab:tracks}), with intervals at least 0.54 apart. At the end
+of a clip the released model is at 0.85 to 1.02 and \method{} at $-0.20$
+to $+0.04$. \method{} lies nearer the perfect rescaling here than on
+DAVIS ($-0.20$ to $+0.05$ of the way between the two references, against
+$-0.26$ to $-0.16$). Of the controls only the timed one falls in a clip
+(0.55 to 0.62, against 0.76 to 0.91 for the untimed one). We told no
+false clock on these videos.
 
 \subsection{The sign of the clock, and compression}
 
@@ -262,8 +290,9 @@ tracking is 68.4 (68.5). This is one run, and the test flips the sign of
 the interval inside a token and of the spacing between tokens together. A
 lone token of this model loses the direction of motion at the two
 shortest intervals of the point-track test (a direction readout is off by
-93 and 94 degrees, where 90 is chance and \method{} is at 34 and 30), and
-keeps it in the clip that ends at the token (35 and 33).
+93 and 94 degrees, where 90 is chance and \method{} is at 34 and 30; 55 and
+45 against 28 and 22 on RoboTAP), and keeps it in the clip that ends at the
+token (35 and 33).
 
 The training videos are H.264 files and the test frames are images.
 Passing the test frames through H.264, at two qualities, coded forward

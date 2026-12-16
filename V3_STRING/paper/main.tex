@@ -47,7 +47,8 @@ its clip. Read against human point tracks, with no teacher, the amount of
 motion a token states no longer shifts with the frame interval ($-0.41$
 to $-0.15$ of the shift of a displacement code, against 0.72 to 1.03 for
 the released encoder and two controls) and follows a false clock (0.99 to
-1.31). The method fine-tunes a released encoder; training from random
+1.31); it does not shift on 265 robot videos either ($-0.25$ to $0.10$,
+against 0.67 to 0.98). The method fine-tunes a released encoder; training from random
 weights remains open.
 \end{abstract}
 
