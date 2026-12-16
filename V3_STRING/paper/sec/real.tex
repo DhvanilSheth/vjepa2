@@ -197,9 +197,37 @@ perfect rescaling, scores $-0.03$ to $-0.02$.
   \label{tab:tracks}
 \end{table*}
 
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig/tracks.pdf}
+  \caption{The point-track test on one frame of each set of videos,
+  drawn at random (seed 0) among frames at which at least five moving
+  annotated points start; it is not picked. Left: the annotated points,
+  with an arrow to where each moving one is six frames later (the
+  label). Middle: the two inputs compared, each a pair of frames, 1
+  apart and 6 apart, overlaid; the same points move a sixth as far in
+  the first. Right: for every one of the 256 patches, the answer of the
+  readout to ``how far does this patch move in six frames'' from the
+  pair 1 apart, divided by its answer from the pair 6 apart. The readout
+  is the test's own, fitted at 6 frames apart on other videos. Grey
+  means the same answer from both pairs, blue a smaller answer from the
+  closer pair, orange a larger one; circles are the annotated points.
+  Under a map: the median ratio at them, and over all 256 patches
+  (``whole frame''; the camera moves in the DAVIS video and is fixed in
+  the robot video, where most patches are still). The released model
+  answers about a third as much from the closer pair; \method{} answers
+  about the same, and more on the DAVIS frame (the overshoot of
+  Table~\ref{tab:tracks}). The readouts were fitted on annotated points
+  that move, so ratios on still background lie outside what they were
+  fitted on. One frame per set: an illustration of the test, whose
+  results are in Table~\ref{tab:tracks}.}
+  \label{fig:tracks}
+\end{figure*}
+
 \paragraph{The amount of motion no longer follows the frame interval.}
 The released model and both controls are displacement codes by this test
-(share 0.72 to 1.03, Table~\ref{tab:tracks}). \method{} is at $-0.41$ to
+(share 0.72 to 1.03, Table~\ref{tab:tracks}; Figure~\ref{fig:tracks} shows
+the readout's answer on every patch of one frame). \method{} is at $-0.41$ to
 $-0.15$ over three seeds and $-0.34$ to $-0.18$ after 27{,}000 updates,
 with the sensitivity of the released model (0.43 to 0.62 against 0.35 to
 0.61). We had predicted 0.2 to 0.6, half as in the reading against the

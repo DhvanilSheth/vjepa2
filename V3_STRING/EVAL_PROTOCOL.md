@@ -1975,6 +1975,58 @@ on both datasets, one sample drawn at random in each. Built:
   skipped); 19 deliberate breaks, 18 caught at once and one after a
   test was tightened (answers taken from another video's readouts).
 
+### 2026-12-16, later: the frames drawn for the figure, and what the figure shows
+
+`run pointtrack-figure --seed 0` (commit `7233bfc`) on Meta and on
+`w14` at epoch 90, DAVIS and RoboTAP (`--every 12`); files in
+`$L/pointtrack_figure`, copied by the user to `paper/fig/data/` (not
+in the repository). The seed was not changed and no frame was drawn
+twice.
+- **DAVIS:** `parkour`, frame 58; 10 moving points, label 55 to 97 px
+  in 6 frames (median 72; the mean label of the videos fitted on is 14
+  px, so this frame is fast). Readouts fitted on 14,827 rows of other
+  videos.
+- **RoboTAP:** `shoe_black-sawyer_camera2_rgb_img`, frame 180; 18
+  moving points, label 7 to 17 px (median 15). Readouts fitted on
+  32,744 rows.
+- Readout fitted at 6 frames, median answer at the labelled points when
+  the token is shown 1, 2, 4, 6 frames apart. DAVIS: Meta 12, 23, 42,
+  37 px; `w14` 63, 83, 76, 47. RoboTAP: Meta 5, 6, 11, 13; `w14` 16,
+  14, 16, 13. Over all 256 patches (most of them outside what the
+  readouts were fitted on): DAVIS Meta 14, 23, 34, 43 and `w14` 66, 72,
+  70, 48; RoboTAP Meta 4.5, 5.0, 5.7, 6.6 and `w14` 6.7, 6.2, 6.3, 6.6.
+- What it shows: Meta's answer falls about threefold from 6 frames to
+  1; `w14`'s does not fall. On the DAVIS frame `w14` answers more at
+  the shorter pairs than at 6 frames (63 to 83 against 47), the
+  overshoot below zero of the share. Both readouts answer under the
+  label on this fast DAVIS frame (37 and 47 against 72), as a readout
+  that follows 0.6 of the label must. **One frame per dataset: an
+  illustration, not a result.**
+- Figure: `paper/fig/make_fig_tracks.py` writes `tracks.pdf`; in the
+  paper as Figure `fig:tracks`. Redrawn the same day after the user
+  found four maps of the answer hard to tell apart: the map now shows
+  the comparison itself, the answer from the pair 1 apart over the
+  answer from the pair 6 apart (grey the same, blue smaller, orange
+  larger), beside the two inputs as overlaid frames. Median ratio at
+  the labelled points: DAVIS Meta 0.31, `w14` 1.35; RoboTAP Meta 0.34,
+  `w14` 1.09. Over all patches: DAVIS 0.33 and 1.41; RoboTAP 0.76 and
+  1.05. Same frames, same data, no redraw of the sample.
+- **Read off the same four files afterwards, at the user's question
+  of what else the frames show (post hoc, one frame each, no result):**
+  the RoboTAP frame has 15 annotated points that move under 1 px in 6
+  frames (11 patches with no moving label). The readout fitted at 6
+  frames answers 2.6 to 3.0 px there for both models at every pair (it
+  was fitted on moves of 2 px and more and cannot answer zero). Answer
+  at the moving patches over answer at the still ones, shown 1, 2, 4, 6
+  frames apart: Meta 2.1, 2.6, 3.8, 4.6 times; `w14` 5.3, 4.8, 5.6, 4.8
+  times. So on this frame `w14` separates moving from still by the same
+  factor at every interval, and Meta's separation halves from 6 frames
+  to 1. Rank agreement over the 256 patches between the map from 1
+  apart and the map from 6 apart: RoboTAP Meta 0.65, `w14` 0.84; DAVIS
+  0.20 and 0.34 (the camera moves, so the whole frame moves and the map
+  has little to rank). The DAVIS frame has no still annotated point.
+  Not tested over the datasets: the saved rows hold moving labels only.
+
 ### 2026-12-15, later: a third outside review (the form of the paper), weighed against the source
 
 The review read a compiled PDF of the paper (16 pages) and asked for an
