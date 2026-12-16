@@ -1261,6 +1261,200 @@ def format_by_motion(report):
     return "\n".join(lines)
 
 
+# --------------------------------------------------------------------------- #
+# moving against still
+# --------------------------------------------------------------------------- #
+
+STILL_MOVE = 0.5  # pixels of the square: a still label stays this close to its place at s in every frame shown
+STILL_VIDEOS = 10  # a comparison over fewer videos than this is given and not read
+STILL_MOST = 400  # still labels kept per video, spread evenly over them: bounds the features held in memory
+TWICE = "first frame twice"
+STILL_PARTS = ("moving", "still", "separation", "same_point", "ranked_above")
+
+
+def still_labels(points, occluded, width, height, size, order, labels, most=STILL_MOVE, keep=STILL_MOST):
+    """Which labels of a video are of a point that does not move.
+
+    labels: from `labels_of` for the same arrays, with "moving" as the test
+    uses it (thinned to some frames or not).  A still label is one whose
+    point stays within `most` pixels of its place at s in each of the frames
+    s + 1, s + 2, s + 4 and s + 6; that starts at a frame at which a moving
+    label of the video starts, so the encoder is shown nothing it is not
+    shown in the test; and whose patch holds, at that frame, no label of a
+    point that is not still.  Of more than `keep` such labels, `keep` are
+    kept, spread evenly over them in the order of the labels (by frame, then
+    by point).  Returns a mask over the labels."""
+    square = to_square(points, width, height, size, order)
+    point, frame = labels["point"], labels["frame"]
+    start = square[point, frame]
+    far = np.zeros(len(point))
+    for offset in PAIR_FRAMES:
+        far = np.maximum(far, np.linalg.norm(square[point, frame + offset] - start, axis=1))
+    quiet = far < most
+    place = frame.astype(np.int64) * (int(labels["token"].max(initial=0)) + 1) + labels["token"]
+    found = np.flatnonzero(quiet & np.isin(frame, frame[labels["moving"]]) & ~np.isin(place, place[~quiet]))
+    if len(found) > keep:
+        found = found[np.round(np.linspace(0, len(found) - 1, keep)).astype(np.int64)]
+    still = np.zeros(len(point), dtype=bool)
+    still[found] = True
+    return still
+
+
+def still_answers(rows, fold, n_folds=N_FOLDS):
+    """The answers of the test's readouts on rows that hold still labels too.
+
+    rows: a layout "alone" from `collect` run on the moving and the still
+    labels together, with "still" [rows] bool.  fold: [rows].  The readouts
+    are fitted on the moving rows alone, exactly as `analyse` fits them, and
+    each row is answered by the readouts fitted on the folds its video is not
+    in.  Returns [rows, fitted pair, shown] of log2 px in 0.25 s, where shown
+    is each pair of PAIR_FRAMES and then the first frame twice (STATIC)."""
+    pairs = [pair for pair in PAIR_FRAMES if pair in rows["x"]]
+    shown = pairs + [STATIC]
+    moving = ~rows["still"]
+    target = np.log2(np.hypot(rows["dx"][moving], rows["dy"][moving]))
+    out = np.full((len(moving), len(pairs), len(shown)), np.nan, dtype=np.float32)
+    for test, validation, train in _folds(fold[moving], n_folds):
+        here = fold == fold[moving][test][0]
+        for q, fitted in enumerate(pairs):
+            predict, _ = _readout(rows["x"][fitted][moving], target, train, validation)
+            for p, tested in enumerate(shown):
+                out[here, q, p] = predict(rows["x"][tested][here])[:, 0]
+    return out
+
+
+def still_report(rows, answers, pairs=PAIR_FRAMES, n_boot=1000, seed=0):
+    """How far apart the readouts put moving and still points, by the pair shown.
+
+    rows: {"video", "point", "still"}, one entry per row.  answers: [rows,
+    fitted pair, shown] from `still_answers` (log2 px; shown is each pair and
+    then the first frame twice).  Every number is a mean over videos of one
+    number per video, with an interval from resampling videos:
+      moving, still   the mean answer on the video's moving rows, and on its
+                      still rows, over the videos that have still rows
+      separation      the first less the second, in octaves
+      same_point      the same, inside each point that has rows of both kinds
+                      (at other frames), averaged over the video's such points:
+                      what the surface looks like is the same on both sides
+      ranked_above    the share of (moving row, still row) of the video in
+                      which the moving row is answered higher; ties count half
+      above_itself    the moving rows' answer at a pair less their answer with
+                      the first frame shown twice
+      change          each of the first five at a pair, less itself at the
+                      pair of CANONICAL_FRAMES"""
+    still, video, point = np.asarray(rows["still"], dtype=bool), rows["video"], rows["point"]
+    pairs = list(pairs)
+    n_fitted, n_shown = answers.shape[1:]
+    if n_shown != len(pairs) + 1 or n_fitted != len(pairs):
+        raise ValueError("answers are [rows, fitted pair, each pair and then the first frame twice]")
+    videos = np.unique(video)
+    empty = np.full((len(videos), n_fitted, n_shown), np.nan)
+    moving_mean, still_mean, same, above = empty.copy(), empty.copy(), empty.copy(), empty.copy()
+    points_both = 0
+    for i, v in enumerate(videos):
+        of = video == v
+        a, b = answers[of & ~still].astype(np.float64), answers[of & still].astype(np.float64)
+        if len(a):
+            moving_mean[i] = a.mean(axis=0)
+        if len(a) == 0 or len(b) == 0:
+            continue
+        still_mean[i] = b.mean(axis=0)
+        for q in range(n_fitted):
+            for p in range(n_shown):
+                higher = a[:, None, q, p] > b[None, :, q, p]
+                level = a[:, None, q, p] == b[None, :, q, p]
+                above[i, q, p] = higher.mean() + 0.5 * level.mean()
+        both = np.intersect1d(point[of & still], point[of & ~still])
+        if len(both):
+            points_both += len(both)
+            same[i] = np.mean(
+                [
+                    answers[of & ~still & (point == k)].astype(np.float64).mean(axis=0)
+                    - answers[of & still & (point == k)].astype(np.float64).mean(axis=0)
+                    for k in both
+                ],
+                axis=0,
+            )
+    have = np.isfinite(still_mean[:, 0, 0])
+    parts = {
+        "moving": np.where(have[:, None, None], moving_mean, np.nan),
+        "still": still_mean,
+        "separation": moving_mean - still_mean,
+        "same_point": same,
+        "ranked_above": above,
+    }
+    label = pairs.index(CANONICAL_FRAMES)
+
+    def entries(values):  # [videos, shown] -> one entry per column
+        return [probes.bootstrap_mean(values[:, p], n_boot, seed) for p in range(values.shape[1])]
+
+    fitted = {}
+    for q, pair in enumerate(pairs):
+        fitted[str(pair)] = {
+            **{name: entries(values[:, q]) for name, values in parts.items()},
+            "above_itself": entries(moving_mean[:, q, : len(pairs)] - moving_mean[:, q, -1:]),
+            "change": {
+                name: entries(values[:, q, : len(pairs)] - values[:, q, label : label + 1])
+                for name, values in parts.items()
+            },
+        }
+    return {
+        "pairs": pairs,
+        "shown": [str(pair) for pair in pairs] + [TWICE],
+        "still_move_px": STILL_MOVE,
+        "still_labels_kept_per_video": STILL_MOST,
+        "videos_needed": STILL_VIDEOS,
+        "counts": {
+            "videos": int(len(videos)),
+            "moving_rows": int((~still).sum()),
+            "still_rows": int(still.sum()),
+            "videos_with_still_rows": int(have.sum()),
+            "points_moving_and_still": int(points_both),
+            "videos_with_such_points": int(np.isfinite(same[:, 0, 0]).sum()),
+        },
+        "fitted": fitted,
+    }
+
+
+def format_still(report, fitted=CANONICAL_FRAMES):
+    """A report of `still_report` as text: the readout fitted at `fitted`
+    frames in full, and the change of the separation for the others."""
+
+    def cell(entry, signed=True, px=False):
+        if not entry.get("groups") or entry["value"] != entry["value"]:
+            return "n/a"
+        if px:
+            return f"{2.0 ** entry['value']:.1f}"
+        form = "+.2f" if signed else ".2f"
+        return f"{entry['value']:{form}} [{entry['low']:{form}}, {entry['high']:{form}}]"
+
+    def row(values, **how):
+        return " | ".join(cell(entry, **how) for entry in values)
+
+    c, pairs = report["counts"], report["pairs"]
+    part = report["fitted"][str(fitted)]
+    short = pairs.index(min(pairs))
+    lines = [
+        f"moving against still: {c['moving_rows']} moving rows in {c['videos']} videos; {c['still_rows']} still rows "
+        f"(under {report['still_move_px']} px in every frame shown) in {c['videos_with_still_rows']} videos; "
+        f"{c['points_moving_and_still']} points with rows of both kinds in {c['videos_with_such_points']} videos",
+        f"  readout fitted at {fitted} frames; shown {' | '.join(report['shown'])}",
+        f"  answer at moving, px: {row(part['moving'], px=True)}",
+        f"  answer at still, px: {row(part['still'], px=True)}",
+        f"  separation, octaves: {row(part['separation'])}",
+        f"  same point moving and still, octaves: {row(part['same_point'])}",
+        f"  moving ranked above still, share: {row(part['ranked_above'], signed=False)}",
+        f"  moving above itself with the {TWICE}, octaves: {row(part['above_itself'])}",
+        f"  change from {CANONICAL_FRAMES} frames apart to {pairs[short]}: "
+        + "; ".join(f"{name.replace('_', ' ')} {cell(part['change'][name][short])}" for name in STILL_PARTS),
+        f"  change of the separation, {CANONICAL_FRAMES} frames apart to {pairs[short]}, by the pair the readout is fitted at: "
+        + "; ".join(f"{pair}: {cell(report['fitted'][str(pair)]['change']['separation'][short])}" for pair in pairs),
+    ]
+    if min(c["videos_with_still_rows"], c["videos_with_such_points"]) < report["videos_needed"]:
+        lines.append(f"  a comparison over fewer than {report['videos_needed']} videos is given and not read")
+    return "\n".join(lines)
+
+
 def format_table(report):
     """The numbers of a report as text, one layout after the other."""
 

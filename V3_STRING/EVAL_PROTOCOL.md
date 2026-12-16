@@ -2027,6 +2027,96 @@ twice.
   has little to rank). The DAVIS frame has no still annotated point.
   Not tested over the datasets: the saved rows hold moving labels only.
 
+### 2026-12-16, later still: check 4, moving against still, with predictions before any run
+
+**Where it comes from.** The RoboTAP frame of the figure (one frame of
+one of 265 videos, read post hoc above): the readout fitted at 6 frames
+put the moving points 4.6 times above the still ones for Meta when the
+token is shown 6 frames apart and 2.1 times when shown 1 apart; for
+`w14` 4.8 and 5.3 times. If that holds over the videos it is a use the
+paper can name: a map of what moves that does not depend on the frame
+rate. Built: `run pointtrack-still`.
+
+**What is run.** Lone tokens only, the labels of the test (DAVIS at
+every frame, RoboTAP at every 12th).
+- **Still label:** a label whose point stays within 0.5 px (of the 256
+  px square) of its place at frame s in each of the frames s + 1, s + 2,
+  s + 4 and s + 6; that starts at a frame at which a moving label of the
+  video starts, so the encoder is shown nothing it is not shown in the
+  test and its work is the same; and whose patch holds at that frame no
+  label of a point that is not still. Labels between 0.5 and 2 px are in
+  neither group.
+  At most 400 still labels are kept per video, spread evenly over
+  them in the order of the labels (by frame, then by point): a robot
+  video has many times more still labels than moving ones, each row
+  holds five feature vectors in memory, and the numbers are means per
+  video.
+- **Readouts:** the test's own, fitted on the moving labels only (the
+  moving rows get the answers the test gave them: tested to 1e-4). Every
+  row is answered by the readouts fitted on the folds its video is not
+  in. Each token is also answered with its first frame shown twice.
+- **Numbers,** for the readout fitted at 6 frames, each a mean over
+  videos of one number per video with an interval from resampling
+  videos. *Separation:* the video's mean answer on its moving rows less
+  that on its still rows, in octaves, at each pair shown. *Change:* the
+  separation shown 1 frame apart less the separation shown 6 apart.
+  *Same point:* the same inside points that have rows of both kinds at
+  other frames (an object that sits and is then moved), where what the
+  surface looks like is the same on both sides. *Ranked above:* the
+  share of (moving row, still row) of a video in which the moving row is
+  answered higher. *First frame twice:* the separation when neither
+  kind of token is shown any motion, which is what the look of the
+  patches alone gives.
+- **Why two controls for appearance.** Moving labels sit on objects and
+  grippers, still ones mostly on background. A separation that does not
+  change with the interval is what a code per unit of time gives, and
+  also what a code of "this looks like a thing that moves" gives. The
+  change with the interval is free of this (appearance is the same at
+  every interval); the level is not. The same-point number and the
+  first frame twice are the checks of the level.
+- **Models:** Meta, `w12`, `w9`, `w14` at epoch 90, and `w14` seed 1239
+  at epoch 30 (another training run). About 6 minutes a model and
+  dataset by the time of the figure export, an hour in all, not timed.
+- Tests: 5 new (92 in `test_pointtrack.py`); 33 deliberate breaks, 33
+  caught.
+
+**Predictions (RoboTAP, readout fitted at 6 frames), written before the
+run and pushed before the command is given.** The ranges lean on the
+one frame above and on the shares of check 3.
+1. **Still rows do not answer to the interval:** their answer shown 1
+   apart is within 0.4 octaves of their answer shown 6 apart, for every
+   model (frame: Meta −0.12, `w14` +0.23).
+2. **Separation shown 6 apart:** at least 1 octave for every model
+   (frame: 2.2 for both).
+3. **Change of the separation, 6 apart to 1:** Meta −0.8 to −1.8
+   (frame −1.13). `w12` and `w9` −0.5 to −1.8 (no frame; their shares
+   are 0.67 to 0.90). `w14` at epoch 90 and seed 1239 within ±0.4
+   (frame +0.15).
+4. **Same point:** where 10 videos or more have such points, its change
+   has the sign of 3 and lies within 0.5 octaves of it, for each model.
+5. **Ranked above, shown 1 apart:** `w14` higher than Meta by 0.03 or
+   more. Shown 6 apart: within 0.05 of each other.
+6. **First frame twice.** Meta answers its moving rows at least 1
+   octave lower than shown 6 apart (a displacement code shown no
+   displacement). `w14` at least 0.5 lower: the least sure line here,
+   there is no earlier number for it. The separation with the first
+   frame twice is under 0.5 octaves for both.
+
+**What will be claimed, and when not.** "On these videos `w14` puts
+moving points above still ones by an amount that does not depend on the
+frame interval, and the released model does not" is claimed for a
+dataset if all four hold: Meta's change is below −0.5 with its interval
+below 0; the change of `w14` at epoch 90 is within ±0.5; the two
+intervals do not overlap; and `w14`'s separation with the first frame
+twice is under half its separation shown 6 apart. If the last fails,
+`w14`'s separation is read as mostly the look of the patch and the
+claim is not made, whatever the change. Seed 1239 is reported beside
+it; if it falls outside ±0.5 that is said and the claim is limited to
+the run at epoch 90. **DAVIS** is read by the same rule only if 10
+videos or more have still rows (the camera moves in many of them);
+otherwise its numbers are given and not read. No number is predicted
+for DAVIS.
+
 ### 2026-12-15, later: a third outside review (the form of the paper), weighed against the source
 
 The review read a compiled PDF of the paper (16 pages) and asked for an

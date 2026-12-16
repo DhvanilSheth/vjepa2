@@ -834,6 +834,82 @@ def run_pointtrack_rows(args):
     return reports
 
 
+def run_pointtrack_still(args):
+    """Moving against still, on the lone tokens of R3: the test's readouts,
+    fitted on the moving labels as in the test, also answer the labels of
+    points that do not move (`pointtrack.still_labels`), and each token with
+    its first frame shown twice.  Writes the report and, per row, the answers."""
+    data, fold, order, order_check, videos, counts = _point_labels(args)
+    both, n_still = [], 0
+    for name, labels in videos:
+        record = data[name]
+        height, width = record["video"].shape[1:3]
+        still = pointtrack.still_labels(record["points"], record["occluded"], width, height, args.size, order, labels)
+        n_still += int(still.sum())
+        both.append((name, {**labels, "moving": labels["moving"] | still}))
+    logger.info(f"still labels in all: {n_still} (under {pointtrack.STILL_MOVE} px in every frame shown)")
+    if n_still == 0:
+        raise SystemExit("no still label at a frame the test encodes: nothing to compare")
+    encoder, geometry, stem, device = load_encoder(args, args.size)
+    if geometry["tubelet_size"] != realvideo.TUBELET or geometry["patch_size"] != args.patch_size:
+        raise SystemExit(f"this test needs tubelets of {realvideo.TUBELET} frames and patches of {args.patch_size} px")
+    timed = bool(getattr(encoder, "takes_frame_times", False))
+    dtype = tracking.DTYPES[args.dtype]
+
+    @torch.no_grad()
+    def student(clip, times):
+        return tracking.encode(encoder, clip, times, dtype)
+
+    def load(video):
+        return pointtrack.square_frames(data[video]["video"], args.size).to(device)
+
+    start = time.time()
+    collected = pointtrack.collect(
+        student, both, load, timed, (args.size // args.patch_size) ** 2, args.batch_size, log=logger.info,
+        layouts=("alone",),
+    )  # fmt: skip
+    rows = collected["alone"]
+    # a row is of a moving label (2 px or more) or of a still one (under 0.5 px): nothing lies between
+    rows["still"] = np.hypot(rows["dx"], rows["dy"]) < pointtrack.MIN_MOVE
+    row_fold = np.array([fold[collected["videos"][v]] for v in rows["video"]])
+    answers = pointtrack.still_answers(rows, row_fold)
+    report = {
+        "settings": {
+            "checkpoint": args.checkpoint if args.run else None,
+            "dtype": args.dtype,
+            "tapvid": os.path.abspath(args.tapvid),
+            "max_videos": args.max_videos,
+            "labels_at_every_nth_frame": args.every,
+            "size": args.size,
+            "min_move_px": pointtrack.MIN_MOVE,
+            "point_order": order,
+            "takes_frame_times": timed,
+            "bootstrap_draws": 1000,
+            **geometry,
+        },
+        **pointtrack.still_report(rows, answers, seed=args.seed),
+        "seconds": time.time() - start,
+    }
+    for line in pointtrack.format_still(report).split("\n"):
+        logger.info(line)
+    stem += "_still"
+    if args.every > 1:
+        stem += f"_every{args.every}"
+    if args.max_videos:
+        stem += f"_first{args.max_videos}"
+    if args.tag:
+        stem += f"_{args.tag}"
+    path = write_report(args, "pointtrack", stem, without_nan(report))
+    np.savez_compressed(
+        path.replace(".json", "_rows.npz"),
+        videos=np.array(collected["videos"]),
+        fold=row_fold.astype(np.int8),
+        answers=answers,  # [rows, fitted pair, each pair and then the first frame twice], log2 px
+        **{key: rows[key] for key in ("video", "point", "frame", "dx", "dy", "still")},
+    )
+    return report
+
+
 def run_pointtrack_figure(args):
     """One frame for a figure of R3: a video and a frame drawn at random
     (`pointtrack.figure_sample`), and on every token of that frame the answer
@@ -1542,6 +1618,18 @@ def build_parser():
         help="frames between the tokens of the past clip, in pairs: 2 is an even frame rate, 1 shows each frame twice",
     )
     p.set_defaults(fn=run_pointtrack)
+
+    p = sub.add_parser("pointtrack-still", help="R3, lone tokens: the readouts' answers on points that do not move")
+    common(p)
+    p.add_argument("--tapvid", required=True, help="a TAP-Vid file, or a folder `tapvid.py --unpack` wrote")
+    p.add_argument("--every", type=int, default=1, help="as for pointtrack: labels that start at every Nth frame")
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--patch-size", type=int, default=16)
+    p.add_argument("--batch-size", type=int, default=8)
+    p.add_argument("--max-videos", type=int, help="first N videos by name (a quick check)")
+    p.add_argument("--tag", help="added to the name of the files written")
+    p.add_argument("--point-order", choices=("xy", "yx"), help="only used when the check on the pixels cannot tell")
+    p.set_defaults(fn=run_pointtrack_still)
 
     p = sub.add_parser("pointtrack-figure", help="one frame of R3 for a figure: the readout's answer on every token")
     common(p)

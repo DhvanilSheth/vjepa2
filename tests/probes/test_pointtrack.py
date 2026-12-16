@@ -1739,6 +1739,195 @@ class Figure(unittest.TestCase):
             pointtrack.dense_answers(rows, fold % 2, 3, dense)
 
 
+def _with_still_points(data):
+    """`_moving_patch_file` with three more points per video that never move:
+    two on the background above and below the band the square slides in, and
+    one inside that band, in patches the points of the square pass through."""
+    out = {}
+    for name, record in data.items():
+        n_frames = record["points"].shape[1]
+        fixed = np.array([[70.0, 8.0], [90.0, 88.0], [75.0, 50.0]]) / np.array([160.0, 96.0])
+        still = np.repeat(fixed[:, None], n_frames, axis=1).astype(np.float32)
+        out[name] = {
+            "points": np.concatenate([record["points"], still]),
+            "occluded": np.concatenate([record["occluded"], np.zeros((3, n_frames), dtype=bool)]),
+            "video": record["video"],
+        }
+    return out
+
+
+def _still_table(seed=0, n_videos=12):
+    """Rows and answers in which a row's answer is what its point looks like
+    plus a table by kind: moving[fitted, shown] or still[fitted, shown]."""
+    rng = np.random.default_rng(seed)
+    moving_table, still_table = rng.normal(3.0, 1.0, (4, 5)), rng.normal(1.0, 0.3, (4, 5))
+    video, point, still, looks = [], [], [], []
+    for v in range(n_videos):
+        look = rng.normal(0.0, 0.5, 9)
+        for k in range(9):  # points 0-2 only move, 3-5 do both (not in videos 0 and 1), 6-8 are only still
+            kinds = [False] * 4 if k < 3 else [False, False, True, True, True] if k < 6 else [True] * 3
+            if v == 0 and k >= 3:
+                continue  # a video with no still row
+            if v == 1 and 3 <= k < 6:
+                kinds = [False, False]  # a video with still rows and no point of both kinds
+            for kind in kinds:
+                video.append(v), point.append(k), still.append(kind), looks.append(look[k])
+    rows = {"video": np.array(video), "point": np.array(point), "still": np.array(still)}
+    answers = np.where(rows["still"][:, None, None], still_table, moving_table) + np.array(looks)[:, None, None]
+    return rows, answers.astype(np.float32), moving_table, still_table, np.array(looks)
+
+
+class MovingAgainstStill(unittest.TestCase):
+    def test_a_still_label_stays_put_in_every_frame_shown_in_a_patch_of_its_own(self):
+        n_frames = 20
+        at = lambda x, y: np.tile(np.array([[x, y]], dtype=np.float64), (n_frames, 1))  # noqa: E731
+        k = np.arange(n_frames)[:, None]
+        tracks = [
+            at(8, 8) + [0.03, 0.0] * k,  # 0: drifts 0.18 px in 6 frames: still
+            at(40, 8) + [1.0, 0.0] * k,  # 1: moves 6 px in 6 frames
+            at(8, 40) + [0.2, 0.0] * k,  # 2: 1.2 px in 6 frames: neither still nor moving
+            at(44, 12) + [0.0, 0.0] * k,  # 3: still, but in the patch point 1 starts in
+            at(40, 40) + np.where(k % 6 == 2, 3.0, 0.0) * [1.0, 0.0],  # 4: back where it was 6 frames on, not in between
+            at(9, 42) + [0.0, 0.0] * k,  # 5: still, in the patch of point 2
+            at(56, 56) + [0.0, 0.0] * k,  # 6: still
+        ]
+        points = np.stack(tracks) / 64.0  # shares of a 64 x 64 frame
+        occluded = np.zeros(points.shape[:2], dtype=bool)
+        labels = pointtrack.labels_of(points, occluded, 64, 64, 64, 16)
+        self.assertEqual(set(labels["point"][labels["moving"]]), {1})
+        still = pointtrack.still_labels(points, occluded, 64, 64, 64, "xy", labels)
+        of = lambda point: still[labels["point"] == point]  # noqa: E731
+        self.assertTrue(of(0).all() and of(6).all())
+        self.assertFalse(of(1).any() or of(2).any() or of(5).any())
+        # point 3 shares the patch of point 1 until point 1 leaves it, after 8 frames
+        frames_3 = labels["frame"][labels["point"] == 3]
+        np.testing.assert_array_equal(of(3), frames_3 >= 8)
+        # point 4 is away at every 6th frame: at s itself, or at s + 1, s + 2, s + 4 or s + 6, unless s is 3 or 5 after one
+        frames_4 = labels["frame"][labels["point"] == 4]
+        np.testing.assert_array_equal(of(4), np.isin(frames_4 % 6, [3, 5]))
+        # a looser bound takes in point 2 and, with it, point 5 of the same patch
+        loose = pointtrack.still_labels(points, occluded, 64, 64, 64, "xy", labels, most=1.5)
+        self.assertTrue(loose[labels["point"] == 2].all() and loose[labels["point"] == 5].all())
+        # of more than are kept, the ones kept are spread evenly over them, first and last included
+        every = np.flatnonzero(still)
+        for keep in (2, 5, len(every) - 1):
+            fewer = np.flatnonzero(pointtrack.still_labels(points, occluded, 64, 64, 64, "xy", labels, keep=keep))
+            self.assertEqual(len(fewer), keep)
+            self.assertTrue(set(fewer) <= set(every) and fewer[0] == every[0] and fewer[-1] == every[-1])
+            self.assertLessEqual(np.diff(np.searchsorted(every, fewer)).max() - np.diff(np.searchsorted(every, fewer)).min(), 1)
+        for keep in (len(every), len(every) + 3):
+            np.testing.assert_array_equal(pointtrack.still_labels(points, occluded, 64, 64, 64, "xy", labels, keep=keep), still)
+        # only at frames at which a moving label of the test starts
+        thinned = {**labels, "moving": labels["moving"] & (labels["frame"] % 4 == 0)}
+        still = pointtrack.still_labels(points, occluded, 64, 64, 64, "xy", thinned)
+        self.assertEqual(set(labels["frame"][still]), {0, 4, 8, 12})
+        self.assertFalse(pointtrack.still_labels(points, occluded, 64, 64, 64, "xy", {**labels, "moving": labels["moving"] & False}).any())
+
+    def test_still_rows_are_answered_by_the_readouts_of_the_test(self):
+        rows, fold = _figure_rows()
+        rng = np.random.default_rng(5)
+        rows["x"][pointtrack.STATIC] = rng.normal(size=rows["x"][6].shape).astype(np.float32)
+        _, prediction = pointtrack.analyse(rows, fold, n_boot=2)
+        # three still rows per video, with features of their own, put before the moving rows of the video
+        extra = np.repeat(np.arange(10), 3)
+        order = np.argsort(np.concatenate([extra, rows["video"]]), kind="stable")
+        merged = {key: np.concatenate([np.zeros(30, dtype=rows[key].dtype), rows[key]])[order] for key in ("point", "frame", "dx", "dy")}
+        merged["video"] = np.concatenate([extra, rows["video"]])[order].astype(np.int32)
+        merged["still"] = np.concatenate([np.ones(30, dtype=bool), np.zeros(len(rows["video"]), dtype=bool)])[order]
+        quiet = {pair: rng.normal(size=(30, 6)).astype(np.float32) for pair in rows["x"]}
+        merged["x"] = {pair: np.concatenate([quiet[pair], rows["x"][pair]])[order] for pair in rows["x"]}
+        answers = pointtrack.still_answers(merged, merged["video"] % pointtrack.N_FOLDS)
+        self.assertEqual(answers.shape, (len(order), 4, 5))
+        self.assertTrue(np.isfinite(answers).all())
+        # the moving rows get the answers the test gives them
+        np.testing.assert_allclose(answers[~merged["still"]][:, :, :4], prediction, atol=1e-5)
+        # the still rows, and the first frame twice, get those of the readouts their video is held out of
+        for video in (0, 7):
+            dense = {pair: quiet[pair][extra == video] for pair in pointtrack.PAIR_FRAMES}
+            expected = pointtrack.dense_answers(rows, fold, video, dense)  # [fitted, shown, rows]
+            got = answers[merged["still"] & (merged["video"] == video)]
+            np.testing.assert_allclose(got[:, :, :4], expected.transpose(2, 0, 1), atol=1e-5)
+            twice = {pair: rows["x"][pointtrack.STATIC][rows["video"] == video] for pair in pointtrack.PAIR_FRAMES}
+            expected = pointtrack.dense_answers(rows, fold, video, twice)
+            got = answers[~merged["still"] & (merged["video"] == video)]
+            np.testing.assert_allclose(got[:, :, 4], expected.transpose(2, 0, 1)[:, :, 0], atol=1e-5)
+
+    def test_the_report_is_means_over_videos_of_each_videos_own_numbers(self):
+        rows, answers, moving_table, still_table, looks = _still_table()
+        report = pointtrack.still_report(rows, answers, n_boot=200)
+        self.assertEqual(report["shown"], ["1", "2", "4", "6", "first frame twice"])
+        self.assertEqual(
+            report["counts"],
+            {
+                "videos": 12, "moving_rows": 12 * 12 + 6 * 11, "still_rows": 9 * 10 + 9 * 11,
+                "videos_with_still_rows": 11, "points_moving_and_still": 30, "videos_with_such_points": 10,
+            },
+        )  # fmt: skip
+        still, video = rows["still"], rows["video"]
+        value = lambda name, q, p: report["fitted"][str(pointtrack.PAIR_FRAMES[q])][name][p]  # noqa: E731
+        for q, p in ((0, 0), (3, 0), (3, 3), (1, 4)):
+            # what the points look like is the same on both sides of a point that is both: only the tables are left
+            entry = value("same_point", q, p)
+            self.assertAlmostEqual(entry["value"], moving_table[q, p] - still_table[q, p], places=4)
+            self.assertAlmostEqual(entry["high"] - entry["low"], 0.0, places=4)
+            self.assertEqual(entry["groups"], 10)
+            # over all the rows it is not: each video's own mean of each kind, then the mean over videos
+            per_video = [
+                (looks[(video == v) & ~still].mean(), looks[(video == v) & still].mean()) for v in range(1, 12)
+            ]
+            self.assertAlmostEqual(value("moving", q, p)["value"], moving_table[q, p] + np.mean([m for m, _ in per_video]), places=4)
+            self.assertAlmostEqual(value("still", q, p)["value"], still_table[q, p] + np.mean([s for _, s in per_video]), places=4)
+            self.assertAlmostEqual(
+                value("separation", q, p)["value"], moving_table[q, p] - still_table[q, p] + np.mean([m - s for m, s in per_video]), places=4
+            )
+            self.assertEqual(value("separation", q, p)["groups"], 11)
+            self.assertLess(value("separation", q, p)["low"], value("separation", q, p)["high"])
+            ranked = []
+            for v in range(1, 12):
+                a, b = answers[(video == v) & ~still, q, p], answers[(video == v) & still, q, p]
+                ranked.append(np.mean([1.0 if x > y else 0.5 if x == y else 0.0 for x in a for y in b]))
+            self.assertAlmostEqual(value("ranked_above", q, p)["value"], float(np.mean(ranked)), places=6)
+        for q in range(4):
+            fitted = report["fitted"][str(pointtrack.PAIR_FRAMES[q])]
+            self.assertEqual(len(fitted["above_itself"]), 4)
+            for p in range(4):
+                # every video's moving rows, the video without a still row too: what a point looks like cancels
+                self.assertAlmostEqual(fitted["above_itself"][p]["value"], moving_table[q, p] - moving_table[q, 4], places=4)
+                self.assertEqual(fitted["above_itself"][p]["groups"], 12)
+                expected = (moving_table[q, p] - still_table[q, p]) - (moving_table[q, 3] - still_table[q, 3])
+                for name in ("separation", "same_point"):
+                    self.assertAlmostEqual(fitted["change"][name][p]["value"], expected, places=4)
+                self.assertAlmostEqual(fitted["change"]["still"][p]["value"], still_table[q, p] - still_table[q, 3], places=4)
+                self.assertAlmostEqual(fitted["change"]["moving"][p]["value"], moving_table[q, p] - moving_table[q, 3], places=4)
+            self.assertEqual(set(fitted["change"]), set(pointtrack.STILL_PARTS))
+        with self.assertRaisesRegex(ValueError, "first frame twice"):
+            pointtrack.still_report(rows, answers[:, :, :4])
+
+    def test_ties_count_half_and_the_text_names_what_is_too_small_to_read(self):
+        rows = {"video": np.repeat(np.arange(3), 4), "point": np.tile([0, 1, 2, 3], 3), "still": np.tile([False, False, True, True], 3)}
+        answers = np.zeros((12, 4, 5), dtype=np.float32)
+        answers[~rows["still"]] = 2.0
+        answers[::4] = 0.0  # one moving row of each video ties with both still rows
+        answers[:, :, 0] += np.where(rows["still"], 0.0, -1.0)[:, None]  # shown 1 frame apart, moving rows answer an octave less
+        report = pointtrack.still_report(rows, answers, n_boot=50)
+        self.assertAlmostEqual(report["fitted"]["6"]["ranked_above"][3]["value"], 0.75)
+        self.assertAlmostEqual(report["fitted"]["6"]["ranked_above"][0]["value"], 0.5)  # one row above, one below
+        self.assertAlmostEqual(report["fitted"]["6"]["change"]["separation"][0]["value"], -1.0)
+        self.assertEqual(report["counts"]["points_moving_and_still"], 0)
+        text = pointtrack.format_still(report)
+        self.assertIn("6 moving rows in 3 videos; 6 still rows", text)
+        self.assertIn("answer at moving, px: 1.0 | 2.0 | 2.0 | 2.0 | 2.0", text)
+        self.assertIn("answer at still, px: 1.0 | 1.0 | 1.0 | 1.0 | 1.0", text)
+        self.assertIn("separation, octaves: +0.00 [+0.00, +0.00] | +1.00 [+1.00, +1.00]", text)
+        self.assertIn("same point moving and still, octaves: n/a | n/a", text)
+        self.assertIn("moving ranked above still, share: 0.50 [0.50, 0.50] | 0.75 [0.75, 0.75]", text)
+        self.assertIn("change from 6 frames apart to 1: moving -1.00 [-1.00, -1.00]; still +0.00 [+0.00, +0.00]; separation -1.00", text)
+        self.assertIn("by the pair the readout is fitted at: 1: -1.00 [-1.00, -1.00]; 2: -1.00", text)
+        self.assertIn("fewer than 10 videos is given and not read", text)
+        rows, answers, *_ = _still_table()
+        self.assertNotIn("not read", pointtrack.format_still(pointtrack.still_report(rows, answers, n_boot=20)))
+
+
 class Command(unittest.TestCase):
     def _run(self, root, extra=(), data=None, size="32", encoder=None):
         path = root / "tapvid.pkl"
@@ -1765,6 +1954,62 @@ class Command(unittest.TestCase):
         ]  # fmt: skip
         with mock.patch.object(run, "load_encoder", load_encoder):
             return run.main(argv)
+
+    def _still(self, root, extra=(), size="64"):
+        def load_encoder(args, resolution, frames_per_clip=16):
+            return _FirstAndSecond(), {"patch_size": 16, "tubelet_size": 2}, "run_latest", torch.device("cpu")
+
+        argv = [
+            "pointtrack-still", "--run", str(root / "run"), "--tapvid", str(root / "tapvid.pkl"),
+            "--out", str(root / "out"), "--size", size, "--batch-size", "4", *extra,
+        ]  # fmt: skip
+        with mock.patch.object(run, "load_encoder", load_encoder):
+            return run.main(argv)
+
+    def test_the_still_command_answers_still_points_with_the_readouts_of_the_test(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            data = _with_still_points(_moving_patch_file(n_frames=60))
+            self._run(root, ["--layouts", "alone"], data=data, size="64")
+            with np.load(root / "out" / "g0_pointtrack_run_latest_alone_rows.npz") as saved:
+                test = {key: saved[key] for key in saved.files}
+            report = self._still(root)
+            with open(root / "out" / "g0_pointtrack_run_latest_still.json") as handle:
+                self.assertEqual(json.load(handle)["counts"], report["counts"])
+            with np.load(root / "out" / "g0_pointtrack_run_latest_still_rows.npz") as saved:
+                rows = {key: saved[key] for key in saved.files}
+            moving = ~rows["still"]
+            # the moving rows are the rows of the test, in its order, with its answers
+            for key in ("video", "point", "frame", "dx", "dy"):
+                np.testing.assert_array_equal(rows[key][moving], test[f"alone_{key}"])
+            np.testing.assert_array_equal(rows["videos"], test["videos"])
+            np.testing.assert_allclose(rows["answers"][moving][:, :, :4], test["alone_prediction"], atol=1e-4)
+            self.assertEqual(rows["answers"].shape[1:], (4, 5))
+            self.assertTrue(np.isfinite(rows["answers"]).all())
+            # the still rows are of the three points added, never of a point of the square
+            self.assertEqual(set(rows["point"][rows["still"]]), {5, 6, 7})
+            self.assertTrue((np.hypot(rows["dx"], rows["dy"])[rows["still"]] == 0).all())
+            self.assertEqual(report["counts"]["still_rows"], int(rows["still"].sum()))
+            self.assertEqual(report["counts"]["moving_rows"], len(test["alone_video"]))
+            self.assertEqual(report["counts"]["points_moving_and_still"], 0)
+            # the two on the background are still at every frame of the test; the one in the band only
+            # at frames at which no point of the square is in its patch
+            per_point = [int((rows["still"] & (rows["point"] == k)).sum()) for k in (5, 6, 7)]
+            self.assertEqual(per_point[0], per_point[1])
+            self.assertTrue(0 < per_point[2] < per_point[0])
+            frames_of_test = {(v, f) for v, f in zip(test["alone_video"], test["alone_frame"])}
+            self.assertEqual(per_point[0], len(frames_of_test))
+            self.assertTrue({(v, f) for v, f in zip(rows["video"][rows["still"]], rows["frame"][rows["still"]])} <= frames_of_test)
+            # at every Nth frame, and a quick check, write files of their own
+            thinned = self._still(root, ["--every", "4", "--tag", "x"])
+            self.assertTrue((root / "out" / "g0_pointtrack_run_latest_still_every4_x.json").exists())
+            self.assertLess(thinned["counts"]["still_rows"], report["counts"]["still_rows"])
+            with np.load(root / "out" / "g0_pointtrack_run_latest_still_every4_x_rows.npz") as saved:
+                self.assertTrue((saved["frame"] % 4 == 0).all())
+            with self.assertRaisesRegex(SystemExit, "no still label"):
+                with open(root / "tapvid.pkl", "wb") as handle:
+                    pickle.dump(_moving_patch_file(n_frames=60), handle)
+                self._still(root)
 
     def test_the_figure_command_writes_one_drawn_frame_with_the_tests_own_answers(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
