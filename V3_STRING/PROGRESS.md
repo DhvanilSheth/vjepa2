@@ -1077,10 +1077,30 @@ features are far from the shape SIGReg pushes toward (isotropy reading about
     frame rate or a time.
   - Our teacher is frozen, not a moving average. The nearest published
     form is a frozen teacher (SALT, ICLR 2026; title seen, not read).
-  - **Not done:** the released LeVJEPA model has not been put through
-    the pair test or the point-track test. Its frame tokens see earlier
-    frames only, so the token to read is at the later frame; to be
-    agreed before any code.
+  - **Built 2026-12-16, not run:** the point-track commands
+    (`pointtrack`, `pointtrack-still`, `pointtrack-figure`) take
+    `--levjepa`. The later frame's token of each pair is read, at the
+    patch of the first frame; whether the first frame sees the second is
+    measured and written into the report. Predictions and the rule for
+    the claim are in protocol §11, pushed before the run. The reading
+    against the teacher (R1, R2) does not apply: it needs the teacher
+    the run started from.
+
+**What an encoder must give to be tested here** (so that V-JEPA,
+LeVJEPA and, later, CleanJepa go through the same code):
+
+| | V-JEPA 2.1 and our runs | LeVJEPA | CleanJepa (later) |
+|---|---|---|---|
+| loaded by | `tracking.load_probe_encoder` (`--released`, `--run`) | `external.load_levjepa` (`--levjepa`) | needs a loader that returns the same two things |
+| call | `encoder(clip [B, 3, T, H, W])`, plus `frame_times` if it has `takes_frame_times` | the same, no times | the same |
+| output | `[B, tokens, D]` in (time, row, column) order | the same, summary token removed | the same |
+| geometry | patches of 16 px, tokens of 2 frames | patches of 16 px, tokens of 1 frame | either |
+| token read for a pair of frames | the pair's own | the later frame's | by the same rule |
+| time, if trained with it | rotary position in seconds and the interval embedding | not built: its rotary time coordinate is by index, which is where seconds would go | not looked at |
+| target at a fixed interval | a frozen copy of the released encoder | not built: no teacher exists, and agreeing across intervals alone can be met by dropping motion | not looked at |
+
+The tests are the part that works with both today. The training side
+for an encoder without a teacher is not designed.
 
 ### 8.5 Papers and code read
 

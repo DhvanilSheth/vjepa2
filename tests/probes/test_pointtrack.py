@@ -8,6 +8,7 @@
 pointtrack.py), on stand-in encoders and hand-made rows whose answers are
 known."""
 
+import argparse
 import json
 import os
 import pickle
@@ -1653,6 +1654,28 @@ class _FirstAndSecond(torch.nn.Module):
         return torch.stack([first, second], dim=-1).reshape(len(clip), -1, 2)
 
 
+class _EachFrame(torch.nn.Module):
+    """One token per patch of every FRAME, in (frame, row, column) order: the
+    mean grey of the patch in the frame before (in its own, for the first
+    frame) and in its own.  A frame sees no later frame, and the token of the
+    second frame of a pair is the token `_FirstAndSecond` gives for the pair."""
+
+    def forward(self, clip):
+        gray = F.avg_pool2d(clip.mean(dim=1), PATCH)  # [b, T, h, w]
+        before = torch.cat([gray[:, :1], gray[:, :-1]], dim=1)
+        return torch.stack([before, gray], dim=-1).reshape(len(clip), -1, 2)
+
+
+class _EachFrameSeeingAhead(torch.nn.Module):
+    """As `_EachFrame`, but a token holds the frame AFTER its own (its own, for
+    the last frame): the first frame of a pair sees the second."""
+
+    def forward(self, clip):
+        gray = F.avg_pool2d(clip.mean(dim=1), PATCH)
+        after = torch.cat([gray[:, 1:], gray[:, -1:]], dim=1)
+        return torch.stack([gray, after], dim=-1).reshape(len(clip), -1, 2)
+
+
 def _dot_file(order="xy", n_videos=6, n_frames=56, seed=0):
     """A TAP-Vid-like table of 480 x 854 videos: one white blob on black moves
     on a straight line inside the middle of the frame, and the one point of
@@ -1928,14 +1951,80 @@ class MovingAgainstStill(unittest.TestCase):
         self.assertNotIn("not read", pointtrack.format_still(pointtrack.still_report(rows, answers, n_boot=20)))
 
 
+class TokensPerFrame(unittest.TestCase):
+    def test_the_later_frame_of_every_pair_is_kept(self):
+        for n_frames in (2, 16):
+            clip = torch.rand(3, 3, n_frames, 2 * PATCH, 3 * PATCH)
+            kept = pointtrack.later_frame_tokens(_EachFrame()(clip), n_frames, 6)
+            self.assertEqual(tuple(kept.shape), (3, n_frames // 2 * 6, 2))
+            torch.testing.assert_close(kept, _FirstAndSecond()(clip))
+        # by number: frame f, patch p is token f * P + p, and frames 1, 3, ... are kept
+        numbered = torch.arange(2 * 4 * 6, dtype=torch.float32).reshape(2, 4 * 6, 1)
+        kept = pointtrack.later_frame_tokens(numbered, 4, 6)
+        self.assertEqual(kept[0, :, 0].tolist(), [*range(6, 12), *range(18, 24)])
+        self.assertEqual(kept[1, :, 0].tolist(), [*range(30, 36), *range(42, 48)])
+
+    def test_what_is_not_a_token_per_patch_of_every_frame_is_refused(self):
+        features = torch.zeros(2, 4 * 6, 5)
+        for n_frames, tokens in ((3, 8), (1, 24), (0, 6), (4, 5), (2, 6), (8, 6)):
+            with self.assertRaises(ValueError):
+                pointtrack.later_frame_tokens(features, n_frames, tokens)
+        with self.assertRaises(ValueError):
+            pointtrack.later_frame_tokens(features[0], 4, 6)
+
+    def test_whether_the_first_frame_sees_the_second_is_measured(self):
+        first, second, other = torch.rand(3, 3, 2 * PATCH, 2 * PATCH)
+        blind = pointtrack.change_with_the_later_frame(_EachFrame(), first, second, other, 4)
+        self.assertEqual(blind[0], 0.0)
+        self.assertGreater(blind[1], 0.0)
+        seeing = pointtrack.change_with_the_later_frame(_EachFrameSeeingAhead(), first, second, other, 4)
+        self.assertGreater(seeing[0], 0.0)
+        # nothing replaced, nothing moves
+        self.assertEqual(pointtrack.change_with_the_later_frame(_EachFrame(), first, second, second, 4), (0.0, 0.0))
+        # the share is of the tokens' own size: an encoder ten times as large reads the same
+        tenfold = pointtrack.change_with_the_later_frame(lambda clip: 10 * _EachFrame()(clip), first, second, other, 4)
+        self.assertAlmostEqual(tenfold[1], blind[1], places=5)
+        with self.assertRaises(ValueError):  # an encoder with a token per pair has no first frame's tokens
+            pointtrack.change_with_the_later_frame(_FirstAndSecond(), first, second, other, 4)
+
+
+    def test_patches_of_another_size_and_tokens_of_other_lengths_are_refused(self):
+        args = argparse.Namespace(patch_size=16, size=64, dtype="float32")
+        for geometry in ({"patch_size": 8, "tubelet_size": 2}, {"patch_size": 8, "tubelet_size": 1},
+                         {"patch_size": 16, "tubelet_size": 4}, {"patch_size": 16, "tubelet_size": 0}):  # fmt: skip
+            with self.assertRaises(SystemExit):
+                run._pair_student(_EachFrame(), geometry, args)
+        student, raw = run._pair_student(_FirstAndSecond(), {"patch_size": 16, "tubelet_size": 2}, args)
+        self.assertIsNone(raw)
+        clip = torch.rand(2, 3, 2, 64, 64)
+        torch.testing.assert_close(student(clip, None), _FirstAndSecond()(clip))
+        student, raw = run._pair_student(_EachFrame(), {"patch_size": 16, "tubelet_size": 1}, args)
+        torch.testing.assert_close(student(clip, None), _FirstAndSecond()(clip))
+        torch.testing.assert_close(raw(clip), _EachFrame()(clip))
+
+        class Timed(_EachFrame):  # a token per frame and a clock: the times must reach it
+            takes_frame_times = True
+
+            def forward(self, clip, frame_times):
+                self.told = frame_times
+                return super().forward(clip)
+
+        timed = Timed()
+        student, _ = run._pair_student(timed, {"patch_size": 16, "tubelet_size": 1}, args)
+        times = torch.tensor([[0.0, 0.25], [0.0, 1 / 24]])
+        torch.testing.assert_close(student(clip, times), _FirstAndSecond()(clip))
+        torch.testing.assert_close(timed.told, times)
+
+
 class Command(unittest.TestCase):
-    def _run(self, root, extra=(), data=None, size="32", encoder=None):
+    def _run(self, root, extra=(), data=None, size="32", encoder=None, tubelet=2):
         path = root / "tapvid.pkl"
         with open(path, "wb") as handle:
             pickle.dump(data if data is not None else _moving_patch_file(n_frames=60), handle)
 
         def load_encoder(args, resolution, frames_per_clip=16):
-            return encoder or _FirstAndSecond(), {"patch_size": 16, "tubelet_size": 2}, "run_latest", torch.device("cpu")
+            geometry = {"patch_size": 16, "tubelet_size": tubelet}
+            return encoder or _FirstAndSecond(), geometry, "run_latest", torch.device("cpu")
 
         argv = [
             "pointtrack", "--run", str(root / "run"), "--tapvid", str(path), "--out", str(root / "out"),
@@ -1944,9 +2033,10 @@ class Command(unittest.TestCase):
         with mock.patch.object(run, "load_encoder", load_encoder):
             return run.main(argv)
 
-    def _figure(self, root, extra=(), size="32"):
+    def _figure(self, root, extra=(), size="32", encoder=None, tubelet=2):
         def load_encoder(args, resolution, frames_per_clip=16):
-            return _FirstAndSecond(), {"patch_size": 16, "tubelet_size": 2}, "run_latest", torch.device("cpu")
+            geometry = {"patch_size": 16, "tubelet_size": tubelet}
+            return encoder or _FirstAndSecond(), geometry, "run_latest", torch.device("cpu")
 
         argv = [
             "pointtrack-figure", "--run", str(root / "run"), "--tapvid", str(root / "tapvid.pkl"),
@@ -1955,9 +2045,10 @@ class Command(unittest.TestCase):
         with mock.patch.object(run, "load_encoder", load_encoder):
             return run.main(argv)
 
-    def _still(self, root, extra=(), size="64"):
+    def _still(self, root, extra=(), size="64", encoder=None, tubelet=2):
         def load_encoder(args, resolution, frames_per_clip=16):
-            return _FirstAndSecond(), {"patch_size": 16, "tubelet_size": 2}, "run_latest", torch.device("cpu")
+            geometry = {"patch_size": 16, "tubelet_size": tubelet}
+            return encoder or _FirstAndSecond(), geometry, "run_latest", torch.device("cpu")
 
         argv = [
             "pointtrack-still", "--run", str(root / "run"), "--tapvid", str(root / "tapvid.pkl"),
@@ -1965,6 +2056,66 @@ class Command(unittest.TestCase):
         ]  # fmt: skip
         with mock.patch.object(run, "load_encoder", load_encoder):
             return run.main(argv)
+
+    def test_an_encoder_with_a_token_per_frame_is_read_at_the_later_frame_of_each_pair(self):
+        """`_EachFrame`'s later-frame token is `_FirstAndSecond`'s token, so every
+        command must write for it what it writes for `_FirstAndSecond`."""
+
+        def arrays(path):
+            with np.load(path) as saved:
+                return {key: saved[key] for key in saved.files}
+
+        def same(a, b):
+            self.assertEqual(sorted(a), sorted(b))
+            for key in a:
+                np.testing.assert_array_equal(a[key], b[key], err_msg=key)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            pair, frame = Path(tmp) / "pair", Path(tmp) / "frame"
+            data = _with_still_points(_moving_patch_file(n_frames=60))
+            reports = {}
+            for root, encoder, tubelet in ((pair, None, 2), (frame, _EachFrame(), 1)):
+                root.mkdir()
+                reports[root] = [
+                    self._run(root, data=data, size="64", encoder=encoder, tubelet=tubelet),
+                    self._still(root, encoder=encoder, tubelet=tubelet),
+                ]
+                self._figure(root, ["--min-points", "2"], size="64", encoder=encoder, tubelet=tubelet)
+            for name in (
+                "g0_pointtrack_run_latest_rows.npz",
+                "g0_pointtrack_run_latest_still_rows.npz",
+                "g0_pointtrack_run_latest_figure_seed0.npz",
+            ):
+                same(arrays(pair / "out" / name), arrays(frame / "out" / name))
+            for of_pairs, of_frames in zip(reports[pair], reports[frame]):
+                self.assertIsNone(of_pairs["settings"]["per_frame_tokens"])
+                record = of_frames["settings"]["per_frame_tokens"]
+                self.assertIn("later frame", record["token_read"])
+                self.assertEqual(record["first_frame_tokens_move_when_the_later_frame_is_replaced"], 0.0)
+                self.assertGreater(record["later_frame_tokens_move_when_the_later_frame_is_replaced"], 0.0)
+                self.assertEqual(of_frames["settings"]["tubelet_size"], 1)
+            def written(report, key):  # as the file holds it: a NaN is not equal to itself
+                return json.dumps(run.without_nan(report[key]), sort_keys=True)
+
+            for layout in ("clip", "alone", pointtrack.MOTION):
+                self.assertEqual(written(reports[pair][0], layout), written(reports[frame][0], layout))
+            for key in reports[pair][1]:  # the whole report of the still command but what names the encoder
+                if key not in ("settings", "seconds"):
+                    self.assertEqual(written(reports[pair][1], key), written(reports[frame][1], key))
+            self.assertIn("counts", reports[pair][1])
+            # an encoder that sees ahead is run all the same, and what it sees is on record
+            ahead = Path(tmp) / "ahead"
+            ahead.mkdir()
+            seen = self._run(
+                ahead, ["--layouts", "alone"], data=data, size="64", encoder=_EachFrameSeeingAhead(), tubelet=1
+            )
+            self.assertGreater(
+                seen["settings"]["per_frame_tokens"]["first_frame_tokens_move_when_the_later_frame_is_replaced"], 0.0
+            )
+            # tokens of any other number of frames are refused by each command
+            for command in (self._still, self._figure, self._run):  # `_run` last: it writes the file anew
+                with self.assertRaisesRegex(SystemExit, "tokens of 2 frames or of 1"):
+                    command(pair, tubelet=4)
 
     def test_the_still_command_answers_still_points_with_the_readouts_of_the_test(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):

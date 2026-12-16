@@ -416,6 +416,48 @@ def fold_of(names, n_folds=N_FOLDS):
 # --------------------------------------------------------------------------- #
 
 
+def later_frame_tokens(features, n_frames, tokens_per_step):
+    """The test's tokens from an encoder that gives one token per patch of
+    every FRAME, in (frame, row, column) order: [b, n_frames x P, D] ->
+    [b, n_frames / 2 x P, D], the tokens of the second frame of every pair of
+    frames fed.  The test reads one token per patch of a PAIR of frames, and
+    an encoder with tubelets of two frames gives exactly that.  Of the two
+    tokens such an encoder gives at a patch, the later frame's is the one
+    that can hold what moved: where a frame attends only to itself and to
+    earlier frames (LeVJEPA), the first frame's token has not seen the second
+    (`change_with_the_later_frame` measures it)."""
+    if n_frames < 2 or n_frames % 2:
+        raise ValueError(f"the test feeds pairs of frames: {n_frames} frames are not a number of pairs")
+    if features.ndim != 3 or features.shape[1] != n_frames * tokens_per_step:
+        raise ValueError(
+            f"features of shape {tuple(features.shape)} are not one token per patch of each of {n_frames} "
+            f"frames of {tokens_per_step} patches"
+        )
+    per_frame = features.reshape(len(features), n_frames, tokens_per_step, features.shape[2])
+    return per_frame[:, 1::2].reshape(len(features), (n_frames // 2) * tokens_per_step, features.shape[2])
+
+
+def change_with_the_later_frame(encode, first, second, other, tokens_per_step):
+    """For an encoder with one token per patch of every frame: how far the
+    tokens of (first, second) fed alone move when `second` is replaced by
+    `other`, as a share of the tokens' own mean size.  Returns (the first
+    frame's tokens, the second frame's).  The first is 0 for an encoder whose
+    frames attend only to earlier ones; the second must not be.
+
+    encode(clip [1, 3, 2, H, W]) -> [1, 2 x P, D]; the frames are [3, H, W]."""
+    shown = encode(torch.stack([first, second], dim=1)[None]).float()
+    swapped = encode(torch.stack([first, other], dim=1)[None]).float()
+    for out in (shown, swapped):
+        if out.ndim != 3 or out.shape[:2] != (1, 2 * tokens_per_step):
+            raise ValueError(f"features of shape {tuple(out.shape)} for two frames of {tokens_per_step} patches")
+    moved = []
+    for frame in (0, 1):
+        part = slice(frame * tokens_per_step, (frame + 1) * tokens_per_step)
+        size = float(shown[:, part].abs().mean())
+        moved.append(float((shown[:, part] - swapped[:, part]).abs().mean()) / size if size > 0 else float("nan"))
+    return moved[0], moved[1]
+
+
 def _checked(features, clips, steps, tokens_per_step):
     """The encoder's output, refused unless it is [clips, steps x tokens per
     time-step, D]: a token is picked by its number, so one token too many

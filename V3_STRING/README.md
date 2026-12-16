@@ -686,6 +686,13 @@ package. LeVJEPA has one token per frame (tubelet size 1) and was trained at
 token was trained directly, so its patch features are the open question this
 option exists to answer. The released weights are CC BY-NC 4.0.
 
+The point-track commands of the input-format study (`pointtrack`,
+`pointtrack-still`, `pointtrack-figure`) take `--levjepa` too. They read one
+token per patch of a pair of frames; for an encoder with one token per frame
+they read the later frame's, and write into the report how far the first
+frame's tokens move when the later frame is replaced (0 for an encoder whose
+frames see only earlier ones).
+
 ### 9.7 Regularisers on the loss (`loss.reg_type`)
 
 V-JEPA has no loss term that forbids collapse. LeJEPA's SIGReg and VISReg add

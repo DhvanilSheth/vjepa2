@@ -642,6 +642,58 @@ def _spread(values):
     return float(min(found)), float(max(found)), float(np.mean(found))
 
 
+def _pair_student(encoder, geometry, args):
+    """What the point-track commands feed: student(clip [b, 3, T, H, W], times)
+    -> one token per patch of every PAIR of frames.  An encoder with tubelets
+    of two frames gives that as it is.  An encoder with one token per frame
+    (LeVJEPA) gives two tokens a patch, and the later frame's is read
+    (`pointtrack.later_frame_tokens`).
+
+    Returns (student, raw): raw(clip) is the encoder's own output for an
+    encoder with one token per frame, and None otherwise."""
+    tubelet = geometry["tubelet_size"]
+    if geometry["patch_size"] != args.patch_size or tubelet not in (1, realvideo.TUBELET):
+        raise SystemExit(
+            f"this test needs patches of {args.patch_size} px and tokens of {realvideo.TUBELET} frames or of 1: "
+            f"got patches of {geometry['patch_size']} px and tokens of {tubelet} frames"
+        )
+    dtype = tracking.DTYPES[args.dtype]
+    tokens = (args.size // args.patch_size) ** 2
+
+    @torch.no_grad()
+    def raw(clip, times=None):
+        return tracking.encode(encoder, clip, times, dtype)
+
+    if tubelet == realvideo.TUBELET:
+        return raw, None
+
+    def student(clip, times):
+        return pointtrack.later_frame_tokens(raw(clip, times), clip.shape[2], tokens)
+
+    return student, raw
+
+
+def _per_frame_tokens(raw, frames, args):
+    """What is on record for an encoder with one token per frame: which token
+    is read, and whether the first frame's tokens see the second (measured on
+    two frames of `frames`, 6 apart, the second then mirrored)."""
+    later = min(pointtrack.CANONICAL_FRAMES, len(frames) - 1)
+    tokens = (args.size // args.patch_size) ** 2
+    earlier_moves, later_moves = pointtrack.change_with_the_later_frame(
+        raw, frames[0], frames[later], frames[later].flip(-1), tokens
+    )
+    logger.info(
+        f"one token per frame: the later frame's token of each pair is read; when the later frame is replaced "
+        f"the first frame's tokens move by {earlier_moves:.4f} of their size and the later frame's by "
+        f"{later_moves:.4f}"
+    )
+    return {
+        "token_read": "of the later frame of each pair, at the patch that holds the point in the first",
+        "first_frame_tokens_move_when_the_later_frame_is_replaced": earlier_moves,
+        "later_frame_tokens_move_when_the_later_frame_is_replaced": later_moves,
+    }
+
+
 def run_pointtrack(args):
     """Test R3 of V3_STRING/EVAL_PROTOCOL.md (pointtrack.py): against point
     tracks that people annotated, does a readout of how far a point moves in
@@ -661,10 +713,8 @@ def run_pointtrack(args):
         raise SystemExit(f"--past-tokens {args.past_tokens} --past-stride {args.past_stride}: {error}")
     data, fold, order, order_check, videos, counts = _point_labels(args)
     encoder, geometry, stem, device = load_encoder(args, args.size)
-    if geometry["tubelet_size"] != realvideo.TUBELET or geometry["patch_size"] != args.patch_size:
-        raise SystemExit(f"this test needs tubelets of {realvideo.TUBELET} frames and patches of {args.patch_size} px")
+    student, raw = _pair_student(encoder, geometry, args)
     timed = bool(getattr(encoder, "takes_frame_times", False))
-    dtype = tracking.DTYPES[args.dtype]
     logger.info(f"encoder takes frame times: {timed}")
     if args.false_clock and not timed:
         raise SystemExit("--false-clock: this encoder takes no frame times, so there is no clock to falsify")
@@ -675,13 +725,10 @@ def run_pointtrack(args):
         layouts = ("alone",)
     told = pointtrack.told_cells() if args.false_clock else None
 
-    @torch.no_grad()
-    def student(clip, times):
-        return tracking.encode(encoder, clip, times, dtype)
-
     def load(name):
         return pointtrack.square_frames(data[name]["video"], args.size).to(device)
 
+    per_frame = _per_frame_tokens(raw, load(videos[0][0]), args) if raw is not None else None
     start = time.time()
     collected = pointtrack.collect(
         student,
@@ -718,6 +765,7 @@ def run_pointtrack(args):
             "point_order": order,
             "point_order_check": order_check,
             "takes_frame_times": timed,
+            "per_frame_tokens": per_frame,
             "layouts": list(layouts),
             "past_tokens": args.past_tokens,
             "past_stride_pairs": args.past_stride,
@@ -851,18 +899,13 @@ def run_pointtrack_still(args):
     if n_still == 0:
         raise SystemExit("no still label at a frame the test encodes: nothing to compare")
     encoder, geometry, stem, device = load_encoder(args, args.size)
-    if geometry["tubelet_size"] != realvideo.TUBELET or geometry["patch_size"] != args.patch_size:
-        raise SystemExit(f"this test needs tubelets of {realvideo.TUBELET} frames and patches of {args.patch_size} px")
+    student, raw = _pair_student(encoder, geometry, args)
     timed = bool(getattr(encoder, "takes_frame_times", False))
-    dtype = tracking.DTYPES[args.dtype]
-
-    @torch.no_grad()
-    def student(clip, times):
-        return tracking.encode(encoder, clip, times, dtype)
 
     def load(video):
         return pointtrack.square_frames(data[video]["video"], args.size).to(device)
 
+    per_frame = _per_frame_tokens(raw, load(both[0][0]), args) if raw is not None else None
     start = time.time()
     collected = pointtrack.collect(
         student, both, load, timed, (args.size // args.patch_size) ** 2, args.batch_size, log=logger.info,
@@ -884,6 +927,7 @@ def run_pointtrack_still(args):
             "min_move_px": pointtrack.MIN_MOVE,
             "point_order": order,
             "takes_frame_times": timed,
+            "per_frame_tokens": per_frame,
             "bootstrap_draws": 1000,
             **geometry,
         },
@@ -932,15 +976,9 @@ def run_pointtrack_figure(args):
         raise SystemExit(f"{name}: no moving label starts at frame {first}")
     logger.info(f"figure: {name}, frame {first}, {len(here)} moving labels (seed {args.seed})")
     encoder, geometry, stem, device = load_encoder(args, args.size)
-    if geometry["tubelet_size"] != realvideo.TUBELET or geometry["patch_size"] != args.patch_size:
-        raise SystemExit(f"this test needs tubelets of {realvideo.TUBELET} frames and patches of {args.patch_size} px")
+    student, _ = _pair_student(encoder, geometry, args)
     timed = bool(getattr(encoder, "takes_frame_times", False))
-    dtype = tracking.DTYPES[args.dtype]
     tokens = (args.size // args.patch_size) ** 2
-
-    @torch.no_grad()
-    def student(clip, times):
-        return tracking.encode(encoder, clip, times, dtype)
 
     def load(video):
         return pointtrack.square_frames(data[video]["video"], args.size).to(device)

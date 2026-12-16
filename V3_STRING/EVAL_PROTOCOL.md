@@ -2027,6 +2027,104 @@ twice.
   has little to rank). The DAVIS frame has no still annotated point.
   Not tested over the datasets: the saved rows hold moving labels only.
 
+### 2026-12-16, last: R3 on an encoder trained without a teacher (LeVJEPA), with predictions before any run
+
+**Why.** The paper says the released V-JEPA 2.1 encoder states how far
+a point moves between the frames shown, not how fast. A growing line of
+work trains one encoder with a regulariser and no teacher (LeJEPA,
+LeVJEPA; PROGRESS §8.4). If the question is to matter there, the same
+test has to be put to such a model. LeVJEPA's released ViT-L is on the
+server; nothing is trained.
+
+**What the model is, as far as the test goes** (paper and code read
+2026-12-16). One token per 16 x 16 patch of every FRAME (no tubelet). A
+frame attends to itself and to earlier frames. It is given no time; its
+position along time is the index of the frame. Trained on 16 frames at
+about 7.5 a second (0.13 s, 3.2 of our frames) at 224 px; the loss is on
+one summary token, the patch tokens have none of their own.
+
+**Which token is read.** The test reads one token per patch of a PAIR
+of frames. This model gives two at a patch, one per frame. **The later
+frame's is read, at the patch that holds the point in the first frame**
+(`pointtrack.later_frame_tokens`). The first frame's token cannot hold
+what moved if it does not see the second frame, and the command
+measures that on two frames before it runs
+(`change_with_the_later_frame`, written into the report). The patch is
+the one the V-JEPA token covers, so labels, rows and folds are the
+test's own. In a clip the same rule gives the token of every second
+frame, and the last one has seen the whole clip.
+- **Not done, and why it may matter:** the token at the patch where the
+  point ARRIVES in the later frame. A token of one frame may describe
+  what is at its patch in that frame, and after a long move the point
+  is no longer there. It is the first thing to try if the reading
+  below cannot be made.
+
+**Code.** `run pointtrack`, `pointtrack-still` and `pointtrack-figure`
+take `--levjepa FOLDER` (they refused any encoder whose tokens are not
+of two frames). One helper builds what they feed (`run._pair_student`);
+an encoder with tokens of two frames is fed and read exactly as before
+(the three commands write the same files for a stand-in with a token
+per frame as for its two-frame twin: tested). Times reach an encoder
+with a token per frame that takes them, though none exists yet. Tests:
+5 new (97 in `test_pointtrack.py`); 20 deliberate breaks, 19 caught and
+one that changes nothing (the check run on the two frames in the other
+order); the full suite passes.
+
+**What is run** (lone tokens, and the clip of 8 frames that ends at the
+token, each frame k after the one before: a video at 24 / k frames a
+second, the nearest thing here to what this model was trained on; k = 3
+would be its own rate):
+- LeVJEPA ViT-L, and Meta's V-JEPA 2.1 ViT-L as a model of the same
+  size (every number so far is for ViT-B);
+- RoboTAP at every 12th frame and DAVIS at every frame, 256 px;
+- then `pointtrack-still` on both.
+
+**Predictions, written before the run and pushed before the command is
+given.** I have no earlier number for this model in this test; the
+ranges are wide and the second is a guess.
+1. **The first frame does not see the second:** its tokens move by
+   under 0.001 of their size when the later frame is replaced, the
+   later frame's by over 0.01.
+2. **It can be read** (the least sure line): sensitivity of 0.25 or
+   more on RoboTAP at 2, 4 and 6 frames for the lone token, below the
+   released ViT-B's 0.35 to 0.61. Patch tokens with no loss of their
+   own, fed two frames where training fed sixteen, may not hold the
+   amount of motion linearly.
+3. **If read, it is a displacement code:** share of 0.6 to 1.2 at 2, 4
+   and 6 frames on RoboTAP and at all four pairs on DAVIS, for the lone
+   token. Nothing tells it the interval and its loss has no term in it.
+4. **At the end of a clip:** share of 0.5 to 1.2. An even clip carries
+   its frame rate only through what is usual for the content.
+5. **Meta's ViT-L:** share of 0.7 to 1.2 for the lone token on RoboTAP
+   (ViT-B: 0.81 to 0.98), sensitivity of 0.35 or more.
+6. **Moving against still, RoboTAP, readout fitted at 6:** change of the
+   separation from 6 frames apart to 1 of −0.5 to −1.8 for LeVJEPA and
+   −0.8 to −1.8 for Meta's ViT-L; separation with the first frame twice
+   under 0.5 octaves for both; separation shown 6 apart of 1 octave or
+   more for Meta's ViT-L and 0.5 or more for LeVJEPA.
+
+**What will be claimed, and when not.** "A released encoder trained
+without a teacher is a displacement code by this test" is claimed for a
+set of videos if, for the lone token and at the end of a clip, the
+sensitivity is 0.25 or more and the share is 0.5 or more with its
+interval above 0.3 at every pair read (2, 4, 6 on RoboTAP; all four on
+DAVIS). If only one of the two layouts can be read, it is claimed for
+that layout and the other is said to be unread. **If the share is under
+0.3 with the sensitivity met,** this model's readout does not follow
+the frame interval: that is said as found, the sentence of the related
+work ("removing the teacher does not answer the question") is taken
+back, and the first frame shown twice is read before anything is made
+of it (an answer that does not change with the pair shown is also what
+a code of the look of the patch gives). **If neither layout can be
+read,** nothing is claimed either way and the token where the point
+arrives is tried.
+
+**What this run cannot show.** One model, one size, at 256 px where it
+was trained at 224; a larger model than every model of ours (hence
+Meta's ViT-L beside it); the patch of the first frame read on a token
+of the later frame; a linear readout. It says what a released model
+holds, not what the objective must give.
+
 ### 2026-12-16, later still: check 4, moving against still, with predictions before any run
 
 **Where it comes from.** The RoboTAP frame of the figure (one frame of
