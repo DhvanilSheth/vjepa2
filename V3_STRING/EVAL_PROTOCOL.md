@@ -4177,6 +4177,148 @@ separation: Meta −0.52, `w12` −0.49, `w9` −0.55, `w14` −0.02 and
   mostly background; a linear readout fitted on moving points only; one
   run of the command; the false clock was not told here.
 
+### R3 on two other released encoders (LeVJEPA ViT-L, Meta's ViT-L), scored 2026-12-17 (commit `b2d9c83`)
+
+Design, six predictions and the rule for the claim are in §11 (entry
+of 2026-12-16, last) and were pushed before the command was given.
+`run pointtrack --layouts alone past --partitions 3` and
+`run pointtrack-still`, RoboTAP at every 12th frame and DAVIS at every
+frame, 256 px; logs `r3-levjepa.log`, `r3-levjepa-still.log`; files in
+`$L/pointtrack_levjepa`. One run of each command, one output pasted.
+Labels, rows and folds are those of checks 3 and 4 (39,903 and 32,643
+rows on RoboTAP, 18,184 and 6,526 on DAVIS).
+
+**The token read (prediction 1).** When the later frame of a pair is
+replaced, LeVJEPA's tokens of the first frame move by 0.0000 of their
+size and those of the later frame by 0.575 (first video of RoboTAP) and
+0.775 (of DAVIS). The first frame does not see the second; the later
+frame's token is the one that can hold the move. **Met.**
+
+**Lone token, readout fitted at 1, 2, 4, 6 frames.** Interval over
+videos given where it matters.
+
+| Model, videos | Sensitivity | Share |
+|---|---|---|
+| LeVJEPA, RoboTAP | 0.46, 0.56, 0.73, 0.82 | 0.97, 1.05, 0.92, 0.91 |
+| Meta ViT-L, RoboTAP | 0.40, 0.51, 0.72, 0.82 | 0.95, 0.98, 0.84, 0.82 |
+| Meta ViT-B, RoboTAP (check 3) | 0.38, 0.49, 0.68, 0.79 | 0.91, 0.98, 0.84, 0.81 |
+| LeVJEPA, DAVIS | 0.49, 0.52, 0.60, 0.66 | 0.99 [0.91, 1.17], 1.15 [1.08, 1.33], 1.14 [1.04, 1.32], 1.13 [1.01, 1.36] |
+| Meta ViT-L, DAVIS | 0.37, 0.46, 0.61, 0.67 | 0.90 [0.79, 1.16], 0.93 [0.84, 1.13], 0.86 [0.81, 0.97], 0.81 [0.75, 0.93] |
+| Meta ViT-B, DAVIS | 0.35, 0.45, 0.60, 0.61 | 1.03, 1.00, 0.92, 0.84 |
+
+On RoboTAP every interval is within 0.05 of its share. Three other
+partitions: within 0.03 on RoboTAP; on DAVIS LeVJEPA 0.98 to 1.23 and
+Meta's ViT-L 0.78 to 0.93.
+
+**The token last in a clip at an even frame rate.**
+
+| Model, videos | Sensitivity | Share at 1, 2, 4, 6 |
+|---|---|---|
+| LeVJEPA, RoboTAP | 0.48, 0.56, 0.70, 0.77 | 0.96, 1.10, 1.03, 0.94 |
+| Meta ViT-L, RoboTAP | 0.45, 0.52, 0.71, 0.81 | 0.95, 0.98, 0.87, 0.83 |
+| Meta ViT-B, RoboTAP (check 3) | 0.39, 0.48, 0.67, 0.78 | 1.01, 1.02, 0.91, 0.85 |
+| LeVJEPA, DAVIS | 0.40, 0.45, 0.56, 0.58 | 1.13 [0.97, 1.48], 1.17 [1.07, 1.52], 1.06 [0.97, 1.30], 1.00 [0.88, 1.29] |
+| Meta ViT-L, DAVIS | 0.34, 0.40, 0.54, 0.54 | 0.69 [0.51, 1.03], 0.79 [0.65, 1.08], 0.72 [0.63, 0.89], 0.70 [0.57, 0.92] |
+
+Other partitions on DAVIS: LeVJEPA 1.04 to 1.26 (the partition scored
+is the lowest of the four at 2, 4 and 6 frames), Meta's ViT-L 0.61 to
+0.87.
+
+**Direction, each pair with its own readout, at 1, 2, 4, 6 frames.**
+RoboTAP alone: LeVJEPA 24, 20, 16, 14; Meta's ViT-L 35, 28, 21, 17. In
+the clip: 27, 23, 19, 19 and 27, 23, 19, 16. DAVIS alone: 29, 29, 27,
+29 and 48, 38, 30, 28. DAVIS in the clip: **LeVJEPA 42, 44, 46, 55**,
+Meta's ViT-L 39, 37, 37, 34.
+
+**Moving against still, RoboTAP, readout fitted at 6** (39,903 moving
+and 56,705 still rows in 265 videos; 2,098 points of both kinds in 215).
+
+| | LeVJEPA | Meta ViT-L | Meta ViT-B (check 4) |
+|---|---|---|---|
+| answer at moving, px, shown 1, 2, 4, 6 | 3.3, 4.9, 8.4, 11.7 | 3.6, 5.2, 8.4, 11.6 | 3.9, 5.4, 8.5, 11.6 |
+| answer at still, px, shown 1, 2, 4, 6 | 3.2, 3.2, 3.4, 3.6 | 2.4, 2.7, 3.0, 3.2 | 2.6, 2.8, 3.1, 3.3 |
+| separation, octaves, shown 1 | +0.05 [−0.00, +0.10] | +0.57 [+0.53, +0.61] | +0.56 |
+| separation, shown 6 | +1.69 | +1.86 | +1.80 |
+| change of the separation, 6 to 1 | −1.64 [−1.68, −1.60] | −1.29 [−1.32, −1.25] | −1.23 [−1.26, −1.20] |
+| change of the still answer, 6 to 1 | −0.20 | −0.39 | −0.34 |
+| same point, shown 1 and 6 | +0.27, +1.54 | +0.53, +1.60 | |
+| same point, change 6 to 1 | −1.26 [−1.34, −1.19] | −1.07 [−1.14, −1.01] | −1.03 [−1.11, −0.97] |
+| ranked above, shown 1 | 0.47 [0.44, 0.49] | 0.74 | 0.75 |
+| ranked above, shown 6 | 0.93 | 0.94 | 0.94 |
+| separation, first frame twice | −0.07 [−0.09, −0.06] | −0.00 | +0.05 |
+| answer with the first frame twice, px, moving and still | 4.7, 5.0 | 2.4, 2.4 | |
+| moving rows, shown 1 over first frame twice | −0.53 [−0.58, −0.49] | +0.62 | |
+| moving rows, shown 6 over first frame twice | +1.31 | +2.30 | +2.07 |
+| change of the separation by the pair fitted, 1, 2, 4, 6 | −1.03, −1.40, −1.40, −1.64 | −0.82, −1.05, −1.21, −1.29 | −0.76, −1.01, −1.17, −1.23 |
+
+DAVIS has still rows in 7 videos, under the 10 the rule of check 4
+asks: given and not read (change of the separation: LeVJEPA −0.81,
+Meta's ViT-L −0.73).
+
+**Against the six predictions.**
+1. First frame under 0.001, later frame over 0.01: **met** (0.0000;
+   0.575, 0.775).
+2. Readable on RoboTAP at 2, 4, 6 alone (0.25 or more): **met** (0.56,
+   0.73, 0.82). Below the released ViT-B: **missed.** LeVJEPA is read
+   as well as Meta's ViT-L and a little better than ViT-B at every
+   pair, on both sets. The range I wrote for ViT-B there, 0.35 to 0.61,
+   is its reading on DAVIS, not on RoboTAP (0.49, 0.68, 0.79); the
+   prediction fails against either.
+3. Displacement code, lone token, 0.6 to 1.2: **met** (RoboTAP 1.05,
+   0.92, 0.91; DAVIS 0.99 to 1.15).
+4. End of a clip, 0.5 to 1.2: **met** (RoboTAP 0.94 to 1.10, DAVIS 1.00
+   to 1.17; in other partitions of DAVIS up to 1.26).
+5. Meta's ViT-L alone on RoboTAP, share 0.7 to 1.2 and sensitivity 0.35
+   or more: **met** (0.82 to 0.98; 0.40 to 0.82).
+6. Moving against still: change of the separation −1.64 (−0.5 to −1.8
+   asked) and −1.29 (−0.8 to −1.8); first frame twice −0.07 and −0.00
+   (under 0.5); shown 6 apart 1.69 (0.5 asked) and 1.86 (1 asked):
+   **met.**
+
+**The rule for the claim: it holds on both sets and in both layouts.**
+At every pair read (2, 4, 6 on RoboTAP, all four on DAVIS) LeVJEPA's
+sensitivity is 0.40 or more and its share 0.91 or more, the lowest
+lower end of an interval 0.88. So it is claimed: **the released LeVJEPA
+ViT-L, trained without a teacher and given no time, is a displacement
+code by this test.** The sentence of the related work stands and now
+has a measurement under it.
+
+**What else is found (description, not predicted).**
+- **LeVJEPA sits at the displacement reference, the V-JEPA models a
+  little under it.** Of the way between the two references on RoboTAP
+  at 2, 4, 6 frames (references 1.14, 1.01, 1.05 and 0.05, 0.04, 0.05):
+  LeVJEPA 0.92, 0.91, 0.86; Meta's ViT-L 0.85, 0.82, 0.77; ViT-B 0.85,
+  0.82, 0.76. On DAVIS its shares (0.99 to 1.15) are inside the range of
+  the displacement reference (0.98 to 1.17).
+- **Size does not move the released model.** ViT-L against ViT-B:
+  share alone 0.82 to 0.98 against 0.81 to 0.98 (RoboTAP), 0.81 to 0.93
+  against 0.84 to 1.03 (DAVIS); in the clip 0.83 to 0.98 against 0.85 to
+  1.02 and 0.69 to 0.79 against 0.69 to 0.90; change of the separation
+  −1.29 against −1.23.
+- **One frame apart, LeVJEPA's readout no longer tells moving from
+  still at all** (separation 0.05 of 1.69 octaves, 97% gone; ranked
+  above 0.47, under a half). The V-JEPA models keep a third (0.57 of
+  1.86). Inside the points of both kinds it keeps 0.27 of 1.54.
+- **A repeated frame is not LeVJEPA's zero.** With the first frame
+  shown twice its readout answers 4.7 to 5.0 px for moving and still
+  rows alike, more than for a real pair 1 frame apart (3.2 to 3.3 px);
+  Meta's ViT-L answers 2.4 px, its lowest. Not explained. The check
+  that the readout does not go by the look of the patch does not rest
+  on this level: the separation with the first frame twice is −0.07.
+- LeVJEPA reads direction better than Meta's ViT-L from a lone token
+  (14 to 24 degrees against 17 to 35 on RoboTAP) and worse at the end
+  of a DAVIS clip (42 to 55 against 34 to 39), where its error grows
+  with the gap between frames.
+- Limits. One model trained without a teacher, one size, at 256 px
+  where it was trained at 224, fed 2 or 8 frames where it was trained
+  on 16 at about 7.5 a second (a step of 3.2 of our frames: the pair 1
+  apart is far inside one step of its training, as it is for V-JEPA at
+  4 a second); the later frame's token read at the patch of the first
+  frame; a linear readout; one run. It says what a released model
+  holds, not what an objective without a teacher must give, and it
+  says nothing about whether such a model can be given a fixed
+  interval: nothing was trained.
+
 ## 12. Order and cost
 
 | Step | GPU time | Needs |

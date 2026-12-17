@@ -173,6 +173,8 @@ perfect rescaling, scores $-0.03$ to $-0.02$.
     Perfect rescaling (reference)     & $-$.03 to $-$.02 & -- & -- & .04 to .05 & -- \\
     \midrule
     Released ViT-B                    & .84 to 1.03 & .69 to .90 & -- & .81 to .98 & .85 to 1.02 \\
+    Released ViT-L                    & .81 to .93  & .69 to .79 & -- & .82 to .98 & .83 to .98 \\
+    LeVJEPA ViT-L (no teacher)        & .99 to 1.15 & 1.00 to 1.17 & -- & .91 to 1.05 & .94 to 1.10 \\
     Canonical targets, no time        & .75 to .86  & .37 to .62 & -- & .74 to .90 & .76 to .91 \\
     Varied intervals, time            & .72 to .85  & .12 to .52 & .16 to .22 & .67 to .77 & .55 to .62 \\
     \midrule
@@ -192,8 +194,9 @@ perfect rescaling, scores $-0.03$ to $-0.02$.
   ends a clip of eight frames at an even frame rate, with no later frame
   (6{,}526 and 32{,}643 labels). On either set the intervals over videos
   of the rows of \method{} for a token alone end at or below $-0.11$
-  (DAVIS) and $0.12$ (RoboTAP), and those of the three rows above them
-  begin at or above $0.66$.}
+  (DAVIS) and $0.12$ (RoboTAP), and those of the five rows above them
+  begin at or above $0.66$. LeVJEPA~\cite{kuhn2026levjepa} has one token
+  per frame; the later frame's is read.}
   \label{tab:tracks}
 \end{table*}
 
@@ -322,6 +325,24 @@ separation is 0.01 to 0.06 octaves for every model, and inside the
 for the released model and $-0.40$ and $-0.31$ for \method{}, smaller by
 60 to 70\% and not zero. On DAVIS only 7 videos hold still points, fewer
 than the 10 we had required, and we do not read it.
+
+\paragraph{Two other released encoders.}
+Is the displacement code a matter of the size of the model, or of
+training against a teacher? We put the test to the released V-JEPA~2.1
+ViT-L and to the released ViT-L of LeVJEPA~\cite{kuhn2026levjepa}, which
+is trained with no teacher and is given no time. LeVJEPA has one token
+per frame and a frame attends only to itself and to earlier ones, so for
+a pair we read the later frame's token at the patch that holds the point
+in the first; replacing the later frame leaves its first-frame tokens
+unchanged. Six predictions were written before the run. Five held; we had
+expected LeVJEPA to be read less well, and its sensitivity is that of the
+ViT-L (0.56 to 0.82 against 0.51 to 0.82 on RoboTAP). Both are
+displacement codes (Table~\ref{tab:tracks}). The ViT-L scores as the
+ViT-B. LeVJEPA is at 0.91 to 1.17 on both sets, alone and in a clip,
+close to the displacement reference. Shown 6 frames apart it puts moving points
+1.69 octaves above still ones and shown 1 apart 0.05 ($-1.64$,
+$[-1.68, -1.60]$), where the ViT-L keeps 0.57 of 1.86. One model of each
+kind is read, and neither is trained here.
 
 \subsection{The sign of the clock, and compression}
 

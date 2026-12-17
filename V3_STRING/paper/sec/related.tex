@@ -26,7 +26,8 @@ summary token. All of its views hold the same frames, and the encoder is
 given no frame rate, so no term of its loss depends on the time between
 frames; its authors name motion as the axis with the most headroom and
 leave dense tasks unevaluated. Removing the teacher therefore does not
-answer the question of this paper. Our teacher is not a moving average
+answer the question of this paper, and by our point-track test its
+released ViT-L is a displacement code (Section~\ref{sec:real}). Our teacher is not a moving average
 either: it is a frozen copy of a released encoder, as in distillation. We
 have not tried the fixed-interval target without one
 (Section~\ref{sec:limits}).
