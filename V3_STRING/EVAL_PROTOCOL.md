@@ -2274,6 +2274,130 @@ text, but three derived or newly tabulated ones (1.02 and 1.22, the
 clock share at epoch 90 from §11a; 6.4, the tracking loss 68.9 − 62.5).
 **Not done: a compile.** Whether it is 8 pages is not known.
 
+### 2026-12-17: stage A of the design without a teacher, pilots, what was changed after them, and predictions before any reported run
+
+**What.** `TEACHER_FREE_DESIGN.md` (G2) replaces the frozen teacher by
+three terms on one network: the same moment at the drawn gap and at a
+reference gap agree (rate term), a later single frame is predicted over
+a horizon in seconds by a predictor not told the gap (prediction term),
+and SIGReg across frames and inside a frame. Stage A tries the argument
+on rendered motion on a laptop before any server time: `app/rate_views/`
+(world, terms, two small encoders, seven arms, a reading that hands
+rendered rows to `pointtrack.analyse` unchanged), tests in
+`tests/rate_views/`. The arms and their predicted ranges were written
+in the design file before anything ran and are copied below unchanged.
+
+**Pilots (seed 100; none is an arm, none is reported as one).**
+
+| Pilot | Begins from | Updates | Sensitivity at the end | Share | Clock share | Losses at the end (rate, prediction) |
+|---|---|---|---|---|---|---|
+| 1: A1, token per frame | random weights | 3,000 | −0.01 | not readable | not readable | 0.002, 0.24 |
+| 2: A1, after the changes below | random weights | 2,000 | 0.00 (0.01 to 0.06 at update 500) | not readable | not readable | 0.006, 0.34 |
+| 3: A1 | a small displacement code (share 0.94 to 1.24, sensitivity 0.80 to 0.94) | 1,500 | 0.58 to 0.81 | 0.14 to 0.20 | 0.52 to 0.86 | 0.057, 0.44, both still falling |
+
+Pilot 3 on the way: share 0.31 to 0.39 at update 375, 0.22 to 0.30 at
+750, 0.16 to 0.22 at 1,125; sensitivity 0.57 to 0.81 throughout.
+
+**What the pilots led to, in order. All of it was decided on seed 100
+and by A1 alone; no other arm has been run in any form.**
+
+1. *The small encoder with a token per frame could not learn motion
+   even from labels.* Fitted directly to speed, its loss stayed at 0.69
+   to 0.75 for 1,400 updates; the encoder with tokens of two frames
+   reached 0.04 in 600. With attention that starts with a trained
+   preference for nearby patches (strength 3 per squared patch; 0.5
+   was not enough) it reached 0.07 in 600. That preference is now part
+   of the encoder with a token per frame.
+2. *The world.* Textures now hold nothing coarser than 32 px a cycle
+   (before: down to the whole canvas), the spread of a texture's colour
+   is 0.25 (0.5), horizons are 1/16 to 1 s (1/48 to 1/2 s), and the
+   terms act on 32 numbers a token (64). Made between pilots 1 and 2 on
+   the guess that a later frame was being predicted without the motion.
+   Pilot 2 says they were not what was missing; they are kept because
+   pilot 3 was run with them.
+3. *What pilot 2's encoder holds.* Its tokens are about their patch:
+   the same scene a second later, the ground having moved 8 to 96 px,
+   gives tokens as far apart as two unrelated scenes once the frame's
+   mean is taken off (0.93 of that distance; 0.51 with the mean left
+   in). So the encoder kept the look of each patch, predicted the
+   frame's look, and never took up motion: nothing rewards its first
+   trace while the predictor cannot use it. Design file, failure F10.
+4. **An arm now begins from a small displacement code, not from random
+   weights** (`start.py`, `train.py --start`). The encoder, given no
+   times, is fitted with labels for 800 updates so that a linear map of
+   the token gives how far its patch moved between the two frames
+   shown. This is what the released encoders are by R3 and what stages
+   C and D begin from. An arm sees no label and no teacher.
+
+**What stage A can and cannot say after this change.** It asks what the
+three terms do to a displacement code: whether it becomes a speed code,
+by the clock, with motion kept. It no longer asks whether the terms
+make motion appear from random weights, and in this world, in 2,000 to
+3,000 updates, with A1, they did not. Whether prediction alone would
+(no rate term) is not known; one arm below is there to say.
+
+**Settings, fixed now.** Start: 800 updates of 128 scenes, learning
+rate 1e-3, the arm's own seed. Arm: 2,500 updates of 128 scenes,
+learning rate 5e-4 with 5% warm-up and a cosine to a tenth, the rate
+term brought in over the first 10%, AdamW with weight decay 0.05,
+encoder of width 128 and 4 blocks. 2,500 is a budget (about 20 minutes
+an arm), not a point of convergence: pilot 3 was still moving at 1,500.
+
+**Runs.** Token per frame: starts on seeds 0 and 1; A1 and A3 on both;
+A2, A4, A5, A6, A7 on seed 0; A1 and A5 on seed 0 from random weights
+(`A1r`, `A5r`). Tokens of two frames: a start on seed 0, then A1 and A5.
+
+**How a line is scored.** The reading fits a readout at each of the
+pairs 1, 2, 4, 6 frames apart and uses it at the others, so each run
+has four values of share, sensitivity and clock share. "At all four"
+means every one of them. "Mean" is the mean of the four. A share is
+counted where the readout's sensitivity is 0.25 or more (the test's own
+floor); under it the run is "not readable".
+
+**Predictions.** The first seven are the design file's, word for word
+in their ranges; what is added today is marked.
+
+| Run | Predicted | Note |
+|---|---|---|
+| each start | share 0.8 to 1.3 and sensitivity 0.5 or more at all four | added; if a start misses, its arms are not run and that is reported |
+| A1, both seeds | share −0.2 to 0.3, sensitivity 0.5 or more, clock share 0.7 to 1.3, at all four | pilot 3 at 1,500 updates had clock share from 0.52; the range is kept as written |
+| A2 (no clock) | share 0.5 or more at all four, or sensitivity under 0.25 at all four | |
+| A3 (no prediction term), both seeds | mean sensitivity under half of A1's on the same seed | the least sure line, as before |
+| A4 (no rate term) | mean share at least 0.3 above A1's | |
+| A5 (baseline) | share 0.7 or more at all four | added: and sensitivity 0.5 or more, or the line would be met by a code that has lost motion |
+| A6 (targets detached) | mean share and mean sensitivity each within 0.15 of A1's | "as A1" given a number today |
+| A7 (regulariser on frame means only) | object against ground at least 0.05 below A1's, or the spread inside a frame under half of A1's | "position read worse" given a number today; from a start whose tokens are already about their patch I am less sure of it |
+| `A1r` | sensitivity under 0.25 at all four | added; as both pilots |
+| `A5r` | none | added; read for whether sensitivity reaches 0.25 |
+| A1, A5 with tokens of two frames | the ranges of A1 and A5 above | |
+
+**What may be said.** "In a rendered world, the three terms turn a
+small displacement code into a speed code with no teacher, and it is
+the clock that does it" if A1 meets its line on both seeds, A2 meets
+its line, and A5 meets its line. If A1 meets share and sensitivity on
+both seeds and misses the clock share, the sentence is said without its
+last clause and the number is given. If A1 misses share or sensitivity
+on either seed, the design is not carried to stage B until it is
+understood. A3, A4, A6, A7 decide which terms later stages keep, as the
+design file's table says. Nothing here is a claim about real video, and
+nothing is said about motion from random weights beyond what `A1r` and
+`A5r` show.
+
+**Checks on the code before any reported run.** 44 tests of the
+package (the world's exact moves and labels, each term and its
+gradients, the encoders' causality and time path, what each arm shows
+and weighs, the rows handed to the test, a stand-in displacement code
+reading 1 and a stand-in speed code reading 0, the start and its
+loading). 50 planted faults, one at a time: all 50 make a test fail
+(6 of the first 37 did not until tests were added for them). The rest
+of the repository's suite is unchanged: 865 passed, 4 skipped.
+
+**Limits.** One world, one size of encoder, two seeds at most. The
+start is made with labels, a stand-in for a released encoder that was
+trained otherwise. The attention preference, the world and the horizon
+were set after seeing pilots of A1. The predictions were written for
+arms from random weights and are applied to arms from a start.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)

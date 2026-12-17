@@ -1131,6 +1131,39 @@ for an encoder without a teacher is not designed.
 
 ---
 
+### 8.6 G2: a fixed interval without a teacher (design and stage A, 2026-12-17)
+
+- **Design** (`TEACHER_FREE_DESIGN.md`): the frozen teacher gives the
+  target its fixed interval, keeps motion in the target and stops
+  collapse. Three terms on one network do the same jobs with no second
+  network and no stop-gradient: the tokens of one moment at the drawn
+  gap and at a reference gap agree; a later single frame is predicted
+  over a horizon in seconds by a predictor that is not told the gap;
+  SIGReg across frames and inside a frame. Stages: A rendered motion on
+  the laptop, B gates on released models, C our loop without the
+  teacher (`w17`), D LeVJEPA ViT-L, E CleanJepa.
+- **Stage A built** (`app/rate_views/`, tests `tests/rate_views/`):
+  rendered world with known speeds, the three terms as functions of
+  tokens, a small encoder of each kind (token per frame as LeVJEPA,
+  tokens of two frames as V-JEPA and CleanJepa), seven arms, and a
+  reading that hands rendered rows to the point-track test's own
+  analysis.
+- **Pilots (seed 100, arm A1 only; protocol §11, 2026-12-17).** From
+  random weights the three terms put no motion in the tokens in 3,000
+  and 2,000 updates (sensitivity 0.00) though the losses fell and the
+  tokens stayed about their patch. From a small displacement code
+  (share 0.94 to 1.24) the same arm reached share 0.14 to 0.20 with
+  sensitivity 0.58 to 0.81 and clock share 0.52 to 0.86 in 1,500
+  updates. **So an arm now begins from a displacement code made with
+  labels, as stages C and D begin from released encoders; stage A asks
+  what the terms do to such a code, not whether they make motion from
+  nothing** (design file, F10).
+- **Not run: any reported arm.** Settings, the list of runs, the
+  predictions and the rule for the claim are in the protocol entry.
+- **CleanJepa** (read at commit `19b705d`, not run): same call and
+  token order as V-JEPA, no time input, a recipe without a teacher in
+  the family of stage C. The terms need tensors only. Design file §11.
+
 ## 9. Corrections on record
 
 Statements made during the project that turned out wrong.
