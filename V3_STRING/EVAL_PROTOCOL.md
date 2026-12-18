@@ -2557,6 +2557,53 @@ the rest of the frame does. B3 times a step at learning rate 0 with a
 head of fresh weights, so its gradient sizes are those of the first
 update only.
 
+### 2026-12-18: gate B3's first run, a defect in its gradient reading, and what is run again
+
+Stage B was started on the server at commit `25766c2`. B3 ended first
+(`preflight_LeVJEPA-1.5-Large_224px_real.json`, frames of 20 RoboTAP
+videos, autocast to 16-bit floats). **Another program was on the GPU the
+whole time** (not ours: 12.5 GB, 99% use, started 09:37), so the times
+are upper bounds and less memory was free than the card has.
+
+| Batch | Seconds an update | Peak memory | 9,000 updates | Gradient on the encoder: rate, prediction, regulariser |
+|---|---|---|---|---|
+| 4 | 0.66 | 7.8 GB | 1.6 h | 0.0764, 0.466, 0.0936 |
+| 8 | 1.02 | 11.6 GB | 2.5 h | 0.0189, 0.455, 0.203 |
+| 16 | 1.54 | 19.0 GB | 3.9 h | 0.00114, 0.463, 0.382 |
+| 32 | out of memory with about 36 GB free | | | |
+
+Terms: rate 0.007 to 0.010, prediction 0.65, regulariser 0.40, 0.79,
+1.58 (its weight is per frame of the batch). One of 293 weight tensors
+is reached by no term. One frame fed alone is accepted.
+
+**The defect.** The rate term's gradient falls 67 times from a batch of
+4 to 16 while the term itself does not change. `gradient_sizes` took
+each term's gradient by an unscaled backward pass under 16-bit
+autocast; small gradients round to zero there, more of them the larger
+the batch (a mean over more tokens). Shown here on a small network: the
+same quantity reads 0.0 unscaled in 16-bit floats and its 32-bit value
+when scaled. The update that is timed uses a GradScaler and is not
+affected; the times and the memory stand. **The rate term's gradient
+sizes above are not to be used, and the one weight tensor "not reached"
+may be the same rounding.**
+
+**The fix** (`preflight.scaled_gradients`): each term's gradient is
+taken of the term times 65,536, what a GradScaler begins with, halved
+while a gradient is not finite, and divided again; the scale used and
+the names of the weights no term reaches are written into the report.
+3 tests added (the 16-bit reading within 5% of the 32-bit one where the
+unscaled reading is off by more than 20% or is zero; the halving; the
+names), 6 planted faults all caught; `tests/rate_views`: 60 passed.
+
+**Against the predictions, for now.** Prediction 10 (a batch of 16 fits
+in 48 GB at 9.6 s an update or less): met with the GPU shared, so met
+(1.54 s, 19.0 GB). Prediction 9 (every term's gradient above 0, at most
+10 weight tensors not reached): met by its letter, on numbers I do not
+trust; it is scored on the second run. **Run again:** the preflight
+alone, after B1 and B2 have ended, with batches of 4, 8, 16, 24, 32;
+its times count as the gate's only if nothing else is on the GPU, and
+otherwise the first run's are kept as upper bounds.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)

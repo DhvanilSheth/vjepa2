@@ -53,6 +53,23 @@ class Telling(nn.Module):
         return (torch.stack([own + place, before], dim=-1) * self.scale).reshape(len(clip), -1, 2)
 
 
+class Deep(nn.Module):
+    """A token per patch of every frame from the patch's mean in its frame and
+    in the frame before, through linear layers that 16-bit autocast acts on,
+    times `small`: the smaller, the smaller the gradients."""
+
+    def __init__(self, small):
+        super().__init__()
+        torch.manual_seed(0)
+        self.small = small
+        self.layers = nn.Sequential(nn.Linear(2, 32), nn.GELU(), nn.Linear(32, 32), nn.GELU(), nn.Linear(32, 2))
+
+    def forward(self, clip):
+        own = F.avg_pool2d(clip.mean(dim=1), PATCH)
+        before = torch.cat([own[:, :1], own[:, :-1]], dim=1)
+        return self.layers(torch.stack([own, before], dim=-1).reshape(len(clip), -1, 2)) * self.small
+
+
 def numbered_video(n_frames, number):
     """uint8 [n, 8, 8, 3]: every pixel of frame k holds k, and the video's number in the last channel."""
     video = np.zeros((n_frames, 8, 8, 3), dtype=np.uint8)
@@ -201,6 +218,40 @@ class Step(unittest.TestCase):
         for name, value in parts.items():
             wanted = torch.autograd.grad(value, encoder.scale, retain_graph=True)[0].norm().item()
             self.assertAlmostEqual(found["gradient_norm_on_encoder"][name], wanted, places=5, msg=name)
+        self.assertEqual(found["encoder_weights_no_term_reaches"], ["unused"])
+        self.assertEqual(set(found["gradients_taken_at_scale"].values()), {1.0})  # not in 16-bit floats
+
+    def test_in_16_bit_floats_a_small_gradient_is_not_rounded_away(self):
+        # Found on the first run on LeVJEPA (2026-12-18): the rate term's gradient, taken unscaled under 16-bit
+        # autocast, read 0.076, 0.019, 0.0011 at batches of 4, 8, 16 while the term itself did not change.
+        def sizes(small, dtype):
+            encoder = Deep(small)
+            torch.manual_seed(0)
+            head = preflight.Head(2, GRID, width=8, predictor_dim=16, heads=2)
+            views = preflight.noise_views(6, SIZE, generator())
+            return preflight.gradient_sizes(encoder, head, views, P, dtype)
+
+        exact, half = sizes(0.1, None), sizes(0.1, torch.float16)
+        for name, wanted in exact["gradient_norm_on_encoder"].items():
+            self.assertLess(abs(half["gradient_norm_on_encoder"][name] / wanted - 1.0), 0.05, name)
+        self.assertTrue(all(scale > 1.0 for scale in half["gradients_taken_at_scale"].values()))
+        self.assertGreater(sizes(0.03, torch.float16)["gradient_norm_on_encoder"]["rate"], 0.0)
+        with mock.patch.object(preflight, "GRADIENT_SCALE", 1.0):  # what the first run did
+            unscaled = sizes(0.1, torch.float16)["gradient_norm_on_encoder"]["rate"]
+            self.assertGreater(abs(unscaled / exact["gradient_norm_on_encoder"]["rate"] - 1.0), 0.2)
+            self.assertEqual(sizes(0.03, torch.float16)["gradient_norm_on_encoder"]["rate"], 0.0)
+
+    def test_the_scale_is_halved_until_every_gradient_is_finite(self):
+        weight, other = nn.Parameter(torch.ones(4)), nn.Parameter(torch.ones(2))
+        found, scale = preflight.scaled_gradients(1e35 * weight.sum(), [weight, other], 65536.0)
+        self.assertLess(scale, 65536.0)
+        self.assertGreater(scale, 1.0)
+        torch.testing.assert_close(found[0], torch.full((4,), 1e35))
+        self.assertIsNone(found[1])
+        found, scale = preflight.scaled_gradients(3.0 * weight.sum(), [weight], 65536.0)
+        self.assertEqual(scale, 65536.0)
+        torch.testing.assert_close(found[0], torch.full((4,), 3.0))
+        self.assertEqual(found[0].dtype, torch.float32)
 
 
 class Measure(unittest.TestCase):

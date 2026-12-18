@@ -145,23 +145,47 @@ def _norm(gradients):
     return float(torch.sqrt(sum((g.float() ** 2).sum() for g in gradients if g is not None)))
 
 
+GRADIENT_SCALE = 65536.0  # what torch's GradScaler begins with
+
+
+def scaled_gradients(value, weights, scale):
+    """Gradients of `value` on `weights` as 32-bit floats, and the scale they
+    were taken at: the backward pass is of `value x scale` and the result is
+    divided again, as a GradScaler does for the update itself.  In 16-bit
+    floats an unscaled backward pass rounds small gradients to zero (on the
+    first run on LeVJEPA, 2026-12-18, the rate term's gradient read 0.076,
+    0.019, 0.0011 at batches of 4, 8, 16 with the term itself unchanged).
+    The scale is halved while a gradient is not finite."""
+    while True:
+        found = torch.autograd.grad(value.float() * scale, weights, retain_graph=True, allow_unused=True)
+        if scale <= 1.0 or all(g is None or bool(torch.isfinite(g).all()) for g in found):
+            return [None if g is None else g.float() / scale for g in found], scale
+        scale /= 2.0
+
+
 def gradient_sizes(encoder, head, views, tokens_per_frame, dtype, seed=0):
     """On one batch: the norm of each term's gradient on the encoder's
-    weights, and how many of those weights no term reaches."""
-    weights = [p for p in encoder.parameters() if p.requires_grad]
+    weights, the scale each was taken at (`scaled_gradients`; 1 unless the
+    pass is in 16-bit floats), and the weights no term reaches."""
+    named = [(name, p) for name, p in encoder.named_parameters() if p.requires_grad]
+    weights = [p for _, p in named]
     device = views[0].device
     with torch.autocast(device_type=device.type, dtype=dtype, enabled=dtype is not None):
         parts, _ = loss_parts(encoder, head, views, tokens_per_frame, seed)
     reached = [False] * len(weights)
-    sizes = {}
+    sizes, scales = {}, {}
     for name, value in parts.items():
-        found = torch.autograd.grad(value.float(), weights, retain_graph=True, allow_unused=True)
+        found, scales[name] = scaled_gradients(value, weights, GRADIENT_SCALE if dtype is torch.float16 else 1.0)
         sizes[name] = _norm(found)
         reached = [r or (g is not None and bool(g.abs().sum() > 0)) for r, g in zip(reached, found)]
+        del found
+    missed = [name for (name, _), r in zip(named, reached) if not r]
     return {
         "gradient_norm_on_encoder": sizes,
+        "gradients_taken_at_scale": scales,
         "encoder_weight_tensors": len(weights),
-        "encoder_weight_tensors_no_term_reaches": int(len(weights) - sum(reached)),
+        "encoder_weight_tensors_no_term_reaches": len(missed),
+        "encoder_weights_no_term_reaches": missed[:20],
     }
 
 
@@ -235,7 +259,9 @@ def measure(encoder, dim, grid, batches, updates, draw, device, dtype=None, widt
             + "; gradient on the encoder "
             + ", ".join(f"{name} {value:.3g}" for name, value in entry["gradient_norm_on_encoder"].items())
             + f"; weights no term reaches {entry['encoder_weight_tensors_no_term_reaches']}"
-            + f" of {entry['encoder_weight_tensors']}; one frame fed {entry['single_frame_fed']}"
+            + f" of {entry['encoder_weight_tensors']}"
+            + "".join(f" ({name})" for name in entry["encoder_weights_no_term_reaches"][:3])
+            + f"; one frame fed {entry['single_frame_fed']}"
         )
     return out
 
