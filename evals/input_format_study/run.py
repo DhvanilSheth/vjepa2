@@ -563,7 +563,9 @@ def _point_labels(args):
     """What R3 reads before any encoder: the point-track file, checked; which
     of a point's two numbers is x, decided on the pixels; the labels of every
     video, counted.  Returns (data, {video: fold}, order, the order check,
-    [(video, labels)], {video: counts})."""
+    [(video, labels)], {video: counts}).  `args.anchor`, where the command
+    has it, says which frame the pairs of a label share (`pointtrack.ANCHORS`)."""
+    anchor = getattr(args, "anchor", "first")
     if args.tag and not re.fullmatch(r"[A-Za-z0-9._-]+", args.tag):
         raise SystemExit(f"--tag {args.tag!r}: letters, digits, '.', '_' and '-' only")
     if args.every < 1:
@@ -606,12 +608,14 @@ def _point_labels(args):
     names = sorted(data)[: args.max_videos]
     videos, counts = [], {}
     kept = "moving at least 2 px" + (f", at every {args.every}th frame" if args.every > 1 else "")
+    if anchor == "last":
+        logger.info("the pairs of a label END at its frame s: (s - pair, s); the label is the move from s - 6 to s")
     logger.info(f"video | frames | labels in the square | {kept} | clips")
     for name in names:
         record = data[name]
         height, width = record["video"].shape[1:3]
         labels = pointtrack.labels_of(
-            record["points"], record["occluded"], width, height, args.size, args.patch_size, order
+            record["points"], record["occluded"], width, height, args.size, args.patch_size, order, anchor
         )
         if args.every > 1:
             # a label spans 6 frames, so labels at every frame overlap; this keeps those that start at a
@@ -687,8 +691,9 @@ def _per_frame_tokens(raw, frames, args):
         f"the first frame's tokens move by {earlier_moves:.4f} of their size and the later frame's by "
         f"{later_moves:.4f}"
     )
+    where = "that frame" if getattr(args, "anchor", "first") == "last" else "the first"
     return {
-        "token_read": "of the later frame of each pair, at the patch that holds the point in the first",
+        "token_read": f"of the later frame of each pair, at the patch that holds the point in {where}",
         "first_frame_tokens_move_when_the_later_frame_is_replaced": earlier_moves,
         "later_frame_tokens_move_when_the_later_frame_is_replaced": later_moves,
     }
@@ -719,6 +724,10 @@ def run_pointtrack(args):
     if args.false_clock and not timed:
         raise SystemExit("--false-clock: this encoder takes no frame times, so there is no clock to falsify")
     layouts = tuple(args.layouts) if args.layouts else pointtrack.LAYOUTS
+    if args.anchor == "last":
+        if "clip" in (args.layouts or ()):
+            raise SystemExit('--anchor last: the layout "clip" is not built for pairs that end at the label')
+        layouts = tuple(args.layouts) if args.layouts else ("alone",)
     if args.false_clock:
         if args.layouts and layouts != ("alone",):
             raise SystemExit("--false-clock feeds lone tokens only: leave --layouts out")
@@ -741,7 +750,9 @@ def run_pointtrack(args):
         layouts=layouts,
         told=told,
         past=past,
+        anchor=args.anchor,
     )
+    sign = -1 if args.anchor == "last" else 1
     report = {
         "settings": {
             "checkpoint": args.checkpoint if args.run else None,
@@ -753,7 +764,8 @@ def run_pointtrack(args):
             "fps": pointtrack.FPS,
             "pair_frames": list(pointtrack.PAIR_FRAMES),
             "label_frames": pointtrack.CANONICAL_FRAMES,
-            "frames_point_must_be_seen_in": list(pointtrack.SHOWN),
+            "pairs_share_their": f"{args.anchor} frame",
+            "frames_point_must_be_seen_in": [sign * offset for offset in pointtrack.SHOWN],
             "min_move_px": pointtrack.MIN_MOVE,
             "fast_move_px": pointtrack.FAST_MOVE,
             "min_sensitivity": pointtrack.MIN_SENSITIVITY,
@@ -825,6 +837,8 @@ def run_pointtrack(args):
                 continue
             logger.info(f"{layout}: analysed again for {args.partitions} other ways of dealing the videos into folds")
     report["seconds"] = time.time() - start
+    if args.anchor == "last":
+        logger.info('pairs END at the frame of the label: below, "the first frame twice" is that frame twice')
     for line in pointtrack.format_table(report).split("\n"):
         logger.info(line)
     for layout in (*layouts, pointtrack.MOTION):
@@ -835,6 +849,8 @@ def run_pointtrack(args):
             logger.info(f"{layout}, videos dealt into folds {found['draws']} other ways: lowest to highest (as scored above)")
             for name, value in found["numbers"].items():
                 logger.info(f"  {name}: {value['low']:+.2f} to {value['high']:+.2f} ({value['by_name']:+.2f})")
+    if args.anchor == "last":
+        stem += "_anchorlast"  # never overwrites a run whose pairs share their first frame
     if args.false_clock:
         # lone tokens only, with the false clocks: replaces neither the full run nor the first false-clock run
         stem += "_clockgrid"
@@ -892,7 +908,9 @@ def run_pointtrack_still(args):
     for name, labels in videos:
         record = data[name]
         height, width = record["video"].shape[1:3]
-        still = pointtrack.still_labels(record["points"], record["occluded"], width, height, args.size, order, labels)
+        still = pointtrack.still_labels(
+            record["points"], record["occluded"], width, height, args.size, order, labels, anchor=args.anchor
+        )
         n_still += int(still.sum())
         both.append((name, {**labels, "moving": labels["moving"] | still}))
     logger.info(f"still labels in all: {n_still} (under {pointtrack.STILL_MOVE} px in every frame shown)")
@@ -909,7 +927,7 @@ def run_pointtrack_still(args):
     start = time.time()
     collected = pointtrack.collect(
         student, both, load, timed, (args.size // args.patch_size) ** 2, args.batch_size, log=logger.info,
-        layouts=("alone",),
+        layouts=("alone",), anchor=args.anchor,
     )  # fmt: skip
     rows = collected["alone"]
     # a row is of a moving label (2 px or more) or of a still one (under 0.5 px): nothing lies between
@@ -928,14 +946,24 @@ def run_pointtrack_still(args):
             "point_order": order,
             "takes_frame_times": timed,
             "per_frame_tokens": per_frame,
+            "pairs_share_their": f"{args.anchor} frame",
             "bootstrap_draws": 1000,
             **geometry,
         },
         **pointtrack.still_report(rows, answers, seed=args.seed),
+        "between_pairs": pointtrack.between_pairs(rows, seed=args.seed),
         "seconds": time.time() - start,
     }
+    twice = pointtrack.TWICE
+    if args.anchor == "last":
+        twice = "last frame twice"
+        report["shown"][-1] = twice
     for line in pointtrack.format_still(report).split("\n"):
         logger.info(line)
+    for line in pointtrack.format_between_pairs(report["between_pairs"], twice).split("\n"):
+        logger.info(line)
+    if args.anchor == "last":
+        stem += "_anchorlast"
     stem += "_still"
     if args.every > 1:
         stem += f"_every{args.every}"
@@ -1648,6 +1676,13 @@ def build_parser():
         choices=pointtrack.EVERY_LAYOUT,
         help="how the token is shown (default: clip alone); past is the token last in a clip at an even frame rate",
     )
+    p.add_argument(
+        "--anchor",
+        choices=pointtrack.ANCHORS,
+        default="first",
+        help="the frame the pairs of a label share: first, (s, s + pair), or last, (s - pair, s), for an encoder "
+        "whose token describes its own frame from that frame and earlier ones",
+    )
     p.add_argument("--past-tokens", type=int, default=pointtrack.PAST_TOKENS, help="tokens of the past clip")
     p.add_argument(
         "--past-stride",
@@ -1667,6 +1702,13 @@ def build_parser():
     p.add_argument("--max-videos", type=int, help="first N videos by name (a quick check)")
     p.add_argument("--tag", help="added to the name of the files written")
     p.add_argument("--point-order", choices=("xy", "yx"), help="only used when the check on the pixels cannot tell")
+    p.add_argument(
+        "--anchor",
+        choices=pointtrack.ANCHORS,
+        default="first",
+        help="the frame the pairs of a label share: first, (s, s + pair), or last, (s - pair, s), for an encoder "
+        "whose token describes its own frame from that frame and earlier ones",
+    )
     p.set_defaults(fn=run_pointtrack_still)
 
     p = sub.add_parser("pointtrack-figure", help="one frame of R3 for a figure: the readout's answer on every token")

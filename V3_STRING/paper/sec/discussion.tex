@@ -8,8 +8,11 @@
   \item \emph{A teacher is required.} The target comes from a frozen copy
     of a released encoder and the student starts from the same weights.
     The speed code is a re-expression of motion information the teacher
-    already holds; we have not trained from random weights, nor under
-    an objective that needs no teacher~\cite{kuhn2026levjepa}.
+    already holds; we have not trained from random weights, nor, on
+    video, under an objective that needs no
+    teacher~\cite{kuhn2026levjepa}. In a small rendered world three
+    terms on one network give a speed code without one, from a
+    displacement code made with labels (supplement).
   \item \emph{On real video the conversion is partial.} From a lone token
     the whole feature moves half of the way to a fixed interval, and both
     lines we wrote in advance are missed. The reading against the teacher

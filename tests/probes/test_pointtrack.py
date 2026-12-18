@@ -2702,6 +2702,379 @@ class Command(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "the pixels say xy"):
                 self._run(root, ["--point-order", "yx"], data=_moving_patch_file(n_frames=60))
 
+    def test_pairs_that_end_at_the_label_are_read_from_the_pixels_to_the_report(self):
+        """`--anchor last`: on videos of one blob, an encoder that reports the
+        move it sees between its two frames has share 1 and one that stretches
+        it by its clock share 0, the rows are the labels with 6 frames before
+        them, and the token of every row is where the blob is at the frame
+        the pairs END at."""
+        data = _dot_file(n_videos=10)
+        for follows in (True, False):
+            kept = {}
+
+            def collect(*args, **kwargs):
+                kept["anchor"] = kwargs.get("anchor")
+                return pointtrack_collect(*args, **kwargs)
+
+            pointtrack_collect = pointtrack.collect
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+                root = Path(tmp)
+                with mock.patch.object(pointtrack, "collect", collect):
+                    report = self._run(root, ["--anchor", "last"], data=data, size="256", encoder=_BlobSpeed(follows))
+                self.assertEqual(sorted(path.name for path in (root / "out").iterdir()), [
+                    "g0_pointtrack_run_latest_anchorlast_alone.json",
+                    "g0_pointtrack_run_latest_anchorlast_alone_rows.npz",
+                ])  # fmt: skip
+                with np.load(root / "out" / "g0_pointtrack_run_latest_anchorlast_alone_rows.npz") as saved:
+                    arrays = {key: saved[key] for key in saved.files}
+            self.assertEqual(kept["anchor"], "last")
+            self.assertEqual(report["settings"]["pairs_share_their"], "last frame")
+            self.assertEqual(report["settings"]["frames_point_must_be_seen_in"], [0, -1, -2, -4, -6])
+            self.assertEqual(report["settings"]["layouts"], ["alone"])
+            self.assertNotIn("clip", report)
+            part = report["alone"]
+            self.assertEqual(part["rows"], 10 * (56 - 6))  # a label at every frame with 6 before it
+            self.assertEqual(int(arrays["alone_frame"].min()), 6)
+            self.assertEqual(int(arrays["alone_frame"].max()), 55)
+            self.assertAlmostEqual(part["readout"]["6"]["share"]["value"], 0.0 if follows else 1.0, delta=0.1)
+            if not follows:
+                self.assertGreater(part["readout"]["6"]["slope"]["value"], 0.8)
+            # the label is the move over the 6 frames that END at the row's frame
+            names = sorted(data)
+            for v, name in enumerate(names):
+                centre = data[name]["points"][0].astype(np.float64) * np.array([455.0, 256.0]) - np.array([99.0, 0.0])
+                rows = arrays["alone_video"] == v
+                frame = arrays["alone_frame"][rows]
+                moved = centre[frame] - centre[frame - 6]
+                np.testing.assert_allclose(arrays["alone_dx"][rows], moved[:, 0], atol=1e-3)
+                np.testing.assert_allclose(arrays["alone_dy"][rows], moved[:, 1], atol=1e-3)
+
+    def test_pairs_that_end_at_the_label_feed_the_frames_before_it(self):
+        """With `--anchor last` the token of a row holds the blob in the LATER
+        frame of every pair (the frame of the label) and, when the pair is
+        wide, no longer in the earlier one; the full run's files are left."""
+        data = _dot_file(n_videos=6)
+        kept = {}
+
+        def collect(*args, **kwargs):
+            kept["out"] = pointtrack_collect(*args, **kwargs)
+            return kept["out"]
+
+        pointtrack_collect = pointtrack.collect
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            self._run(root, data=data, size="256")
+            full = (root / "out" / "g0_pointtrack_run_latest.json").read_bytes()
+            with mock.patch.object(pointtrack, "collect", collect):
+                self._run(root, ["--anchor", "last", "--layouts", "alone", "past"], data=data, size="256")
+            self.assertEqual((root / "out" / "g0_pointtrack_run_latest.json").read_bytes(), full)
+            self.assertTrue((root / "out" / "g0_pointtrack_run_latest_anchorlast_alone-past.json").exists())
+            with self.assertRaisesRegex(SystemExit, 'layout "clip" is not built'):
+                self._run(root, ["--anchor", "last", "--layouts", "clip"], data=data, size="256")
+        for layout, least in (("alone", 6), ("past", 42)):
+            rows = kept["out"][layout]
+            self.assertEqual(int(rows["frame"].min()), least, layout)
+            for pair in pointtrack.PAIR_FRAMES:
+                first, second = rows["x"][pair][:, 0], rows["x"][pair][:, 1]  # `_FirstAndSecond`: grey of the patch
+                # black is about -2 after normalising: the blob's centre is in the row's patch at the later frame
+                self.assertGreater(float((second > -1.9).mean()), 0.99, f"{layout} {pair}")
+            # 6 frames earlier the blob (25 px, 0.4 to 1.3 px a frame in the square) covers less of that patch
+            self.assertLess(float(rows["x"][6][:, 0].mean()), float(rows["x"][6][:, 1].mean()), layout)
+            self.assertLess(float(rows["x"][6][:, 0].mean()), float(rows["x"][1][:, 0].mean()), layout)
+        twice = kept["out"]["alone"]["x"][pointtrack.STATIC]
+        np.testing.assert_array_equal(twice[:, 0], twice[:, 1])  # the frame of the label, twice
+        np.testing.assert_array_equal(twice[:, 1], kept["out"]["alone"]["x"][6][:, 1])
+
+    def test_a_token_per_frame_with_pairs_that_end_at_the_label(self):
+        """`_EachFrame`'s later-frame token is `_FirstAndSecond`'s token, with
+        `--anchor last` as without; and the still command then also gives how
+        far a token moves between pairs."""
+
+        def arrays(path):
+            with np.load(path) as saved:
+                return {key: saved[key] for key in saved.files}
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            pair, frame = Path(tmp) / "pair", Path(tmp) / "frame"
+            data = _with_still_points(_moving_patch_file(n_frames=60))
+            reports = {}
+            for root, encoder, tubelet in ((pair, None, 2), (frame, _EachFrame(), 1)):
+                root.mkdir()
+                reports[root] = [
+                    self._run(root, ["--anchor", "last"], data=data, size="64", encoder=encoder, tubelet=tubelet),
+                    self._still(root, ["--anchor", "last"], encoder=encoder, tubelet=tubelet),
+                ]
+            for name in (
+                "g0_pointtrack_run_latest_anchorlast_alone_rows.npz",
+                "g0_pointtrack_run_latest_anchorlast_still_rows.npz",
+            ):
+                a, b = arrays(pair / "out" / name), arrays(frame / "out" / name)
+                self.assertEqual(sorted(a), sorted(b))
+                for key in a:
+                    np.testing.assert_array_equal(a[key], b[key], err_msg=key)
+            for report in reports[frame]:
+                self.assertIn("in that frame", report["settings"]["per_frame_tokens"]["token_read"])
+            first = self._run(frame, ["--layouts", "alone"], data=data, size="64", encoder=_EachFrame(), tubelet=1)
+            self.assertIn("in the first", first["settings"]["per_frame_tokens"]["token_read"])
+            still = reports[pair][1]
+            self.assertEqual(still["settings"]["pairs_share_their"], "last frame")
+            self.assertEqual(still["shown"], ["1", "2", "4", "6", "last frame twice"])
+            rows = arrays(pair / "out" / "g0_pointtrack_run_latest_anchorlast_still_rows.npz")
+            self.assertEqual(set(rows["point"][rows["still"]]), {5, 6, 7})
+            self.assertGreaterEqual(int(rows["frame"].min()), 6)
+            between = still["between_pairs"]
+            self.assertEqual(between["shown"], [0, 1, 2, 4, 6])
+            self.assertEqual(between["counts"]["still_rows"], int(rows["still"].sum()))
+            self.assertEqual(between["counts"]["moving_rows"], int((~rows["still"]).sum()))
+            self.assertEqual(len(between["moving"]), 10)
+            # a point on the sliding square: its patch is another picture 6 frames (12 px) earlier.  A still
+            # point: mostly background, the same in every frame
+            self.assertGreater(between["moving"]["1-6"]["value"], 4 * between["still"]["1-6"]["value"])
+            self.assertGreater(between["moving_less_still"]["1-6"]["low"], 0.0)
+            # without `--anchor` the still command writes its own file and the same measure
+            plain = self._still(pair)
+            self.assertTrue((pair / "out" / "g0_pointtrack_run_latest_still.json").exists())
+            self.assertEqual(plain["shown"][-1], pointtrack.TWICE)
+            self.assertIn("between_pairs", plain)
+
+
+class PairsThatEndAtTheLabel(unittest.TestCase):
+    """`anchor="last"`: the pairs of a label are (s - pair, s)."""
+
+    def test_the_labels_are_those_of_the_video_played_backwards(self):
+        rng = np.random.default_rng(3)
+        for n_frames in (9, 20, 41):
+            points, occluded = _random_tracks(rng, 12, n_frames)
+            last = pointtrack.labels_of(points, occluded, *FRAME, SIZE, PATCH, anchor="last")
+            mirror = pointtrack.labels_of(points[:, ::-1], occluded[:, ::-1], *FRAME, SIZE, PATCH)
+            self.assertGreater(len(last["frame"]), 20)
+            self.assertEqual(last["frame"].tolist(), sorted(last["frame"].tolist()))  # by frame, then by point
+            self.assertGreaterEqual(int(last["frame"].min()), 6)
+            got = {(int(p), int(f)): i for i, (p, f) in enumerate(zip(last["point"], last["frame"]))}
+            want = {(int(p), n_frames - 1 - int(f)): i for i, (p, f) in enumerate(zip(mirror["point"], mirror["frame"]))}
+            self.assertEqual(set(got), set(want))
+            a, b = np.array([got[key] for key in sorted(got)]), np.array([want[key] for key in sorted(got)])
+            np.testing.assert_allclose(last["dx"][a], -mirror["dx"][b])  # backwards, the move is the other way
+            np.testing.assert_allclose(last["dy"][a], -mirror["dy"][b])
+            np.testing.assert_array_equal(last["token"][a], mirror["token"][b])  # the patch at the shared frame
+            np.testing.assert_array_equal(last["moving"][a], mirror["moving"][b])
+
+    def test_a_label_is_the_move_over_the_six_frames_before_it(self):
+        tracks = np.stack([_line((10, 20), (1, 0)), _line((30, 55), (0, 1))])
+        occluded = np.zeros(tracks.shape[:2], dtype=bool)
+        labels = pointtrack.labels_of(tracks, occluded, SIZE, SIZE, SIZE, PATCH, anchor="last")
+        # 12 frames leave ends 6 to 11; the second point leaves at the bottom (y = 55 + s >= 64) from s = 9 on
+        got = sorted(zip(labels["point"].tolist(), labels["frame"].tolist()))
+        self.assertEqual(got, [(0, f) for f in range(6, 12)] + [(1, f) for f in range(6, 9)])
+        at = (labels["point"] == 0) & (labels["frame"] == 9)
+        np.testing.assert_allclose(labels["dx"][at], 6.0)
+        np.testing.assert_allclose(labels["dy"][at], 0.0)
+        self.assertEqual(labels["token"][at].tolist(), [1 * GRID + 1])  # at frame 9: x = 19, y = 20
+        np.testing.assert_allclose(labels["dy"][labels["point"] == 1], 6.0)
+        # hidden in one of the frames s, s-1, s-2, s-4, s-6: no label; hidden at s-3 or s-5: kept
+        for hidden, lost in ((4, {6, 8, 10}), (9, {9, 10, 11})):
+            occluded = np.zeros(tracks.shape[:2], dtype=bool)
+            occluded[0, hidden] = True
+            kept = pointtrack.labels_of(tracks, occluded, SIZE, SIZE, SIZE, PATCH, anchor="last")
+            self.assertEqual(set(kept["frame"][kept["point"] == 0].tolist()), set(range(6, 12)) - lost, hidden)
+        self.assertEqual(len(pointtrack.labels_of(tracks[:, :6], occluded[:, :6], SIZE, SIZE, SIZE, PATCH, anchor="last")["frame"]), 0)
+        for call in (
+            lambda: pointtrack.labels_of(tracks, occluded, SIZE, SIZE, SIZE, PATCH, anchor="middle"),
+            lambda: pointtrack.collect(_telling_student, [], None, True, GRID * GRID, anchor="middle"),
+        ):
+            with self.assertRaisesRegex(ValueError, "the frame the pairs share"):
+                call()
+
+    LENGTHS = (34, 49, 50, 55, 70)
+
+    def _collect(self, layouts, **kw):
+        rng = np.random.default_rng(0)
+        self.videos = []
+        for v, n_frames in enumerate(self.LENGTHS):
+            points, occluded = _random_tracks(rng, 10, n_frames)
+            self.videos.append((f"v{v}", pointtrack.labels_of(points, occluded, *FRAME, SIZE, PATCH, anchor="last")))
+        fed = []
+
+        def student(clip, times):
+            fed.extend(clip[:, 0, :, 0, 0].tolist())
+            return _telling_student(clip, times)
+
+        load = lambda name: _telling_frames(int(name[1:]), self.LENGTHS[int(name[1:])])  # noqa: E731
+        collected = pointtrack.collect(
+            student, self.videos, load, True, GRID * GRID, batch_size=3, layouts=layouts, anchor="last", **kw
+        )
+        return collected, fed
+
+    def _labels(self, collected, rows):
+        index = {}
+        for v, (_, labels) in enumerate(self.videos):
+            for i in np.flatnonzero(labels["moving"]):
+                index[(v, int(labels["point"][i]), int(labels["frame"][i]))] = i
+        video = np.array([int(collected["videos"][v][1:]) for v in rows["video"]])
+        keys = list(zip(video.tolist(), rows["point"].tolist(), rows["frame"].tolist()))
+        token = np.array([self.videos[v][1]["token"][index[(v, p, f)]] for v, p, f in keys])
+        return video, token, index, keys
+
+    def test_a_token_fed_alone_is_the_pair_that_ends_at_its_label(self):
+        collected, fed = self._collect(("alone",))
+        rows = collected["alone"]
+        self.assertIsNone(collected["clip"])
+        video, token, index, keys = self._labels(collected, rows)
+        self.assertEqual(set(keys), set(index))  # every moving label, once
+        self.assertEqual(len(keys), len(index))
+        self.assertEqual(set(rows["x"]), {0, 1, 2, 4, 6})
+        for pair, x in rows["x"].items():
+            where = f"pair {pair}"
+            np.testing.assert_allclose(x[:, 0], rows["frame"] - pair, err_msg=where)  # the frame before
+            np.testing.assert_allclose(x[:, 1], rows["frame"], err_msg=where)  # the frame of the label, last
+            np.testing.assert_allclose(x[:, 2], video, err_msg=where)
+            np.testing.assert_allclose(x[:, 3], token, err_msg=where)
+            told = (6 if pair == pointtrack.STATIC else pair) / 24.0
+            np.testing.assert_allclose(x[:, 4], 0.0, atol=1e-6, err_msg=where)
+            np.testing.assert_allclose(x[:, 5], told, atol=1e-6, err_msg=where)
+        self.assertGreaterEqual(min(min(clip) for clip in fed), 0.0)
+        self.assertTrue(all(len(clip) == 2 and clip[0] <= clip[1] for clip in fed))
+        # a false clock changes the time told and nothing else: the same two frames, ending at the label
+        told, _ = self._collect(("alone",), told={6: (3,), 2: (5,)})
+        for pair, frames_told in ((6, 3), (2, 5)):
+            x = told["alone"]["x_told"][pair][frames_told]
+            np.testing.assert_array_equal(x[:, :4], told["alone"]["x"][pair][:, :4])
+            np.testing.assert_allclose(x[:, 0], told["alone"]["frame"] - pair)
+            np.testing.assert_allclose(x[:, 5], frames_told / 24.0, atol=1e-6)
+
+    def test_the_past_clip_ends_at_the_frame_of_the_label(self):
+        for tokens, stride in ((4, 2), (3, 2)):
+            collected, fed = self._collect(("past",), past=(tokens, stride))
+            rows, fed = collected["past"], np.array(fed)
+            video, token, index, keys = self._labels(collected, rows)
+            reach = (tokens - 1) * stride * 6 + 6  # the clip of the widest pair, and that pair itself
+            self.assertEqual(set(keys), {key for key in index if key[2] >= reach})
+            self.assertEqual(len(keys), len(set(keys)))
+            self.assertGreater(len(keys), 20)
+            for pair, x in rows["x"].items():
+                np.testing.assert_allclose(x[:, 0], rows["frame"] - pair)
+                np.testing.assert_allclose(x[:, 1], rows["frame"])
+                np.testing.assert_allclose(x[:, 3], token)
+                np.testing.assert_allclose(x[:, 6], tokens - 1)  # the last time-step of its clip
+            # every clip fed ends at its last frame, shows nothing later, and is at an even frame rate
+            np.testing.assert_array_equal(fed.max(axis=1), fed[:, -1])
+            self.assertGreaterEqual(fed.min(), 0.0)
+            pairs = fed[:, -1] - fed[:, -2]
+            self.assertEqual(set(pairs.tolist()), {1.0, 2.0, 4.0, 6.0})
+            np.testing.assert_array_equal(np.diff(fed, axis=1), np.repeat(pairs[:, None], 2 * tokens - 1, axis=1))
+            self.assertEqual(set(fed[:, -1].tolist()), set(float(key[2]) for key in keys))
+        with self.assertRaisesRegex(ValueError, 'layout "clip" is not built'):
+            self._collect(("alone", "clip"))
+
+    def test_a_still_label_stays_put_in_the_frames_before_it(self):
+        rng = np.random.default_rng(5)
+        n_frames = 30
+        points, occluded = _random_tracks(rng, 30, n_frames)
+        points[::3] = points[::3, :1]  # every third point never moves
+        last = pointtrack.labels_of(points, occluded, *FRAME, SIZE, PATCH, anchor="last")
+        mirror = pointtrack.labels_of(points[:, ::-1], occluded[:, ::-1], *FRAME, SIZE, PATCH)
+        still = pointtrack.still_labels(points, occluded, *FRAME, SIZE, "xy", last, keep=10**6, anchor="last")
+        want = pointtrack.still_labels(points[:, ::-1], occluded[:, ::-1], *FRAME, SIZE, "xy", mirror, keep=10**6)
+        self.assertGreater(int(still.sum()), 10)
+        self.assertLess(int(still.sum()), len(still))
+        got = set(zip(last["point"][still].tolist(), last["frame"][still].tolist()))
+        self.assertEqual(got, set(zip(mirror["point"][want].tolist(), (n_frames - 1 - mirror["frame"][want]).tolist())))
+        # by hand: a point that jumps between frames 9 and 10 is not still at a label whose 6 frames before it
+        # hold the jump, and is at the others
+        k = np.arange(20)[:, None]
+        tracks = np.stack([
+            np.array([[8.0, 8.0]]) + [0.0, 0.0] * k,  # 0: never moves
+            np.array([[24.0, 40.0]]) + [1.0, 0.0] * k,  # 1: moves, so every frame has a moving label
+            np.array([[56.0, 56.0]]) + np.where(k >= 10, 3.0, 0.0) * [1.0, 0.0],  # 2: jumps once
+        ]) / 64.0  # fmt: skip
+        hidden = np.zeros(tracks.shape[:2], dtype=bool)
+        labels = pointtrack.labels_of(tracks, hidden, 64, 64, 64, 16, anchor="last")
+        quiet = pointtrack.still_labels(tracks, hidden, 64, 64, 64, "xy", labels, anchor="last")
+        frames_of = lambda point: set(labels["frame"][quiet & (labels["point"] == point)].tolist())  # noqa: E731
+        self.assertEqual(frames_of(0), set(range(6, 20)))
+        self.assertEqual(frames_of(1), set())
+        self.assertEqual(frames_of(2), {6, 7, 8, 9, 16, 17, 18, 19})
+        # read as pairs that START at the label, the same arrays give other frames
+        forward = pointtrack.labels_of(tracks, hidden, 64, 64, 64, 16)
+        ahead = pointtrack.still_labels(tracks, hidden, 64, 64, 64, "xy", forward)
+        self.assertEqual(set(forward["frame"][ahead & (forward["point"] == 2)].tolist()), {0, 1, 2, 3, 10, 11, 12, 13})
+
+
+def _between_rows(seed=0):
+    """Rows whose token is a point's look plus, when it moves, the pair times
+    the video's own step along one direction; a still row is its look plus one
+    fixed offset whenever a second frame is shown."""
+    rng = np.random.default_rng(seed)
+    dim, per_video = 6, (7, 12, 5, 9)
+    steps = (0.5, 1.0, 2.0, 0.0)  # video 3 does not follow the pair at all
+    video, still, look = [], [], []
+    for v, n in enumerate(per_video):
+        for k in range(n):
+            video.append(v), still.append(v != 0 and k % 3 == 0), look.append(rng.normal(0, 3.0, dim))
+    video, still, look = np.array(video), np.array(still), np.array(look)
+    along, offset = np.eye(dim)[0], 0.3 * np.eye(dim)[1]
+    x = {}
+    for pair in (0, 1, 2, 4, 6):
+        moved = np.array(steps)[video][:, None] * pair * along
+        x[pair] = (look + np.where(still[:, None], offset * (pair > 0), moved)).astype(np.float32)
+    return {"video": video, "still": still, "x": x}, np.array(steps), look
+
+
+class BetweenPairs(unittest.TestCase):
+    def test_the_distance_is_a_mean_over_videos_as_a_share_of_the_distance_between_videos(self):
+        rows, steps, look = _between_rows()
+        report = pointtrack.between_pairs(rows, seed=4)
+        other = np.random.default_rng(4).permutation(len(look))
+        unrelated = rows["video"] != rows["video"][other]
+        scale = np.square(rows["x"][6][unrelated] - rows["x"][6][other[unrelated]]).sum(axis=1).mean()
+        self.assertAlmostEqual(report["scale_squared_distance_between_videos"], scale, places=4)
+        self.assertEqual(report["rows_paired_with_another_video"], int(unrelated.sum()))
+        self.assertEqual(report["shown"], [0, 1, 2, 4, 6])
+        self.assertEqual(list(report["moving"]), ["0-1", "0-2", "0-4", "0-6", "1-2", "1-4", "1-6", "2-4", "2-6", "4-6"])
+        self.assertEqual(report["counts"], {"videos": 4, "moving_rows": 24, "still_rows": 9, "videos_with_still_rows": 3})
+        for key in report["moving"]:
+            a, b = (int(part) for part in key.split("-"))
+            # one number per video, whatever its number of rows, then the mean of the four
+            want = np.mean(np.square(steps * (b - a))) / scale
+            self.assertAlmostEqual(report["moving"][key]["value"], want, places=5, msg=key)
+            self.assertEqual(report["moving"][key]["groups"], 4)
+            quiet = 0.09 / scale if a == 0 else 0.0  # the offset comes with any second frame
+            self.assertAlmostEqual(report["still"][key]["value"], quiet, places=5, msg=key)
+            self.assertEqual(report["still"][key]["groups"], 3)
+            # over the three videos that have still rows: video 0 is left out
+            less = np.mean(np.square(steps[1:] * (b - a))) / scale - quiet
+            self.assertAlmostEqual(report["moving_less_still"][key]["value"], less, places=5, msg=key)
+            self.assertEqual(report["moving_less_still"][key]["groups"], 3)
+            self.assertLessEqual(report["moving"][key]["low"], report["moving"][key]["value"])
+            self.assertGreaterEqual(report["moving"][key]["high"], report["moving"][key]["value"])
+
+    def test_without_still_rows_and_what_is_refused(self):
+        rows, _, _ = _between_rows()
+        moving = {"video": rows["video"], "x": rows["x"]}  # no "still": every row counts as moving
+        report = pointtrack.between_pairs(moving)
+        self.assertEqual(report["counts"]["still_rows"], 0)
+        self.assertEqual(report["still"]["1-6"]["groups"], 0)
+        self.assertEqual(report["moving_less_still"]["1-6"]["groups"], 0)
+        self.assertEqual(report["moving"]["1-6"]["groups"], 4)
+        one = {"video": np.zeros_like(rows["video"]), "x": rows["x"]}
+        with self.assertRaisesRegex(ValueError, "more than one video"):
+            pointtrack.between_pairs(one)
+        for missing in (0, 6):
+            with self.assertRaisesRegex(ValueError, "the anchor frame twice and the pair of the label"):
+                pointtrack.between_pairs({**rows, "x": {k: v for k, v in rows["x"].items() if k != missing}})
+
+    def test_the_text_names_the_inputs(self):
+        rows, _, _ = _between_rows()
+        text = pointtrack.format_between_pairs(pointtrack.between_pairs(rows), "last frame twice")
+        lines = text.split("\n")
+        self.assertEqual(len(lines), 12)
+        self.assertIn("0 = last frame twice", lines[0])
+        self.assertIn("24 moving rows in 4 videos, 9 still rows in 3", lines[0])
+        self.assertTrue(lines[2].startswith("  0 and 1 | "))
+        self.assertTrue(lines[-1].startswith("  4 and 6 | "))
+        self.assertIn("n/a", pointtrack.format_between_pairs(pointtrack.between_pairs({"video": rows["video"], "x": rows["x"]})))
+        self.assertIn(pointtrack.TWICE, pointtrack.format_between_pairs(pointtrack.between_pairs(rows)))
+
 
 if __name__ == "__main__":
     unittest.main()

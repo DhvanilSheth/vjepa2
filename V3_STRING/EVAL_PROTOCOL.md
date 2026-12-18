@@ -2398,6 +2398,165 @@ trained otherwise. The attention preference, the world and the horizon
 were set after seeing pilots of A1. The predictions were written for
 arms from random weights and are applied to arms from a start.
 
+### 2026-12-17, later: stage B, three gates on the released LeVJEPA before anything is trained on it, with predictions before any run
+
+**Why now.** Stage A's arms are still running on the laptop (6 of 13
+done). The rule above lets the design go to stage B if A1 meets share
+and sensitivity on both seeds, and it does, read from the two finished
+reports: share 0.03 to 0.11 and 0.09 to 0.13, sensitivity 0.58 to 0.82
+and 0.65 to 0.86 (clock share 0.65 to 0.80 and 0.58 to 0.72, short of
+its range; A5's lowest share is 0.695 against a line of 0.7). The full
+scoring of stage A goes into §11a when the last arm ends; nothing in
+this entry depends on the seven arms still running. Stage B trains
+nothing. Order agreed with the user: LeVJEPA first, the other encoders
+after.
+
+**B1: the point-track test with pairs that END at the label
+(`--anchor last`).** The run of 2026-12-17 read LeVJEPA's later-frame
+token at the patch that held the point in the FIRST frame, with pairs
+(s, s + k). Term 1 of the design, for a causal encoder, compares views
+that end on one frame, (τ − Δ_in, τ) and (τ − Δ_ref, τ), and acts on
+the token of that frame. So the reading that matches it is: pairs
+(s − k, s), the label the move from s − 6 to s, the token of frame s at
+the patch that holds the point at s. It is also the reading the earlier
+entry named as not done ("the token at the patch where the point
+arrives"). Built into `labels_of`, `collect` (lone token and the clip
+that ends at the token; "clip" is refused) and `still_labels`; the
+default leaves every earlier command as it was. The first frame shown
+twice becomes frame s shown twice.
+
+**B2: how far a token moves when only the pair changes
+(`pointtrack.between_pairs`, written by `pointtrack-still`).** No
+readout. For every two inputs among the anchor frame twice and the
+pairs 1, 2, 4, 6: the squared distance between the tokens of one label,
+as a share of the squared distance between tokens of different videos,
+a mean over videos with an interval, for moving rows, for still rows,
+and the first less the second. It is the value term 1 starts from. On
+still rows there is no motion of the patch to convert, so what is left
+there is the term's floor.
+
+**B3: what one update costs (`app/rate_views/preflight.py`).** One
+update as section 5 of the design has it for this kind of encoder: two
+views of each moment that end on one frame, the single frame a horizon
+later, the linear map, the predictor told the horizon, the three terms
+of `terms.py` with gradients through everything, one optimiser step at
+learning rate 0 (the cost of a real one; the encoder leaves unchanged).
+Per batch size: seconds per update, peak memory, each term's value, the
+norm of each term's gradient on the encoder, and how many of the
+encoder's weight tensors no term reaches. A batch that does not fit is
+recorded and ends the list. The time path of stage D is not in it (one
+added vector per token).
+
+**What is run.** LeVJEPA ViT-L throughout; RoboTAP at every 12th frame
+and DAVIS at every frame at 256 px for B1 and B2 (as the earlier run,
+so the two readings can be set side by side); 224 px, its training
+size, with frames of RoboTAP for B3.
+- B1: `pointtrack --anchor last --layouts alone past --partitions 3` on
+  both sets; `pointtrack-still --anchor last` on RoboTAP.
+- B2: read off that still run; and `pointtrack-still` with the pairs
+  starting at the label for LeVJEPA and for Meta's released ViT-B (the
+  start of stage C), for the same measure.
+- B3: `preflight --batch 4 8 16 32`, autocast to 16-bit floats.
+
+**Predictions, written before any of it is run.**
+
+*B1, LeVJEPA, pairs ending at the label.*
+1. **Readable alone on RoboTAP:** sensitivity 0.25 or more at 2, 4 and
+   6 frames, and 0.70 or more at 6 (pairs starting at the label: 0.56,
+   0.73, 0.82).
+2. **A displacement code alone:** share 0.7 to 1.2 at 2, 4, 6 on
+   RoboTAP and 0.7 to 1.4 at all four pairs on DAVIS (before: 0.91 to
+   1.05, and 0.99 to 1.15 with intervals up to 1.36).
+3. **At the end of a clip:** share 0.6 to 1.25 at the pairs read, both
+   sets (before: 0.94 to 1.10 and 1.00 to 1.17).
+4. **Read no worse at its own patch** (the least sure): sensitivity at
+   4 and 6 frames on RoboTAP alone not more than 0.05 under the earlier
+   reading, so 0.68 and 0.77 or more. The token is now of one frame at
+   the point's own patch; the earlier reading may have gained from what
+   the point left behind at its old patch.
+5. **Moving against still, RoboTAP, fitted at 6:** separation shown 6
+   apart of 1 octave or more; change of the separation from 6 apart to
+   1 of −0.5 to −1.8; separation with the last frame twice under 0.5 in
+   size.
+
+*B2, LeVJEPA, pairs ending at the label, RoboTAP.*
+6. **The difference between pairs is about motion:** for each of the
+   six pairs of real inputs, moving less still has an interval above 0.
+7. **It grows with the ratio of the gaps, on moving rows:** 1 against 6
+   more than 2 against 6 more than 4 against 6; and 1 against 6 more
+   than 1 against 4 more than 1 against 2.
+8. **The floor is under half** (the gate's number): on still rows the
+   distance between the tokens at 2 and at 4 frames (either side of
+   this model's own step of 3.2 frames) is under half of that on moving
+   rows.
+Not predicted, described: the sizes against the distance between
+videos; the distances to the frame shown twice; the two runs with pairs
+starting at the label.
+
+*B3.*
+9. **Every part of the encoder is reached:** each term's gradient on
+   the encoder is a number above 0, and at most 10 of its weight
+   tensors are reached by no term (those only the summary token's path
+   uses).
+10. **A day is enough** (a guess, no earlier number for a ViT-L here):
+    a batch of 16 moments (80 frames) fits in the card's 48 GB and
+    takes 9.6 s or less an update, which is 9,000 updates in 24 hours.
+
+**What each gate decides.**
+- **B1.** If, alone on RoboTAP at 2, 4 and 6 frames, the sensitivity is
+  0.25 or more and the share 0.5 or more with its interval above 0.3,
+  stage D is built on pairs that end at a shared frame and begins from
+  a displacement code on the token term 1 acts on, as stage A's arms
+  did. If the sensitivity is under 0.25, the later frame's token at its
+  own patch does not hold the move linearly: stage D is not built on
+  this alignment, section 5 of the design is corrected, and the reading
+  of 2026-12-17 (pairs starting at the label) is the one that stands.
+  If it is readable with a share under 0.3, this token does not follow
+  the pair under this reading: said as found, the frame shown twice is
+  read first, and stage D's question is looked at again before
+  anything is built.
+- **B2.** If prediction 8 holds, term 1 is put on every patch token as
+  designed. If the floor is half or more of the moving rows' distance,
+  most of what term 1 starts from is not the motion of the patch: the
+  number is given and term 1 is looked at again before stage D is
+  built.
+- **B3.** Stage D is planned at the largest batch that fits and gives
+  9,000 updates in a day. If a batch of 8 does not, stage D as designed
+  (every weight trained) does not fit one day on this card, and what to
+  cut is agreed before it is built.
+
+**Checks on the code before any run.** 25 new tests: 11 in
+`test_pointtrack.py` (108 there now) and 14 in
+`tests/rate_views/test_preflight.py`. For the pairs that end at the
+label: the labels are those of the video played backwards with the
+moves reversed; by hand, which frames a hidden point and a point that
+jumps once take out; the frames a stand-in encoder is fed for the lone
+token, under a false clock and in the clip that ends at the token; from
+pixels to report, an encoder that reports the move it sees reads share
+1 and one that rescales by its clock reads 0; a stand-in with a token
+per frame writes the same files as its two-frame twin; the earlier
+run's files are left untouched. For `between_pairs`: rows whose
+distances are known, a mean over videos and not over rows, the videos
+with no still rows left out of the difference. For the timing step:
+the frames of each view, the terms equal to `terms.py` on the later
+frame's tokens, gradients through both target sides, the fallback for
+an encoder that refuses one frame, the learning rate of 0 leaving the
+encoder as it came, a batch that does not fit ending the list. **61
+planted faults, one at a time: 60 made a test fail at once; the 61st
+(the fallback reading the second of two equal frames) did not until the
+stand-in's tokens were made to know their frame's place.** The whole
+suite: 934 passed, 4 skipped (909 before these 25).
+
+**Limits.** One model, one run of each command. B1 and B2 at 256 px
+and two or eight frames, where the model was trained on 16 frames at
+224 px. `between_pairs` is on the encoder's tokens, not on the linear
+map the term will act on, and its scale is the distance between videos
+at the pair of 6 frames. Still rows are points that do not move in a
+scene where other things do: their tokens may still change with what
+the rest of the frame does. B3 times a step at learning rate 0 with a
+head of fresh weights, so its gradient sizes are those of the first
+update only.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -4442,6 +4601,161 @@ has a measurement under it.
   holds, not what an objective without a teacher must give, and it
   says nothing about whether such a model can be given a fixed
   interval: nothing was trained.
+
+### Stage A of the design without a teacher, scored 2026-12-18 (commit `962aff0`, laptop, no GPU)
+
+Design, settings, the list of runs, the predictions and the rule for
+the claim are in §11 (entry of 2026-12-17) and were pushed before any
+of these runs began. 3 starts and 13 arms, three at a time, 20:44 on
+2026-12-17 to 00:59 on 2026-12-18; every run exited 0. One run each
+(A1 and A3 on two seeds). Each is read on 600 scenes no model trained
+on (2,380 rows), with the point-track test's own analysis; a readout is
+fitted at each of the pairs 1, 2, 4, 6 frames apart, so a run has four
+values of each number, given in that order. Intervals are over scenes.
+Reports: `report.json` of each run (laptop, not in the repository).
+
+**Starts (displacement codes made with labels).** Token per frame, seed
+0: share 0.97, 0.94, 1.03, 1.29, sensitivity 0.93, 0.93, 0.87, 0.75;
+seed 1: 0.96, 0.94, 1.01, 1.23 and 0.94, 0.94, 0.90, 0.79. Tokens of
+two frames, seed 0: 0.99, 0.98, 0.98, 1.21 and 0.96, 0.97, 0.93, 0.83.
+All three meet their line (share 0.8 to 1.3, sensitivity 0.5 or more).
+
+**Arms on a token per frame, after 2,500 updates.**
+
+| Arm | Share | Sensitivity | Clock share | Direction error, degrees |
+|---|---|---|---|---|
+| A1, seed 0 | 0.03, 0.03, 0.05, 0.11 | 0.82, 0.81, 0.74, 0.58 | 0.65, 0.80, 0.80, 0.77 | 20, 22, 36, 50 |
+| A1, seed 1 | 0.11, 0.09, 0.09, 0.13 | 0.86, 0.85, 0.80, 0.65 | 0.58, 0.72, 0.70, 0.63 | 16, 18, 32, 46 |
+| A2, no clock | 1.02, 0.91, 0.90, 1.01 | 0.47, 0.52, 0.47, 0.28 | – | 28, 28, 39, 53 |
+| A3, no prediction term, seed 0 | not readable | 0.00 at all four | – | 94 at all four |
+| A3, seed 1 | not readable | 0.00 at all four | – | 95 at all four |
+| A4, no rate term | 0.29, 0.43, 0.62, 0.74 | 0.74, 0.76, 0.72, 0.51 | 0.63, 0.44, 0.23, 0.35 | 24, 25, 39, 51 |
+| A5, baseline | 0.83, 0.87, 0.78, 0.70 | 0.68, 0.75, 0.70, 0.52 | – | 28, 23, 36, 48 |
+| A6, targets detached | 0.05, −0.13, −0.17, −0.10 | 0.68, 0.64, 0.52, 0.35 | 0.62, 1.01, 1.20, 1.31 | 60, 66, 75, 90 |
+| A7, regulariser on frame means only | not readable | 0.00, 0.00, 0.07, 0.08 | – | 93 at all four |
+| `A1r`, A1 from random weights | not readable | 0.00 at all four | – | 94 at all four |
+| `A5r`, A5 from random weights | not readable | 0.03, 0.08, 0.19, 0.18 | – | 87, 87, 90, 91 |
+
+Every interval of A1's shares is within 0.02 of its value, of its clock
+shares within 0.05. A5's share at the pair of 6: 0.695 [0.64, 0.76].
+
+| Arm | Object against ground, AUC | Spread inside a frame over spread overall | Directions used |
+|---|---|---|---|
+| start, seed 0 | 0.813 | 0.49 | 6.9 |
+| A1, seeds 0 and 1 | 0.797, 0.782 | 0.59, 0.59 | 26.1, 25.9 |
+| A2, A4, A5, A6 | 0.775, 0.789, 0.778, 0.788 | 0.63, 0.62, 0.61, 0.56 | 25.2, 28.7, 26.7, 31.6 |
+| A3, seeds 0 and 1 | 0.711, 0.719 | 0.59, 0.58 | 31.5, 27.0 |
+| A7 | 0.742 | 0.13 | 10.5 |
+
+**Arms on tokens of two frames, seed 0.** A1: share 0.27, 0.39, 0.32,
+0.33, sensitivity 0.76, 0.80, 0.76, 0.62, clock share 0.51, 0.47, 0.45,
+0.47. A5: share 1.02, 0.85, 0.78, 0.90, sensitivity 0.59, 0.71, 0.69,
+0.53.
+
+**Against the predictions.**
+1. A1, both seeds, share −0.2 to 0.3 at all four: **met** (0.03 to
+   0.13). Sensitivity 0.5 or more at all four: **met** (0.58 to 0.86).
+   Clock share 0.7 to 1.3 at all four: **missed on both seeds** (0.65
+   to 0.80 and 0.58 to 0.72; inside the range at 3 of 4 pairs on seed 0
+   and at 1 of 4 on seed 1).
+2. A2, share 0.5 or more at all four, or sensitivity under 0.25 at all
+   four: **met** by the first (0.90 to 1.02, readable at all four).
+3. A3, mean sensitivity under half of A1's, both seeds: **met** (0.00
+   against 0.74 and 0.79). The line I was least sure of.
+4. A4, mean share at least 0.3 above A1's: **met** (0.52 against 0.06).
+5. A5, share 0.7 or more at all four: **missed** (0.695 at the pair of
+   6; 0.78 to 0.87 at the other three). Sensitivity 0.5 or more:
+   **met** (0.52 to 0.75).
+6. A6, mean share within 0.15 of A1's: **met** (−0.09 against 0.06, a
+   difference of 0.14). Mean sensitivity within 0.15: **missed** (0.55
+   against 0.74).
+7. A7, object against ground 0.05 below A1's, or spread inside a frame
+   under half of A1's: **met** by both (0.742 against 0.797; 0.13
+   against 0.59).
+8. `A1r`, sensitivity under 0.25 at all four: **met** (0.00). `A5r`, no
+   prediction: it does not reach 0.25 (highest 0.19).
+9. Tokens of two frames, "the ranges of A1 and A5": A1 **missed** on
+   share (0.27 to 0.39, over 0.3 at three pairs) and on clock share
+   (0.45 to 0.51), met on sensitivity; A5 **met** (0.78 to 1.02; 0.53
+   to 0.71).
+
+**The rule for the claim.** A1 meets share and sensitivity on both
+seeds and misses the clock share, so the sentence is said without its
+last clause and the number is given. A5's line is missed as written,
+by 0.005 at one pair of four, and the interval there holds the line.
+The rule's first sentence asks A5 to meet its line; its second, the one
+that applies, names A1 alone. I read it as: the sentence is said, with
+A5's reading beside it and the baseline described by its numbers, not
+as "a displacement code". This reading was made after the numbers were
+seen and is marked as such. **What is said: in a rendered world, on a
+small encoder with one token per frame, the three terms turn a
+displacement code made with labels into a speed code with no teacher
+and no stop-gradient (share 0.03 to 0.13 from 0.94 to 1.29, sensitivity
+0.58 to 0.86, two seeds); a false clock moves the readout by 0.58 to
+0.80 of what a true one would; the same encoder under prediction
+inside the clip with no clock reads 0.70 to 0.87.** Not said: "it is
+the clock that does it". A2 shows the clock is needed (without it the
+share stays at 0.90 to 1.02); the clock share shows it is not all of
+what the readout goes by. A1 does not miss share or sensitivity, so the
+design goes on to stage B.
+
+**What the other arms decide (the design file's table).**
+- **Term 2 stays (A3).** With terms 1 and 3 only, motion is gone from
+  the tokens on both seeds: sensitivity 0.39 to 0.60 and 0.59 to 0.78
+  at update 625, 0.00 to 0.02 and 0.18 to 0.33 at 1,250, 0.00 at 2,500;
+  direction at chance. Failure F1, as the design has it. Stage D does
+  not replace term 2 by LeVJEPA's own loss on this evidence.
+- **Term 1 stays (A4), with a limit.** Prediction over seconds alone
+  moves the share from 0.94 to 1.29 down to 0.29 to 0.74 and the clock
+  share to 0.23 to 0.63: the predictor, not told the gap, pushes part
+  of the division into the encoder, and term 1 does the rest. A4's
+  share was still falling when the run ended (0.50 to 1.15, 0.47 to
+  1.17, 0.30 to 0.83, 0.29 to 0.74 at updates 625 to 2,500), so the
+  difference from A1 is shown at 2,500 updates, not at an end state.
+- **No stop-gradient (A6).** With the targets detached the share is as
+  A1's and the clock share nearer 1 (0.62 to 1.31), but less of the
+  motion is read (sensitivity 0.35 to 0.68) and its direction is mostly
+  lost (60 to 90 degrees against 20 to 50). The prediction term ends at
+  1.19 against 0.34. Gradients through the target matter here, and in
+  favour of the design as written.
+- **The regulariser inside a frame stays (A7).** On frame means only,
+  the tokens of a frame draw together (spread 0.13 against 0.59, 10.5
+  directions against 26) and motion is gone with position (sensitivity
+  0.08 at most). Failure F3 happens at this size. I predicted the loss
+  of position, not the loss of motion.
+
+**What else is found (description, not predicted).**
+- **From random weights (F10, now on reported runs).** A1 puts no
+  motion in the tokens in 2,500 updates (0.00). The baseline, with no
+  rate term, puts in a little (0.03, 0.08, 0.19, 0.18, under the floor
+  of 0.25, rising through the run). One run each.
+- **With tokens of two frames the same terms go two thirds of the
+  way.** Share 0.98 to 1.21 at the start, 0.31 to 0.41 at update 1,250,
+  0.25 to 0.44 at 1,875, 0.27 to 0.39 at 2,500: it stopped moving. One
+  seed. This is the kind of encoder of stages C and E, not of stage D.
+- **The baseline's share falls slowly with no clock.** Lowest of four:
+  0.84, 0.86, 0.78, 0.70 at updates 625 to 2,500, with sensitivity
+  steady from 625 on (0.52 to 0.77). Not explained; where it would stop
+  is not known.
+- **Without the clock, the rate term costs sensitivity, not share.**
+  A2 against A5: share 0.90 to 1.02 against 0.70 to 0.87, sensitivity
+  0.28 to 0.52 against 0.52 to 0.75.
+- **A1 was close to still at the end on share and not on the clock.**
+  Seed 0, updates 625 to 2,500: share 0.16 to 0.23, 0.02 to 0.12, −0.02
+  to 0.06, 0.03 to 0.11; clock share 0.55 to 0.68, 0.65 to 0.79, 0.70
+  to 0.84, 0.65 to 0.80. The clock share does not rise after 1,250.
+- **Sensitivity is lowest at the pair of 6 in every arm and in the
+  starts** (0.58 and 0.65 for A1, 0.75 and 0.79 for the starts), and
+  direction error grows with the pair (20 to 50 degrees for A1).
+
+**Limits.** One rendered world of rigid motion, one size of encoder
+(width 128, 4 blocks), 2,500 updates, two seeds for A1 and A3 and one
+for the rest. The start is made with labels: a stand-in for a released
+encoder, not one. The attention preference, the world and the horizon
+were set on pilots of A1. Nothing here is about real video, and the
+only statements about random weights are those of `A1r` and `A5r`.
+The cost I wrote ("about 20 minutes an arm") was for one arm alone;
+three together took 58 to 61 minutes each.
 
 ## 12. Order and cost
 

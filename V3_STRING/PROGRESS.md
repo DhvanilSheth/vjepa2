@@ -1158,8 +1158,32 @@ for an encoder without a teacher is not designed.
   labels, as stages C and D begin from released encoders; stage A asks
   what the terms do to such a code, not whether they make motion from
   nothing** (design file, F10).
-- **Not run: any reported arm.** Settings, the list of runs, the
-  predictions and the rule for the claim are in the protocol entry.
+- **Stage A scored 2026-12-18** (protocol §11a; 3 starts and 13 arms on
+  the laptop, all exited 0). On a token per frame, A1 turns the
+  displacement code into a speed code on both seeds with no teacher and
+  no stop-gradient: share 0.03 to 0.13 (from 0.94 to 1.29), sensitivity
+  0.58 to 0.86. **Missed: A1's clock share** (0.58 to 0.80 against 0.7
+  to 1.3, both seeds), **A5's lowest share** (0.695 against 0.7, at one
+  pair of four), **A6's sensitivity** (0.55 against A1's 0.74) and
+  **A1 on tokens of two frames** (share 0.27 to 0.39, stopped there).
+  Met: A2 (no clock: share 0.90 to 1.02), A3 (no prediction term:
+  motion gone on both seeds), A4 (no rate term: share 0.29 to 0.74,
+  still falling), A7 (regulariser on frame means only: tokens of a
+  frame draw together, motion gone), `A1r` (from random weights: no
+  motion). By the rule the sentence is said without "it is the clock
+  that does it", with A5's reading beside it. All three terms, both
+  parts of the regulariser and the absence of a stop-gradient are kept.
+  The design goes on to stage B.
+- **Stage B built for LeVJEPA, not run** (protocol §11, 2026-12-17,
+  later; begun once A1 had met share and sensitivity on both seeds).
+  B1: the point-track test with pairs that END at the label
+  (`--anchor last`), the reading that matches what term 1 compares for
+  a causal encoder. B2: how far a token moves when only the pair
+  changes, on moving and on still points (`between_pairs`, in the still
+  command's report); on still points it is the floor of term 1. B3: one
+  update of the three terms on the encoder itself, timed per batch size
+  (`app/rate_views/preflight.py`). Ten predictions and what each gate
+  decides are on record before any of it is run.
 - **CleanJepa** (read at commit `19b705d`, not run): same call and
   token order as V-JEPA, no time input, a recipe without a teacher in
   the family of stage C. The terms need tensors only. Design file §11.
@@ -1181,6 +1205,11 @@ Statements made during the project that turned out wrong.
 | "`w9` will land nearer 1 than 0" | it landed at 0.32 |
 | The first launch of `w8` and `w9` | the new loader refused dataset weights, which every config sets; fixed in `41007a6` |
 | A training log read as `w9` | it was `w10`; the new loader had not yet run |
+| "A1's clock share will be 0.7 to 1.3" (stage A, 2026-12-17) | 0.58 to 0.80 on two seeds; the code is a speed code by its share, and a false clock moves the readout by less than a true one would |
+| "A6, with the targets detached, will read as A1" | share as A1's, sensitivity 0.55 against 0.74 and direction mostly lost |
+| "With tokens of two frames A1 will read as with a token per frame" | share 0.27 to 0.39 against 0.03 to 0.13, one seed |
+| "The baseline A5 will keep a share of 0.7 or more" | 0.695 at one pair of four; its share falls slowly through the run with no clock, not explained |
+| "Stage A takes about 20 minutes an arm" (1.5 to 3 hours in all) | 58 to 61 minutes an arm with three running together, 4 hours 15 minutes in all; it should have been offered to the server |
 
 ---
 

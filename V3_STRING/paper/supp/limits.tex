@@ -12,6 +12,53 @@ weights or without a pretrained teacher. The speed code is therefore a
 re-expression of motion information the teacher already holds; the method
 does not show that the information can be learned this way from the start.
 
+\paragraph{Without a teacher, in a rendered world only (added 2026-12-18).}
+We have tried a fixed interval with no teacher on rendered motion and not
+on video. The world: $64$\,px frames of a periodic texture moving at a
+steady velocity, in half of the scenes with a round object of its own
+texture and velocity; speeds log-uniform over $8$ to $96$\,px/s; frames
+drawn at any time, so gaps are log-uniform over $1/48$ to $1/4$\,s. The
+encoder: a ViT of width $128$ and $4$ blocks on $8$\,px patches with one
+token per patch and frame, causal over frames (the kind of
+LeVJEPA~\cite{kuhn2026levjepa}), given the gap as an added embedding that
+starts at zero. It is first fitted with labels for $800$ updates so that
+a linear map of a token gives how far its patch moved between the two
+frames shown: a displacement code, as the released encoders are by our
+point-track test. From there it is trained for $2{,}500$ updates of
+$128$ scenes with no label, no second network and no stop-gradient, on
+three terms. (1)~The tokens of one moment seen at the drawn gap and at a
+reference gap of $1/8$\,s, two views that end on the same frame, must
+agree after a linear map that is given no time. (2)~From those tokens
+and a horizon $h$ in seconds, a predictor that is told $h$ and not the
+gap predicts the tokens of the single frame $h$ later. (3)~The
+regulariser of LeJEPA~\cite{balestriero2025lejepa} on frame means and on
+tokens with their frame's mean removed. The reading is the point-track
+test's own analysis on $600$ scenes not trained on, with a readout
+fitted at each of the pairs $1$, $2$, $4$, $6$ frames apart.
+
+Predictions and the rule for the claim were recorded before the runs.
+On two seeds the share goes from $0.94$ to $1.29$ at the start to $0.03$
+to $0.13$ ($1$ is a displacement code, $0$ a speed code) with
+sensitivity $0.58$ to $0.86$; both lines are met. A third is missed: when
+the same frames are told a false clock, the readout moves by $0.58$ to
+$0.80$ of what a true one would, where we wrote $0.7$ to $1.3$. Under
+prediction inside the clip with no clock and no term~(1), the baseline,
+the share ends at $0.70$ to $0.87$; we wrote $0.7$ or more and one pair
+of four reads $0.695$. One run each for what follows. Without the clock
+the share stays at $0.90$ to $1.02$. Without term~(2) motion leaves the
+tokens (sensitivity $0.00$, two seeds). Without term~(1) the share ends
+at $0.29$ to $0.74$ and was still falling. With the regulariser on frame
+means only, the tokens of a frame draw together and motion is lost with
+position. With a stop-gradient on the targets the share is unchanged,
+less motion is read (sensitivity $0.35$ to $0.68$) and its direction is
+mostly lost. With an encoder whose tokens span two frames, the kind of
+V-JEPA, the same terms stop at a share of $0.27$ to $0.39$. From random
+weights the three terms put no motion in the tokens in $2{,}500$ updates
+(sensitivity $0.00$), so nothing here says the code can be learned from
+the start. This is one rendered world of rigid motion and one small
+encoder whose starting point was made with labels; it is not evidence
+about video, and no encoder of this paper's tables was trained this way.
+
 \paragraph{On real video the whole feature is converted by half.}
 The rendered speed test uses translations of still images, without motion
 blur, rotation, scaling or occlusion, and the method passes it, also when

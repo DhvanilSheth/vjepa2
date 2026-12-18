@@ -2,8 +2,11 @@
 
 Status: proposed 2026-12-17; **stage A agreed and built the same day**
 (`app/rate_views/`, tests in `tests/rate_views/`), with the order "LeVJEPA
-first, then the rest". Stages B to E not built. What was run, and when,
-is in `EVAL_PROTOCOL.md`.
+first, then the rest", **and scored 2026-12-18** (section 8: A1 gives a
+speed code on a token per frame, its clock share misses; every term is
+kept). **Stage B built for LeVJEPA** (the three gates below; not yet
+run). Stages C to E not built. What was run,
+and when, is in `EVAL_PROTOCOL.md`.
 Background: `CANONICAL_TARGETS_DESIGN.md` (the method with a frozen
 teacher), `PROGRESS.md` §8.4 (LeVJEPA), `EVAL_PROTOCOL.md` §11a (the
 released LeVJEPA ViT-L is a displacement code, scored 2026-12-17).
@@ -174,7 +177,10 @@ Not covered by the argument:
 For the causal kind the point-track test needs one addition: pairs that
 END on a shared frame, (s − k, s), with the label the move over the 6
 frames ending at s. The released LeVJEPA must be scored on it first
-(gate B1); as built the test shares the first frame.
+(gate B1). **Built 2026-12-17:** `--anchor last` of `run pointtrack` and
+`run pointtrack-still`; the token is that of frame s at the patch that
+holds the point at s. Without the option the test shares the first
+frame, as before.
 
 ## 6. Ways to fail
 
@@ -217,6 +223,23 @@ before it runs, and a rule for what is claimed.
 | C | **`w17`: our loop, V-JEPA ViT-B, no teacher.** As `w14` with the frozen copy replaced by the live encoder, the anchor off, the regulariser on, masks that show one moment. Against `w14` (teacher) and the released model | yes, 9,000 updates | server | about one run of `w14` each; 1 or 2 arms, chosen by stage A |
 | D | **LeVJEPA ViT-L, no teacher from start to end.** The same three terms on a token per frame | yes | server | not known before B3 |
 | E | **CleanJepa.** A loader for its encoder (tests), then its regulariser recipe with the same three terms | later | – | – |
+
+**Stage B as built, for LeVJEPA** (predictions and what each gate
+decides: `EVAL_PROTOCOL.md` §11, 2026-12-17, later).
+- B1: the point-track test with pairs that end at the label
+  (`evals/input_format_study/pointtrack.py`, `--anchor last`): lone
+  token, the clip that ends at the token, moving against still.
+- B2: `pointtrack.between_pairs`, written by `run pointtrack-still`: the
+  distance between the tokens of one label at two pairs, as a share of
+  the distance between tokens of different videos, on moving and on
+  still rows. On still rows it is the floor of term 1.
+- B3: `app/rate_views/preflight.py`: one update of the three terms on
+  the encoder itself at learning rate 0 (two views that end on one
+  frame, the single later frame, the linear map, the predictor), timed
+  per batch size, with peak memory, each term's gradient on the encoder
+  and the weights no term reaches.
+- Not built: the gates for stage C (our loop). The same B2 measure is
+  run on Meta's ViT-B with pairs that start at the label.
 
 Stage C says whether the objective needs a teacher. Its starting weights
 were still trained with one. Stage D starts from weights trained without
@@ -287,6 +310,28 @@ one, which is the full claim. A fails → nothing dear is spent.
   word for word for arms from the displacement code. How each line is
   scored, and two arms from random weights added as a record of F10,
   are in the protocol entry.
+
+**Stage A as scored, 2026-12-18** (numbers and each prediction:
+`EVAL_PROTOCOL.md` §11a).
+- A1 on a token per frame, two seeds: share 0.03 to 0.13 from 0.94 to
+  1.29, sensitivity 0.58 to 0.86. Its clock share, 0.58 to 0.80, misses
+  the range written. By the rule the design goes on to stage B, and the
+  claim is made without "it is the clock that does it".
+- What is kept, by arm. Term 2 (A3: without it motion is gone on both
+  seeds, F1). Term 1 (A4: share 0.29 to 0.74 without it, still falling
+  at the end). No stop-gradient (A6: with one, less motion is read and
+  its direction is mostly lost). The regulariser inside a frame (A7:
+  without it the tokens of a frame draw together and motion goes with
+  position, F3). The clock (A2: without it the share stays at 0.90 to
+  1.02).
+- F10 on reported runs: from random weights A1 holds no motion after
+  2,500 updates; the baseline holds a little (sensitivity 0.19 at
+  most).
+- **Open for stages C and E:** with tokens of two frames A1 stopped at
+  share 0.27 to 0.39 (one seed). Stage D is the kind that met its line.
+- Not explained: the clock share under 1 with the share near 0; the
+  baseline's share falling slowly with no clock (0.70 to 0.87 at the
+  end, its line missed by 0.005 at one pair).
 
 **Stage C, as far as it can be fixed now.** Settings of `w14` except:
 targets from the live encoder with gradients; anchor weight 0; SIGReg

@@ -54,6 +54,18 @@ Two ways of showing the token (as in realvideo.py):
           in it spans 0.25 s at every pair (it does, in "clip", from one
           token to the next).  Run only when asked for (`collect`).
 
+Which frame the pairs share (`ANCHORS`).  As above, "first": the pairs of a
+label all START at its frame s, (s, s + pair), the label is the move from s to
+s + 6, and the token read is at the patch that holds the point at s.  "last":
+the pairs all END at s, (s - pair, s), the label is the move from s - 6 to s,
+and the token is still read at the patch that holds the point at s.  The
+second is for an encoder whose token describes its own frame from that frame
+and earlier ones (a token per frame, causal: LeVJEPA).  Its later frame's
+token is the one read, and with "first" that token is of another frame at
+every pair and is read at a patch the point may have left; with "last" it is
+the token of ONE frame at the point's own patch, and the pairs differ only
+in which earlier frame came before.  "clip" is not built for "last".
+
 One more input, for the readout and not for the encoder (`STATIC`): the token's
 first frame shown twice.  A readout fitted on those features can only use what
 the picture looks like (which objects are usually fast, motion blur).  If the
@@ -151,6 +163,7 @@ FAST_MOVE = 12.0  # pixels over 0.25 s, 2 px per frame: labels whose motion is n
 MIN_SENSITIVITY = 0.25  # below this the readout follows the label too little for its slope to be read
 LAYOUTS = ("clip", "alone")  # what `collect` runs unless told otherwise
 PAST = "past"  # the token last in a clip sampled at an even rate (see the module's text)
+ANCHORS = ("first", "last")  # the frame the pairs of a label share: they start at it, or end at it
 EVERY_LAYOUT = LAYOUTS + (PAST,)
 PAST_TOKENS = 4  # tokens of that clip: 8 frames
 PAST_STRIDE = 2  # frames between its tokens, in pairs: 2 makes every frame one pair after the last
@@ -302,7 +315,14 @@ def point_order(data, most=ORDER_MOST):
 # --------------------------------------------------------------------------- #
 
 
-def labels_of(points, occluded, width, height, size, patch, order="xy"):
+def _anchor_sign(anchor):
+    """+1 if the pairs of a label start at its frame, -1 if they end at it."""
+    if anchor not in ANCHORS:
+        raise ValueError(f"the frame the pairs share is one of {ANCHORS}: got {anchor!r}")
+    return 1 if anchor == "first" else -1
+
+
+def labels_of(points, occluded, width, height, size, patch, order="xy", anchor="first"):
     """The labels one video gives.
 
     points [points, frames, 2] and occluded [points, frames] as in the file.
@@ -312,24 +332,32 @@ def labels_of(points, occluded, width, height, size, patch, order="xy"):
     the label.  Returns {"point", "frame", "dx", "dy" (pixels of the square
     from s to s + 6), "token" (index of the patch that holds the point at s,
     rows first), "moving" (length at least MIN_MOVE)}, one entry per label,
-    ordered by frame and then by point."""
+    ordered by frame and then by point.
+
+    anchor="last": the frames are s, s - 1, s - 2, s - 4 and s - 6, and "dx",
+    "dy" are the move from s - 6 to s.  "frame" is s and "token" the patch at
+    s, as before."""
+    sign = _anchor_sign(anchor)
     square = to_square(points, width, height, size, order)  # [points, frames, 2]
     visible = ~np.asarray(occluded, dtype=bool)
     inside = (square >= 0).all(axis=-1) & (square < size).all(axis=-1)
     ok = visible & inside
     n_frames = ok.shape[1]
     span = max(SHOWN)
+    lowest = 0 if sign > 0 else span  # the first frame a label can be at
     if n_frames <= span:
         usable = np.zeros((len(ok), 0), dtype=bool)
     else:
         usable = np.ones((len(ok), n_frames - span), dtype=bool)
         for offset in SHOWN:
-            usable &= ok[:, offset : offset + n_frames - span]
+            usable &= ok[:, lowest + sign * offset : lowest + sign * offset + n_frames - span]
     frame, point = np.nonzero(usable.T)  # by frame, then by point
-    start, end = square[point, frame], square[point, frame + CANONICAL_FRAMES]
+    frame = frame + lowest
+    here, other = square[point, frame], square[point, frame + sign * CANONICAL_FRAMES]
+    start, end = (here, other) if sign > 0 else (other, here)
     grid = size // patch
-    column = np.floor(start[:, 0] / patch).astype(np.int64)
-    row = np.floor(start[:, 1] / patch).astype(np.int64)
+    column = np.floor(here[:, 0] / patch).astype(np.int64)
+    row = np.floor(here[:, 1] / patch).astype(np.int64)
     moved = end - start
     return {
         "point": point.astype(np.int32),
@@ -527,6 +555,7 @@ def collect(
     layouts=LAYOUTS,
     told=None,
     past=(PAST_TOKENS, PAST_STRIDE),
+    anchor="first",
 ):
     """Run the encoder over the labelled tokens.
 
@@ -547,12 +576,21 @@ def collect(
     `past_frames`) holds the labels with room for the clip before them, each
     at the last place of its clip.  With `told` ({pair: frames told}, see `told_cells`;
     the encoder must take times) "alone" also holds "x_told": {pair: {frames
-    told: float32 [rows, D]}}, the same tokens told a false clock."""
+    told: float32 [rows, D]}}, the same tokens told a false clock.
+
+    anchor="last" (labels from `labels_of` with the same anchor): the pair of
+    a label at frame s is (s - pair, s) and its "past" clip ends at s.  The
+    first frame twice is then frame s twice.  "clip" is refused."""
     unknown = [layout for layout in layouts if layout not in EVERY_LAYOUT]
     if unknown or not layouts:
         raise ValueError(f"layouts are among {EVERY_LAYOUT}, and at least one: got {tuple(layouts)}")
+    back = _anchor_sign(anchor) < 0
+    if back and "clip" in layouts:
+        raise ValueError('the layout "clip" is not built for pairs that end at the frame of the label')
     past_tokens, past_stride = past
     reach = past_reach(past_tokens, past_stride) if PAST in layouts else 0
+    if back:
+        reach += max(PAIR_FRAMES)  # the labelled token's own first frame is a pair before s
     if told and not timed:
         raise ValueError("an encoder that takes no times cannot be told a false clock")
     if told and "alone" not in layouts:
@@ -587,13 +625,21 @@ def collect(
                 part[key].append(labels[key][keep[rows]])
 
         firsts, where = np.unique(frame, return_inverse=True)
+
+        def begins(at, pair):  # first frames of the pairs whose shared frame is `at`
+            return at - pair if back else at
+
         if "alone" in layouts:
             add("alone", np.arange(len(keep)), 0)
             for pair in features["alone"]:
-                out = _alone(student, frames, firsts, pair, timed, batch_size * N_TOKENS, tokens_per_step)
+                starts = begins(firsts, pair)
+                out = _alone(student, frames, starts, pair, timed, batch_size * N_TOKENS, tokens_per_step)
                 features["alone"][pair].append(out[torch.as_tensor(where), torch.as_tensor(token)].numpy())
             for pair, frames_told in falsified:
-                out = _alone(student, frames, firsts, pair, timed, batch_size * N_TOKENS, tokens_per_step, frames_told)
+                out = _alone(
+                    student, frames, begins(firsts, pair), pair, timed, batch_size * N_TOKENS, tokens_per_step,
+                    frames_told,
+                )  # fmt: skip
                 falsified[(pair, frames_told)].append(out[torch.as_tensor(where), torch.as_tensor(token)].numpy())
 
         behind = np.flatnonzero(frame >= reach) if PAST in layouts else np.array([], dtype=np.int64)
@@ -601,7 +647,10 @@ def collect(
             add(PAST, behind, past_tokens - 1)
             ends, which = np.unique(frame[behind], return_inverse=True)
             for pair in PAIR_FRAMES:
-                out = _past(student, frames, ends, pair, timed, batch_size, tokens_per_step, past_tokens, past_stride)
+                out = _past(
+                    student, frames, begins(ends, pair), pair, timed, batch_size, tokens_per_step, past_tokens,
+                    past_stride,
+                )  # fmt: skip
                 features[PAST][pair].append(out[torch.as_tensor(which), torch.as_tensor(token[behind])].numpy())
 
         starts = clip_starts(len(frames)) if "clip" in layouts else []
@@ -1314,7 +1363,9 @@ TWICE = "first frame twice"
 STILL_PARTS = ("moving", "still", "separation", "same_point", "ranked_above")
 
 
-def still_labels(points, occluded, width, height, size, order, labels, most=STILL_MOVE, keep=STILL_MOST):
+def still_labels(
+    points, occluded, width, height, size, order, labels, most=STILL_MOVE, keep=STILL_MOST, anchor="first"
+):
     """Which labels of a video are of a point that does not move.
 
     labels: from `labels_of` for the same arrays, with "moving" as the test
@@ -1325,13 +1376,17 @@ def still_labels(points, occluded, width, height, size, order, labels, most=STIL
     shown in the test; and whose patch holds, at that frame, no label of a
     point that is not still.  Of more than `keep` such labels, `keep` are
     kept, spread evenly over them in the order of the labels (by frame, then
-    by point).  Returns a mask over the labels."""
+    by point).  Returns a mask over the labels.
+
+    anchor="last" (labels of that anchor): the frames are s - 1, s - 2, s - 4
+    and s - 6."""
+    sign = _anchor_sign(anchor)
     square = to_square(points, width, height, size, order)
     point, frame = labels["point"], labels["frame"]
     start = square[point, frame]
     far = np.zeros(len(point))
     for offset in PAIR_FRAMES:
-        far = np.maximum(far, np.linalg.norm(square[point, frame + offset] - start, axis=1))
+        far = np.maximum(far, np.linalg.norm(square[point, frame + sign * offset] - start, axis=1))
     quiet = far < most
     place = frame.astype(np.int64) * (int(labels["token"].max(initial=0)) + 1) + labels["token"]
     found = np.flatnonzero(quiet & np.isin(frame, frame[labels["moving"]]) & ~np.isin(place, place[~quiet]))
@@ -1456,6 +1511,97 @@ def still_report(rows, answers, pairs=PAIR_FRAMES, n_boot=1000, seed=0):
         },
         "fitted": fitted,
     }
+
+
+def between_pairs(rows, n_boot=1000, seed=0):
+    """How far the token of a label moves when the pair it is shown at changes.
+
+    No readout and no label: the distance itself.  It is what a training term
+    that asks for the same token at two frame gaps starts from (term 1 of
+    V3_STRING/TEACHER_FREE_DESIGN.md), and on points that do not move it is
+    that term's floor: there is no motion there for the term to convert, so
+    what is left is the part of the token that follows the other frame for
+    any other reason.
+
+    rows: a layout "alone" from `collect` ("x" {pair: [rows, D]} with STATIC,
+    "video"), and "still" [rows] bool if still labels were run too.  For
+    every two inputs a, b among the anchor frame twice and the pairs, per
+    video: the mean over its rows of |x_a - x_b|^2, as a share of `scale`,
+    the mean |x_i - x_j|^2 between rows of DIFFERENT videos at the pair of
+    CANONICAL_FRAMES (each row with one other, drawn with `seed`): 0 if the
+    token is the same at both pairs, 1 if it is as far as the tokens of
+    unrelated points.  Means over videos with an interval from resampling
+    videos, for the moving rows, the still rows, and the first less the
+    second over the videos that have both."""
+    shown = [STATIC] + [pair for pair in PAIR_FRAMES if pair in rows["x"]]
+    if STATIC not in rows["x"] or CANONICAL_FRAMES not in rows["x"]:
+        raise ValueError("needs the anchor frame twice and the pair of the label among the inputs")
+    video = np.asarray(rows["video"])
+    still = np.asarray(rows["still"], dtype=bool) if "still" in rows else np.zeros(len(video), dtype=bool)
+
+    def squared(a, b):
+        apart = np.asarray(a, dtype=np.float32) - np.asarray(b, dtype=np.float32)
+        return np.square(apart).sum(axis=1, dtype=np.float64)
+
+    other = np.random.default_rng(seed).permutation(len(video))
+    unrelated = video != video[other]
+    if not unrelated.any():
+        raise ValueError("needs rows of more than one video: the scale is the distance between videos")
+    label = rows["x"][CANONICAL_FRAMES]
+    scale = float(squared(label[unrelated], label[other[unrelated]]).mean())
+    videos = np.unique(video)
+    moving_rows = [np.flatnonzero((video == v) & ~still) for v in videos]
+    still_rows = [np.flatnonzero((video == v) & still) for v in videos]
+
+    def per_video(distance, picks):
+        return np.array([distance[rows_of].mean() if len(rows_of) else np.nan for rows_of in picks])
+
+    parts = {"moving": {}, "still": {}, "moving_less_still": {}}
+    for i, a in enumerate(shown):
+        for b in shown[i + 1 :]:
+            distance = squared(rows["x"][a], rows["x"][b]) / scale
+            moving, quiet = per_video(distance, moving_rows), per_video(distance, still_rows)
+            key = f"{a}-{b}"
+            parts["moving"][key] = probes.bootstrap_mean(moving, n_boot, seed)
+            parts["still"][key] = probes.bootstrap_mean(quiet, n_boot, seed)
+            parts["moving_less_still"][key] = probes.bootstrap_mean(moving - quiet, n_boot, seed)
+    return {
+        "shown": shown,
+        "scale_squared_distance_between_videos": scale,
+        "rows_paired_with_another_video": int(unrelated.sum()),
+        "counts": {
+            "videos": int(len(videos)),
+            "moving_rows": int((~still).sum()),
+            "still_rows": int(still.sum()),
+            "videos_with_still_rows": int(sum(len(rows_of) > 0 for rows_of in still_rows)),
+        },
+        **parts,
+    }
+
+
+def format_between_pairs(report, twice=None):
+    """A report of `between_pairs` as text.  `twice`: what input 0 is called."""
+    twice = twice or TWICE
+
+    def cell(entry):
+        if not entry.get("groups") or entry["value"] != entry["value"]:
+            return "n/a"
+        return f"{entry['value']:.3f} [{entry['low']:.3f}, {entry['high']:.3f}]"
+
+    c = report["counts"]
+    lines = [
+        f"distance between the tokens of one label at two inputs, as a share of the distance between tokens of "
+        f"different videos (squared; 0 = {twice}, else frames apart); {c['moving_rows']} moving rows in "
+        f"{c['videos']} videos, {c['still_rows']} still rows in {c['videos_with_still_rows']}",
+        "  inputs | moving | still | moving less still",
+    ]
+    for key in report["moving"]:
+        a, b = key.split("-")
+        lines.append(
+            f"  {a} and {b} | {cell(report['moving'][key])} | {cell(report['still'][key])} | "
+            f"{cell(report['moving_less_still'][key])}"
+        )
+    return "\n".join(lines)
 
 
 def format_still(report, fitted=CANONICAL_FRAMES):
