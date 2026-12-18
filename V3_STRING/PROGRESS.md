@@ -1131,7 +1131,7 @@ for an encoder without a teacher is not designed.
 
 ---
 
-### 8.6 G2: a fixed interval without a teacher (design and stage A, 2026-12-17)
+### 8.6 G2: a fixed interval without a teacher (design, stage A, and what is built after it)
 
 - **Design** (`TEACHER_FREE_DESIGN.md`): the frozen teacher gives the
   target its fixed interval, keeps motion in the target and stops
@@ -1184,6 +1184,37 @@ for an encoder without a teacher is not designed.
   update of the three terms on the encoder itself, timed per batch size
   (`app/rate_views/preflight.py`). Ten predictions and what each gate
   decides are on record before any of it is run.
+- **Gate B3, first run 2026-12-18** (protocol §11): with another
+  program on the GPU, 0.66, 1.02, 1.54 s an update at batches of 4, 8,
+  16 (9,000 updates in 1.6, 2.5, 3.9 hours); a batch of 32 does not
+  fit. A defect in its reading of gradients under 16-bit floats was
+  fixed; that reading is taken again on a second run. B1 and B2 were
+  still running when this was written.
+- **A term against F10, built 2026-12-18, not run** (protocol §11,
+  2026-12-18, later). MotionJEPA (arXiv 2609.23881) adds a term that
+  predicts the embedding of the difference of two frames; it is given
+  no time. Two arms of stage A: A8 (the design plus the term in a
+  timed form: difference over a horizon, predictor told the horizon)
+  and A9 (the baseline plus the term as published). Fourteen runs by
+  one command (`app/rate_views/several.py --set difference`), from a
+  displacement code and from random weights, two seeds. Five
+  predictions on record; if A8 from random weights holds motion as a
+  speed code, a difference arm goes into stage D. 28 tests, 47 planted
+  faults all caught (one after a test was added).
+- **Stage D built, not run** (protocol §11, 2026-12-18, later;
+  `app/rate_views/stage_d.py`, `timed.py`, `video.py`). The released
+  LeVJEPA ViT-L trained with the three terms and no teacher on the
+  videos `w14` used, by `w14`'s recipe (9,000 updates, batch 16). Time
+  enters as a vector added to the patch embeddings of later frames,
+  zero at the start; the rotary position is left as the frame index.
+  Arms D1 (the design), D5 (baseline), D8 (the terms on the summary
+  token only). The point-track test's own command reads the saved
+  weights every 500 updates and a fall of sensitivity of 0.15 stops
+  the run. Saved weights load into every evaluation with
+  `--levjepa-weights`. Eight predictions and the rule for the claim on
+  record. Built for the case that gates B1 and B2 pass. 51 tests, 77
+  planted faults all caught (9 after tests were added or made
+  stricter).
 - **CleanJepa** (read at commit `19b705d`, not run): same call and
   token order as V-JEPA, no time input, a recipe without a teacher in
   the family of stage C. The terms need tensors only. Design file §11.

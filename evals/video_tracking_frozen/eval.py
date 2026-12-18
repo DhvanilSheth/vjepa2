@@ -326,9 +326,18 @@ def load_probe_encoder(args_eval, cfg, device):
     released = args_eval.get("released")
     # levjepa: score a LeVJEPA model from a downloaded folder (external.py).
     # It brings its own architecture, so nothing is built here.
+    # levjepa_weights: with levjepa, a file of weights stage D trained from it
+    # (app/rate_views/stage_d.py); the encoder then takes frame times if its
+    # arm was told them.
     levjepa = args_eval.get("levjepa")
+    levjepa_weights = args_eval.get("levjepa_weights")
+    if levjepa_weights is not None and levjepa is None:
+        raise ValueError("levjepa_weights needs levjepa: the folder of the released model they were trained from")
     if levjepa is not None:
-        encoder, geometry = external.load_levjepa(levjepa)
+        if levjepa_weights is None:
+            encoder, geometry = external.load_levjepa(levjepa)
+        else:
+            encoder, geometry = external.load_levjepa(levjepa, weights=levjepa_weights)
         cfg.update(geometry)
     else:
         if released is not None:
@@ -347,6 +356,11 @@ def load_probe_encoder(args_eval, cfg, device):
     if levjepa is not None:
         checkpoint_name = os.path.basename(os.path.normpath(levjepa))
         logger.info(f"loaded LeVJEPA from {levjepa}")
+        if levjepa_weights is not None:
+            # the run's folder and the file: a result never takes the name of the released model's
+            run_name = os.path.basename(os.path.dirname(os.path.abspath(levjepa_weights)))
+            checkpoint_name += f"_{run_name}_{os.path.basename(levjepa_weights)}"
+            logger.info(f"with the weights of {levjepa_weights}")
     elif random_init:
         logger.info("random_init: scoring an untrained encoder (probe floor)")
         checkpoint_name = "random-init"
@@ -432,6 +446,10 @@ def _cli():
         "(see evals/video_tracking_frozen/external.py); needs --out",
     )
     parser.add_argument(
+        "--levjepa-weights",
+        help="with --levjepa: weights trained from it by app/rate_views/stage_d.py",
+    )
+    parser.add_argument(
         "--out", help="with --released or --levjepa: folder to write the result into"
     )
     parser.add_argument(
@@ -451,6 +469,8 @@ def _cli():
         parser.error("give exactly one of --run, --released and --levjepa")
     if args.run is None and args.out is None:
         parser.error("--released and --levjepa need --out")
+    if args.levjepa_weights is not None and args.levjepa is None:
+        parser.error("--levjepa-weights needs --levjepa")
     released = None
     if args.released is not None:
         name = os.path.basename(args.released).replace(".pt", "")
@@ -469,6 +489,7 @@ def _cli():
             "folder": args.run if args.run is not None else args.out,
             "released": released,
             "levjepa": args.levjepa,
+            "levjepa_weights": args.levjepa_weights,
             "checkpoint": args.checkpoint,
             "random_init": args.random_init,
             "experiment": {

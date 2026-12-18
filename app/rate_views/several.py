@@ -1,0 +1,159 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""A named set of stage A runs, one command for all of them.
+
+    python -m app.rate_views.several --set difference --out <folder>
+
+The starts of the set are made first (`start.py`); an arm that begins from a
+start is run only if that start is a displacement code by the line of the
+protocol (share 0.8 to 1.3, sensitivity 0.5 or more).  Then the arms
+(`train.py`), `--at-once` of them at a time.  Each run is a process of its
+own with a log of its own in <folder>/logs; runs from random weights are
+written under <folder>/random.  A run whose report is already there is not
+run again.  One line a run is printed, and at the end a table of what the
+predictions are about, read from the reports.
+
+SETS
+  difference  the difference term (protocol 11, 2026-12-18): on a token per
+              frame, seeds 0 and 1, the design with and without it from a
+              displacement code (A1, A8), and from random weights the
+              design, the baseline, the design with it and the baseline
+              with the published form (A1, A5, A8, A9).
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+SEEDS = (0, 1)
+SETS = {
+    "difference": {
+        "starts": [("frame", seed) for seed in SEEDS],
+        # (kind, arm, seed, from the start of that kind and seed)
+        "runs": [("frame", arm, seed, True) for arm in ("A1", "A8") for seed in SEEDS]
+        + [("frame", arm, seed, False) for arm in ("A1", "A5", "A8", "A9") for seed in SEEDS],
+    },
+}
+START_LINE = "share 0.8 to 1.3 and sensitivity 0.5 or more"
+
+
+def start_folder(out, kind, seed):
+    return Path(out) / f"{kind}-start-seed{seed}"
+
+
+def run_folder(out, kind, arm, seed, started):
+    return (Path(out) if started else Path(out) / "random") / f"{kind}-{arm}-seed{seed}"
+
+
+def name_of(kind, arm, seed, started):
+    return f"{kind}-{arm}-seed{seed}" + ("" if started else "-random")
+
+
+def start_command(out, kind, seed):
+    return [sys.executable, "-m", "app.rate_views.start", "--kind", kind, "--seed", str(seed), "--out", str(out)]
+
+
+def run_command(out, kind, arm, seed, started):
+    command = [sys.executable, "-m", "app.rate_views.train", "--arm", arm, "--kind", kind, "--seed", str(seed)]
+    if started:
+        return command + ["--start", str(start_folder(out, kind, seed) / "encoder.pt"), "--out", str(out)]
+    return command + ["--out", str(Path(out) / "random")]
+
+
+def headline_of(folder):
+    """The report's few numbers, or None if the run left no report."""
+    path = Path(folder) / "report.json"
+    return json.loads(path.read_text())["headline"] if path.exists() else None
+
+
+def meets_start_line(short):
+    """A number a report could not give (written as null) meets nothing."""
+    low, high, least = short["share"][0], short["share"][1], short["sensitivity"][0]
+    if low is None or high is None or least is None:
+        return False
+    return bool(0.8 <= low and high <= 1.3 and least >= 0.5)
+
+
+def in_a_process(command, log_path):
+    with open(log_path, "w") as log:
+        return subprocess.run(command, stdout=log, stderr=subprocess.STDOUT).returncode
+
+
+def row(name, short):
+    if short is None:
+        return f"{name:<24} no report"
+
+    def span(key):
+        low, high = short[key]
+        if low is None or high is None:
+            return "not read"
+        return f"{low:+.2f} to {high:+.2f}"
+
+    return (
+        f"{name:<24} share {span('share')}   sensitivity {span('sensitivity')}   "
+        f"clock share {span('clock_share')}   readable at every pair: {'yes' if short['readable'] else 'no'}"
+    )
+
+
+def main(argv=None, go=in_a_process, log=print):
+    parser = argparse.ArgumentParser(description="a named set of stage A runs")
+    parser.add_argument("--set", required=True, choices=sorted(SETS), dest="which")
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--at-once", type=int, default=2, help="runs going at one time")
+    args = parser.parse_args(argv)
+    if args.at_once < 1:
+        parser.error("--at-once is 1 or more")
+    chosen, out = SETS[args.which], Path(args.out)
+    (out / "logs").mkdir(parents=True, exist_ok=True)
+
+    def one(name, folder, command):
+        if headline_of(folder) is not None:
+            log(f"{name}: already there, not run again")
+            return 0
+        began = time.time()
+        code = go(command, out / "logs" / f"{name}.log")
+        log(f"{name}: exit {code}, {time.time() - began:.0f} s")
+        return code
+
+    def start(item):
+        kind, seed = item
+        return one(f"{kind}-start-seed{seed}", start_folder(out, kind, seed), start_command(out, kind, seed))
+
+    with ThreadPoolExecutor(args.at_once) as pool:
+        codes = list(pool.map(start, chosen["starts"]))
+    usable = {}
+    for kind, seed in chosen["starts"]:
+        short = headline_of(start_folder(out, kind, seed))
+        usable[(kind, seed)] = short is not None and meets_start_line(short)
+        log(row(f"{kind}-start-seed{seed}", short) + f"   meets its line ({START_LINE}): {usable[(kind, seed)]}")
+
+    def arm(item):
+        kind, name, seed, started = item
+        if started and not usable.get((kind, seed), False):
+            log(f"{name_of(*item)}: not run, its start is missing or missed its line")
+            return None
+        return one(name_of(*item), run_folder(out, *item), run_command(out, *item))
+
+    with ThreadPoolExecutor(args.at_once) as pool:
+        codes += [code for code in pool.map(arm, chosen["runs"]) if code is not None]
+
+    log(f"\n=== the {args.which} set, as read at the end of each run")
+    for kind, seed in chosen["starts"]:
+        log(row(f"{kind}-start-seed{seed}", headline_of(start_folder(out, kind, seed))))
+    for item in chosen["runs"]:
+        log(row(name_of(*item), headline_of(run_folder(out, *item))))
+    failed = sum(code != 0 for code in codes)
+    log(f"=== {args.which.upper()} SET DONE: {len(codes)} run or found, {failed} with an exit code other than 0")
+    return failed
+
+
+if __name__ == "__main__":
+    sys.exit(1 if main() else 0)

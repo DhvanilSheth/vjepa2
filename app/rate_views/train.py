@@ -70,7 +70,11 @@ def begin_from(encoder, path):
 def train(args, log=print):
     device = pick_device(args.device)
     torch.manual_seed(args.seed)
-    model = arms.Model(args.kind, arms.ARMS[args.arm]["timed"], dim=args.dim, depth=args.depth, width=args.width)
+    setting = arms.ARMS[args.arm]
+    model = arms.Model(
+        args.kind, setting["timed"], dim=args.dim, depth=args.depth, width=args.width,
+        difference=setting.get("difference"),
+    )  # fmt: skip
     if args.start:
         begin_from(model.encoder, args.start)
     model.to(device).train()
@@ -104,7 +108,9 @@ def train(args, log=print):
             history.append({"update": step + 1, **mean})
             log(
                 f"update {step + 1:5d}  rate {mean['rate']:.4f}  prediction {mean['prediction']:.4f}  "
-                f"across {mean['across']:.4f}  within {mean['within']:.4f}  {time.time() - started:.0f} s"
+                f"across {mean['across']:.4f}  within {mean['within']:.4f}  "
+                + (f"difference {mean['difference']:.4f}  " if "difference" in mean else "")
+                + f"{time.time() - started:.0f} s"
             )
             window = {}
         if step + 1 in read_at:
@@ -162,6 +168,7 @@ def main(argv=None, log=None):
             "horizons_s": arms.HORIZONS,
             "step_horizons": arms.STEP_HORIZONS,
             "regulariser_per_frame": arms.REGULARISER_PER_FRAME,
+            "difference_weight": arms.DIFFERENCE_WEIGHT,
             "speeds_px_per_s": world.SPEEDS,
         },
         "seconds": seconds,

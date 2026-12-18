@@ -27,7 +27,11 @@ given no frame rate, so no term of its loss depends on the time between
 frames; its authors name motion as the axis with the most headroom and
 leave dense tasks unevaluated. Removing the teacher therefore does not
 answer the question of this paper, and by our point-track test its
-released ViT-L is a displacement code (Section~\ref{sec:real}). Our teacher is not a moving average
+released ViT-L is a displacement code (Section~\ref{sec:real}).
+MotionJEPA~\cite{karmann2026motionjepa} observes that such losses
+favour slowly varying features, and adds a term that predicts the
+embedding of the difference of two frames; it too is given no time
+between them. Our teacher is not a moving average
 either: it is a frozen copy of a released encoder, as in distillation. On
 video we have not tried a fixed interval without one; in a small rendered
 world we have (Section~\ref{sec:limits}).

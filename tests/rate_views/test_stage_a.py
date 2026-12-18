@@ -322,7 +322,10 @@ class Recorder(torch.nn.Module):
 class Arms(unittest.TestCase):
     def model(self, arm, kind="frame"):
         torch.manual_seed(0)
-        return arms.Model(kind, arms.ARMS[arm]["timed"], frame=world.FRAME, dim=32, depth=1, width=16)
+        setting = arms.ARMS[arm]
+        return arms.Model(
+            kind, setting["timed"], frame=world.FRAME, dim=32, depth=1, width=16, difference=setting.get("difference")
+        )
 
     def loss(self, model, arm, n=8, step=5, ramp_steps=0):
         scenes = scenes_of(n)
@@ -332,14 +335,14 @@ class Arms(unittest.TestCase):
 
     def test_the_table_of_arms(self):
         self.assertEqual(set(arms.ARMS), set(arms.PURPOSE))
-        self.assertEqual(sorted(arms.ARMS), ["A1", "A2", "A3", "A4", "A5", "A6", "A7"])
+        self.assertEqual(sorted(arms.ARMS), ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9"])
         full = arms.ARMS["A1"]
         self.assertEqual(
             full, dict(timed=True, rate=1.0, prediction=1.0, horizon="seconds", stop_gradient=False, within_frame=True)
         )
 
         def differs(arm):
-            return {key: value for key, value in arms.ARMS[arm].items() if value != full[key]}
+            return {key: value for key, value in arms.ARMS[arm].items() if value != full.get(key)}
 
         self.assertEqual(differs("A2"), {"timed": False})
         self.assertEqual(differs("A3"), {"prediction": 0.0})
@@ -347,6 +350,10 @@ class Arms(unittest.TestCase):
         self.assertEqual(differs("A5"), {"timed": False, "rate": 0.0, "horizon": "steps"})
         self.assertEqual(differs("A6"), {"stop_gradient": True})
         self.assertEqual(differs("A7"), {"within_frame": False})
+        # the two arms with a difference term: A1 and the baseline, with that term and nothing else changed
+        self.assertEqual(differs("A8"), {"difference": "horizon"})
+        self.assertEqual(differs("A9"), {**differs("A5"), "difference": "shown"})
+        self.assertEqual([arm for arm in sorted(arms.ARMS) if "difference" in arms.ARMS[arm]], ["A8", "A9"])
 
     def test_where_a_moment_and_the_later_frame_sit_in_time(self):
         gap = torch.tensor([0.1, 0.2])
@@ -419,6 +426,12 @@ class Arms(unittest.TestCase):
             self.assertEqual((parts["rate"], parts["prediction"]), (3.0, 5.0))
             regulariser = arms.REGULARISER_PER_FRAME * n * (parts["across"] + parts["within"])
             expected = setting["rate"] * 3.0 + setting["prediction"] * 5.0 + regulariser
+            self.assertEqual("difference" in parts, "difference" in setting, arm)
+            if "difference" in setting:  # the same function measures it, so the stand-in answers 5 here too
+                self.assertEqual(parts["difference"], 5.0)
+                on_the_difference = parts["difference_across"] + parts["difference_within"]
+                self.assertGreater(on_the_difference, 0)
+                expected += arms.DIFFERENCE_WEIGHT * 5.0 + arms.REGULARISER_PER_FRAME * n * on_the_difference
             self.assertAlmostEqual(total.item(), expected, places=4, msg=arm)
             self.assertAlmostEqual(parts["total"], total.item(), places=5)
         # the rate term is brought in by the ramp and nothing else is

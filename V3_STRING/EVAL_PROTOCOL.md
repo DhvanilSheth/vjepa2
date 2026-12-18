@@ -2604,6 +2604,289 @@ alone, after B1 and B2 have ended, with batches of 4, 8, 16, 24, 32;
 its times count as the gate's only if nothing else is on the GPU, and
 otherwise the first run's are kept as upper bounds.
 
+### 2026-12-18, later: a term on the difference of two frames (MotionJEPA), in the rendered world, with predictions before any run
+
+**Why.** Failure F10: from random weights the three terms put no motion
+into the tokens (`A1r`, sensitivity 0.00 after 2,500 updates). Nothing
+in the design opposes it; every later stage begins from weights that
+already hold motion. MotionJEPA (arXiv 2609.23881, read 2026-12-18)
+names the same failure for losses of this family and adds a term
+against it, DISReg: a second encoder embeds the difference of two
+frames, a predictor given the two frames' embeddings predicts that
+embedding, and SIGReg is put on both. It is given no time between the
+frames. Asked by the user: should we have it? This entry asks it in
+the one place where F10 was measured.
+
+**The two forms, built as arms of stage A** (`app/rate_views/arms.py`,
+`toy.DifferenceEncoder`; the earlier arms are unchanged).
+- **A8, the timed form: A1 plus the term.** A second small encoder
+  (2 blocks, never told a time) is shown the frame a horizon after the
+  moment less the frame of the moment, and gives a token per patch. A
+  second predictor, from the moment's tokens at the drawn gap and told
+  the horizon in seconds (never the gap), predicts those tokens. To the
+  loss of A1 are added the squared error (weight 1.0, the prediction
+  term's) and SIGReg on the difference tokens, across frames and inside
+  a frame (weight 0.1 per frame, the tokens'). No stop-gradient
+  anywhere. The move the difference shows is speed times horizon, so a
+  token that is to predict it for any horizon has to hold the speed.
+- **A9, the published form on the baseline: A5 plus the term.** The
+  difference is of the two frames shown; the predictor is given the
+  tokens of both and told nothing. A5 has no clock and no rate term, so
+  nothing in A9 knows the time between frames.
+What is ours and not theirs: the network, the rendered world, a token
+per patch where they have a vector per frame, and the weights (theirs:
+0.25 on the embeddings, 2 on the differences, 0.5 on the error). A9 is
+their term's form, not their method.
+
+**What is run** (`python -m app.rate_views.several --set difference`,
+on the server; token per frame; seeds 0 and 1; the settings of stage A:
+2,500 updates of 128 scenes, learning rate 5e-4). Two starts. From the
+start: A1, A8. From random weights (`r`): A1, A5, A8, A9. Fourteen
+runs. A1, `A1r` and `A5r` were run on the laptop; they are run again so
+that every comparison is between runs on one machine. An arm from a
+start is run only if the start meets its line (share 0.8 to 1.3,
+sensitivity 0.5 or more).
+
+**Predictions, written before any of it is run.** "Readable" is
+sensitivity 0.25 or more at the readouts fitted at 2, 4 and 6 frames.
+1. **The laptop's result holds on the server.** A1 from the start, both
+   seeds: share under 0.3 and sensitivity 0.5 or more at all four pairs
+   (laptop: 0.03 to 0.13 and 0.58 to 0.86). `A1r`, both seeds: not
+   readable (laptop: 0.00).
+2. **The timed form lets motion in (the least sure; I put it near even
+   odds).** `A8r` is readable on both seeds.
+3. **And as a speed code.** Where `A8r` is readable, its share is −0.2
+   to 0.5 at 2, 4 and 6 frames.
+4. **The published form lets more motion in than its baseline, as a
+   displacement code.** `A9r` has a higher sensitivity at 6 frames than
+   `A5r` on both seeds and is readable on at least one; where it is
+   readable its share is 0.7 or more. (`A5r` on the laptop: 0.19 at
+   most.)
+5. **From a displacement code the term does no harm.** A8 from the
+   start, both seeds: share under 0.3 and sensitivity 0.5 or more.
+Not predicted, described: the clock share of A8 and `A8r` (A1 missed
+its range); whether the term's own loss falls; the position reading.
+
+**The rule for what is said.**
+- 2 and 3 hold: "in the rendered world a timed term on the difference
+  of frames removes F10: motion enters from random weights, as a speed
+  code, with no teacher and no label." A difference arm is then added
+  to stage D, with its own predictions first.
+- 2 holds and 3 does not: motion enters and is not converted; said so,
+  and the term is not taken to stage D until that is understood.
+- 2 fails: F10 stands with this term at this size. Nothing is said
+  about MotionJEPA's own result, which is in another setting. The term
+  is not added to stage D.
+- 4 holds: said beside 3, as the paper's point about losses that are
+  not given the time, applied to this term, with "their form, our
+  weights and network". 4 fails on sensitivity: we did not reproduce
+  the term's effect here; nothing is said of the kind of code.
+- 1 fails: the laptop's stage A is not reproduced on another machine.
+  That is reported first and nothing above is claimed until it is
+  understood.
+
+**Checks on the code before any run.** 20 tests
+(`tests/rate_views/test_difference.py`): the difference is the second
+frame less the first and what both frames share does not reach it;
+which two frames each arm shows it, for both kinds of encoder; the
+predictor of A8 is given the moment's tokens and the horizon and never
+the gap, that of A9 both frames' tokens and no time; the term trains
+the encoder, the map and its own two modules and not the other
+predictor; the target is not detached; a collapsed difference encoder
+is caught by its regulariser; arms without the term compute what they
+did (the 44 tests of stage A pass with two lines changed for the two
+new rows of the table). **28 planted faults: 27 made a test fail at
+once, the 28th (the difference taken the other way round) after a test
+was added.** The one command for the set (`several.py`): 8 tests, 19
+planted faults all caught; its first real run found a defect (a number
+a report could not give broke the table), fixed.
+
+**Limits.** One rendered world, one small network, two seeds, one
+weight for the term and none tuned. The difference encoder is a second
+set of weights that sees pixels; it is trained with everything else and
+is not a teacher (no target comes from a frozen or averaged copy), but
+the count of "one network" becomes "one encoder and a small encoder of
+differences". 2,500 updates: an arm that would let motion in later
+reads as not readable.
+
+### 2026-12-18, later: stage D as built (LeVJEPA ViT-L, no teacher, on video), with predictions before any run
+
+**Standing of this entry.** Stage B's gates B1 and B2 are running on
+the server and are not scored. Stage D is built here for the case that
+both pass (pairs that end at a shared frame; term 1 on every patch
+token). **If either gate does not pass, this entry is revised before
+anything is trained.** B3 has given the batch: 16 moments, 1.54 s an
+update with the GPU shared.
+
+**What is trained** (`app/rate_views/stage_d.py`, `timed.py`,
+`video.py`). One network. No second network, no moving average, no
+stop-gradient.
+- **Frames of an example.** From one video, at its own frame rate: an
+  anchor frame s; the frame k before it, k the nearest whole number of
+  frames to a gap drawn log-uniform over 1/24 to 1/4 s; the frame r
+  before it, r the nearest whole number of frames to 1/7.5 s (3 at 24
+  frames a second, the step gate B2 took as this model's own); the
+  frame h after it, h from a horizon drawn log-uniform over 1/12 to
+  1/2 s, independently of the gap. Every time told is the true one,
+  frames over the video's frame rate. One crop (scale 0.5 to 1) and
+  one flip for the four frames, 224 px.
+- **One update.** The encoder is fed (s − k, s) and (s − r, s), each
+  told the seconds between its two frames, and the frame s + h alone.
+  The tokens of the moment are those of frame s. A linear map to 256
+  numbers, given no time, sits on them. Rate term: the two views
+  agree. Prediction term: a predictor (2 blocks) told the horizon in
+  seconds, never the gap, gives the later frame's tokens from the
+  drawn view's. SIGReg across frames and inside a frame, weight 0.1
+  per frame. Weights 1, 1 and that; the rate term is brought in over
+  the first 1,000 updates.
+- **How the time enters.** To the patch embedding of the later frame
+  of a view a vector is added for the seconds since the frame before
+  (the gap embedding of stage A; its last layer starts at zero, so
+  before training the encoder computes exactly what the released one
+  computes: checked on every run before the first update, and the run
+  refuses to start otherwise).
+- **Recipe, that of `w14` where it has a setting:** batch 16, 9,000
+  updates, learning rate 2e-4 for the new parts and a tenth of it for
+  the released weights, which are not trained for the first 900
+  updates; 5% warm-up, cosine to a tenth; AdamW, weight decay 0.05;
+  gradient norm clipped at 1; 16-bit autocast with a GradScaler.
+  Nothing is tuned on a result.
+- **Videos:** the list `w14` was trained on, so that this run and the
+  run with a teacher differ in the loss and not in the data. (Its path
+  is in the server's local config and is put into the command there.)
+
+**Arms.**
+- **D1**, the design.
+- **D5**, the baseline (A5 of stage A): no clock, no rate term, the
+  later frame a whole number (1 to 4) of the drawn view's own gaps on,
+  the predictor told that count. It gets the same updates on the same
+  videos, so what D1 does beyond D5 is not "more training".
+- **D8**, failure F8: the rate term and SIGReg on the summary token
+  only, no prediction term. It is the form of LeVJEPA's own loss
+  (views agree on a summary) with views that differ by frame rate.
+
+**Three places where what is built differs from the design, said now.**
+1. The design named two ways for the time to enter (the rotary
+   position along time in seconds, or an added embedding). Only the
+   embedding is built. LeVJEPA's code takes the rotary position from
+   the integer index of the frame inside every attention layer;
+   seconds there would mean replacing that function in each layer.
+   The embedding is also the way stage A tried.
+2. The design has R3 sensitivity and tracking read every 500 updates.
+   Sensitivity is: every 500 updates the point-track test's own
+   command is run on the saved weights (`--anchor last --layouts
+   alone`, the first 40 RoboTAP videos at every 12th frame, 256 px),
+   and once before the first update. Tracking is read after the run on
+   the weights kept (updates 0, 1,500, 3,000, …, 9,000), not during.
+3. LeVJEPA's projector was not released, so D8 uses a new linear map.
+
+**The stop rule (the design's, against F1 and F9).** If the mean
+sensitivity over the readouts fitted at 2, 4 and 6 frames falls 0.15
+or more under the reading before the first update, the run stops and
+its weights at that update are kept.
+
+**What is scored at the end**, on the weights at update 9,000 (or at
+the stop), by the commands that scored the released model at gate B1:
+`pointtrack --anchor last --layouts alone past --partitions 3
+--false-clock` on RoboTAP and DAVIS, `pointtrack-still --anchor last`
+on RoboTAP, and DAVIS tracking, each also on the released model where
+B1 has not already given it.
+
+**Predictions, written before any run.** Numbers of "the released
+model" are gate B1's on the same command. Pairs counted: 2, 4, 6
+frames, lone token, RoboTAP, unless said.
+1. **D1 keeps the motion.** The run is not stopped by the rule, and at
+   the end the sensitivity is 0.25 or more at each pair and not more
+   than 0.15 under the released model's at 6 frames.
+2. **D1 is no longer a displacement code.** Share −0.3 to 0.5 at each
+   pair, the upper end of each interval under 0.7. On DAVIS: share
+   under 0.6 at each pair (its intervals are wide).
+3. **By its clock (the line stage A missed).** D1's clock share is 0.4
+   to 1.3 at each pair.
+4. **Moving against still.** The released model loses its separation
+   of moving from still when the frames are 1 apart (gate B1 gives the
+   number). D1 loses less than half as much.
+5. **The baseline stays a displacement code.** D5's share is 0.6 or
+   more at each pair and at least 0.3 above D1's.
+6. **A loss on the summary token does not do it (F8; the least
+   sure).** D8's share falls less than half as far from the released
+   model's as D1's does, at each pair.
+7. **Tracking.** D1's DAVIS tracking is not more than 3 points under
+   the released model's, read the same way.
+8. **The reading on the way is a fair one.** The reading before the
+   first update (40 videos) is within 0.10 of gate B1's sensitivity at
+   each pair.
+
+**The rule for what is said.**
+- 1, 2 and 5 hold: "on real video, with no teacher from start to end,
+  the three terms turn the released LeVJEPA's displacement code into a
+  code at a fixed interval, and the same updates without the clock and
+  the rate term do not." The paper's sentence that this was not tried
+  on video is replaced by that, with one seed and one model said.
+- "It converts by its clock" is added only if 3 holds.
+- 1 fails: motion was lost on real video without a teacher (F1 or
+  F9); said with the readings on the way; the teacher stays required
+  in the paper.
+- 1 holds and 2 fails: the terms do not convert at this scale in 9,000
+  updates; said with the numbers; no change of the recipe is run
+  before it is written here.
+- 2 holds and 5 fails: the change cannot be put down to the clock and
+  the rate term; said so, and the claim is not made.
+- 6: if D8 does as D1, term 2 and the patch-token terms are not needed
+  for the readout on this model, and the claim is made for the simpler
+  loss, with D1 beside it. If it does not, F8 is on record as found.
+- 7 fails with 1 and 2 held: the code changes and tracking pays for
+  it; both are reported together.
+
+**Order on the server, cheapest first.** (a) A run of 20 updates on
+the real list with two readings, to time one update with the videos
+decoded and one reading; the hours of a whole run are quoted from
+that, not from B3. (b) D1. (c) D5. (d) D8. One seed each.
+
+**Checks on the code before any run.** 51 tests
+(`tests/rate_views/test_stage_d.py`), on a small model laid out as the
+released one (a summary token in front, causal over frames, patches
+that never see the summary). The time: before training the output is
+the released model's exactly; what is added, and to which frames; the
+first frame is told nothing; only differences of times count; a clip
+with no times, times that run backwards and a patch embedding of
+another shape are refused; nothing is left over for the next call,
+also after a failure. The frames: the arithmetic at 12, 24 and 30
+frames a second, the time told being that of the frames picked; the
+horizon independent of the gap; videos too short; one crop for the
+four frames; a list of videos; an unreadable video giving way to
+another. One update: the three terms equal `terms.py` on the anchor
+frame's tokens; what the encoder is fed and told per arm; the
+predictor told the horizon and never the gap; gradients into both
+views and into the later frame; D8 on the summary only and its
+predictor untouched; the weights and the ramp. The run: the learning
+rates; the released weights given no gradient during the wait and
+trained after it; what is saved, read, kept and removed; the stop
+rule at its boundary; a term that is not a number ending the run; a
+run through a loader on a list of videos. The reading: the command it
+builds is accepted by the point-track test's own parser; a command
+that failed, wrote nothing or wrote two files is not read. The way
+back: saved weights give the trained encoder back exactly through
+`--levjepa-weights`, a file missing a weight is refused, and the
+result's name carries the run and the update. **77 planted faults: 68
+made a test fail at once; the other 9 after 4 tests were added and 4
+were made stricter** (rendered frames in the baseline's steps, the
+released weights getting gradients during the wait, the stop rule at
+its exact boundary and for a rise, a failed command that left a file,
+the start check being switched off, the arm's horizon not reaching
+the frames, the regulariser's seed not moving).
+
+**Limits known now.** One model, one seed an arm, one list of videos.
+The views are of two frames at 224 px; the model was trained on 16
+frames. The rotary position does not know the time, so in a clip of
+more than two frames the only word about time is the added vector per
+frame. A gap drawn equal to the reference (3 frames at 24 a second)
+gives two equal views and no rate term for that example. The reading
+on the way is on 40 videos of one set and decides the stop. The
+recipe is `w14`'s and may not suit a loss with no teacher; it is not
+tuned. Weights that start from the released LeVJEPA carry its licence
+(CC BY-NC 4.0).
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)

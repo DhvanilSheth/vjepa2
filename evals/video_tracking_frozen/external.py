@@ -43,6 +43,14 @@ and 16 frames, and how its features behave elsewhere is not known.
 
 Only the summary token was trained directly.  What this probe reads, the patch
 tokens, received no loss of their own.
+
+WEIGHTS TRAINED HERE
+--------------------
+`load_levjepa(folder, weights=FILE)` loads the released model and then a file
+that `app/rate_views/stage_d.py` saved: the model's weights after training
+and, for an arm told the time, the embedding of the gap between frames.  The
+encoder returned then takes the times of its frames (`takes_frame_times`),
+as our own timed encoders do.  The file is read with `weights_only=True`.
 """
 
 import ast
@@ -101,9 +109,21 @@ def check_remote_code(folder):
     return names
 
 
-def load_levjepa(folder):
+def with_trained_weights(model, dim, patch_size, weights):
+    """The encoder of a file `app/rate_views/stage_d.py` saved, around the
+    released `model`: every weight of the file must be there and none other."""
+    from app.rate_views.timed import TimedPatchTokens  # not needed to score a released model
+
+    saved = torch.load(weights, map_location="cpu", weights_only=True)
+    encoder = TimedPatchTokens(model, dim, patch_size, timed=bool(saved["timed"]))
+    encoder.load_state_dict(saved["encoder"])
+    return encoder
+
+
+def load_levjepa(folder, weights=None):
     """(encoder for the probe, {"patch_size", "tubelet_size"}) from a
-    downloaded LeVJEPA folder."""
+    downloaded LeVJEPA folder; with `weights`, as trained by stage D (see
+    the module's text)."""
     if not os.path.isfile(os.path.join(folder, WEIGHTS_FILE)):
         raise ValueError(
             f"{folder} has no {WEIGHTS_FILE}; other weight formats can carry code and are refused"
@@ -118,4 +138,6 @@ def load_levjepa(folder):
         "patch_size": int(model.config.patch_size),
         "tubelet_size": int(model.config.tubelet_size),
     }
+    if weights is not None:
+        return with_trained_weights(model, int(model.config.embed_dim), geometry["patch_size"], weights), geometry
     return PatchTokens(model), geometry

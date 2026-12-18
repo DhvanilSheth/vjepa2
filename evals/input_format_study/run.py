@@ -68,6 +68,9 @@ def load_encoder(args, resolution, frames_per_clip=16):
     sources = [args.run, args.released, args.levjepa]
     if sum(source is not None for source in sources) != 1:
         raise SystemExit("give exactly one of --run, --released and --levjepa")
+    levjepa_weights = getattr(args, "levjepa_weights", None)
+    if levjepa_weights is not None and args.levjepa is None:
+        raise SystemExit("--levjepa-weights needs --levjepa: the folder of the released model they were trained from")
     released = None
     if args.released is not None:
         name = os.path.basename(args.released).replace(".pt", "")
@@ -79,6 +82,7 @@ def load_encoder(args, resolution, frames_per_clip=16):
         "folder": args.run,
         "released": released,
         "levjepa": args.levjepa,
+        "levjepa_weights": levjepa_weights,
         "checkpoint": args.checkpoint,
         "random_init": args.random_init,
     }
@@ -1560,6 +1564,7 @@ def build_parser():
         p.add_argument("--run", help="pre-training run folder")
         p.add_argument("--released", help="a released V-JEPA 2.1 file")
         p.add_argument("--levjepa", help="folder of a downloaded LeVJEPA model")
+        p.add_argument("--levjepa-weights", help="with --levjepa: weights app/rate_views/stage_d.py trained from it")
         p.add_argument("--checkpoint", default="latest.pth.tar", help="with --run")
         p.add_argument("--random-init", action="store_true", help="with --run: untrained weights")
         p.add_argument("--out", required=True, help="folder for the result file")

@@ -1,0 +1,875 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Stage D of V3_STRING/TEACHER_FREE_DESIGN.md (app/rate_views: timed.py,
+video.py, stage_d.py): a released encoder told the time between its frames,
+the frames of an example, one update, the run and its readings, and the way
+back into the evaluations.  The released model is stood in for by a small
+one laid out the same way."""
+
+import argparse
+import json
+import math
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+import torch
+
+from app.rate_views import arms as stage_a
+from app.rate_views import preflight, stage_d, terms, timed, video, world
+from evals.input_format_study import run as study
+from evals.video_tracking_frozen import eval as tracking
+from evals.video_tracking_frozen import external
+
+
+def generator(seed=0):
+    return torch.Generator(device="cpu").manual_seed(seed)
+
+
+def wake(encoder, seed=0):
+    """Give the gap embedding's last layer weights, as training would."""
+    torch.manual_seed(seed)
+    torch.nn.init.normal_(encoder.gap.net[-1].weight, std=0.5)
+    torch.nn.init.normal_(encoder.gap.none, std=0.5)
+
+
+def small(is_timed=True, seed=0, patch=8):
+    torch.manual_seed(seed)
+    return timed.TimedPatchTokens(timed.SmallReleased(dim=32, patch=8, depth=1), 32, patch, timed=is_timed).eval()
+
+
+def parts_of(arm, n=4, seed=0):
+    setting = stage_d.ARMS[arm]
+    encoder = small(setting["timed"])
+    torch.manual_seed(1)
+    head = preflight.Head(32, 8, 16, 32, 4)
+    batch = video.rendered(n, generator(seed), setting["horizon"])
+    return encoder, head, batch, setting
+
+
+class Keeps(torch.nn.Module):
+    def __init__(self, inner):
+        super().__init__()
+        self.inner, self.calls = inner, []
+        for name in ("takes_frame_times", "patch_size", "gap", "model", "n_summary_tokens"):
+            if hasattr(inner, name):
+                setattr(self, name, getattr(inner, name))
+
+    def forward(self, *given, **how):
+        self.calls.append((given, how))
+        return self.inner(*given, **how)
+
+
+class ToldTheTime(unittest.TestCase):
+    def setUp(self):
+        self.clip = torch.randn(2, 3, 3, 32, 32, generator=generator(1))
+        self.times = torch.tensor([[0.0, 0.1, 0.4], [0.0, 0.05, 0.05]])
+
+    def test_before_training_it_computes_what_the_released_model_computes(self):
+        for is_timed in (True, False):
+            encoder = small(is_timed)
+            released = encoder.model(pixel_values=self.clip).last_hidden_state[:, 1:]
+            ours = encoder(self.clip, self.times) if is_timed else encoder(self.clip)
+            self.assertEqual(ours.shape, (2, 3 * 16, 32))
+            self.assertTrue(torch.equal(ours, released))
+            self.assertEqual(encoder.takes_frame_times, is_timed)
+            self.assertEqual(encoder.gap is None, not is_timed)
+
+    def test_what_is_added_and_to_which_frames(self):
+        """To the patch embedding of every frame after the first, the vector
+        of the seconds since the frame before; to the first frame nothing."""
+        encoder = small()
+        wake(encoder)
+        seen = []
+        encoder.model.encoder.patch_embed.register_forward_hook(lambda m, given, out: seen.append(out.detach()))
+        encoder(self.clip, self.times)
+        encoder(self.clip[:, :, :1])  # the same module, nothing told
+        added = seen[0].reshape(2, 3, 16, 32) - encoder.model.encoder.patch_embed(self.clip).reshape(2, 3, 16, 32)
+        self.assertEqual(added[:, 0].abs().max().item(), 0.0)
+        since = torch.tensor([0.1, 0.3, 0.05, 0.0])  # [clip 0: frame 1, frame 2; clip 1: frame 1, frame 2]
+        wanted = encoder.gap(since).reshape(2, 2, 1, 32).expand(2, 2, 16, 32)
+        self.assertTrue(torch.allclose(added[:, 1:], wanted, atol=1e-5))
+        # a frame shown twice (no time between) has the vector kept for it
+        self.assertTrue(torch.allclose(added[1, 2, 0], encoder.gap.none, atol=1e-5))
+        self.assertTrue(torch.equal(seen[1], encoder.model.encoder.patch_embed(self.clip[:, :, :1])))
+
+    def test_once_trained_the_gap_moves_the_later_frames_and_not_the_first(self):
+        encoder = small()
+        wake(encoder)
+        pair = self.clip[:, :, :2]
+        near = encoder(pair, torch.tensor([[-0.0625, 0.0], [-0.0625, 0.0]]))
+        far = encoder(pair, torch.tensor([[-0.25, 0.0], [-0.25, 0.0]]))
+        self.assertEqual((near[:, :16] - far[:, :16]).abs().max().item(), 0.0)  # causal: the first frame is not told
+        self.assertGreater((near[:, 16:] - far[:, 16:]).abs().mean().item(), 1e-3)
+        # only the differences of the times count
+        shifted = encoder(pair, torch.tensor([[1.0, 1.0625], [8.0, 8.0625]]))
+        self.assertTrue(torch.allclose(shifted, near, atol=1e-5))
+
+    def test_times_are_asked_for_or_refused(self):
+        encoder, untimed = small(), small(False)
+        with self.assertRaises(ValueError):
+            encoder(self.clip)  # two or more frames and no times
+        with self.assertRaises(ValueError):
+            encoder(self.clip, self.times[:, :2])
+        with self.assertRaises(ValueError):
+            untimed(self.clip, self.times)
+        with self.assertRaises(ValueError):
+            encoder(self.clip[:, :, 0])  # a frame is not a clip
+        with self.assertRaises(ValueError):
+            encoder(self.clip, torch.tensor([[0.0, 0.2, 0.1], [0.0, 0.1, 0.2]]))  # time does not run backwards
+        self.assertEqual(encoder(self.clip[:, :, :1]).shape, (2, 16, 32))  # one frame alone has no gap
+        self.assertEqual(encoder(self.clip[:, :, :1], torch.zeros(2, 1)).shape, (2, 16, 32))
+
+    def test_nothing_is_left_over_for_the_next_call(self):
+        encoder = small()
+        wake(encoder)
+        alone = encoder(self.clip[:, :, :1])
+        encoder(self.clip, self.times)
+        self.assertIsNone(encoder._to_add)
+        self.assertTrue(torch.equal(encoder(self.clip[:, :, :1]), alone))
+
+        def stopped(module, given):
+            raise RuntimeError("stopped")
+
+        encoder.model.encoder.norm.register_forward_pre_hook(stopped)  # the model fails after its patch embedding
+        with self.assertRaises(RuntimeError):
+            encoder(self.clip, self.times)
+        self.assertIsNone(encoder._to_add)
+
+    def test_a_patch_embedding_of_another_shape_is_refused(self):
+        encoder = small(patch=16)  # told patches of 16 px around a model with patches of 8
+        with self.assertRaises(ValueError):
+            encoder(self.clip, self.times)
+        with self.assertRaises(ValueError):
+            timed.TimedPatchTokens(torch.nn.Linear(2, 2), 32, 8)  # no `encoder.patch_embed`
+
+    def test_the_summary_token_and_the_released_weights(self):
+        encoder = small()
+        tokens, summary = encoder(self.clip, self.times, with_summary=True)
+        hidden = encoder.model(pixel_values=self.clip).last_hidden_state
+        self.assertTrue(torch.equal(summary, hidden[:, 0]))
+        self.assertTrue(torch.equal(tokens, hidden[:, 1:]))
+        released = timed.released_weights(encoder)
+        self.assertEqual(len(released), len(list(encoder.model.parameters())))
+        own = {id(p) for p in encoder.gap.parameters()}
+        self.assertFalse(own & {id(p) for p in released})
+
+    def test_the_evaluations_call_it_as_they_call_our_timed_encoders(self):
+        encoder = small()
+        wake(encoder)
+        told = tracking.encode(encoder, self.clip, self.times[0])  # [T] seconds, for every clip
+        self.assertTrue(torch.allclose(told, encoder(self.clip, self.times[:1].expand(2, -1)), atol=1e-6))
+        with self.assertRaises(ValueError):
+            tracking.encode(encoder, self.clip)  # the caller must supply the times
+
+    def test_the_stand_in_is_laid_out_as_the_released_model(self):
+        """Patches see their own frame and earlier ones and never the summary
+        token; the summary token sees every frame."""
+        torch.manual_seed(0)
+        model = timed.SmallReleased(dim=32, patch=8, depth=2).eval()
+        out = model(pixel_values=self.clip).last_hidden_state
+        self.assertEqual(out.shape, (2, 1 + 3 * 16, 32))
+        later = self.clip.clone()
+        later[:, :, 2] += 1.0
+        moved = (model(pixel_values=later).last_hidden_state - out).abs().amax(dim=2)
+        self.assertEqual(moved[:, 1:33].max().item(), 0.0)
+        self.assertGreater(moved[:, 33:].min().item(), 0.0)
+        self.assertGreater(moved[:, 0].min().item(), 0.0)
+        with torch.no_grad():
+            model.encoder.cls_token += 1.0
+        again = model(pixel_values=self.clip).last_hidden_state
+        self.assertEqual((again[:, 1:] - out[:, 1:]).abs().max().item(), 0.0)
+        self.assertEqual(model.encoder.patch_embed(self.clip).shape, (2, 48, 32))
+
+
+class TheFramesOfAnExample(unittest.TestCase):
+    def test_seconds_become_the_nearest_whole_number_of_frames(self):
+        cases = [(0.25, 24, 6), (1 / 7.5, 24, 3), (1 / 7.5, 12, 2), (1 / 7.5, 30, 4), (1 / 24, 12, 1), (0.001, 24, 1)]
+        for seconds, fps, frames in cases:
+            self.assertEqual(video.whole_frames(seconds, fps), frames, (seconds, fps))
+        self.assertEqual(video.whole_frames(0.0625, 24), 2)  # 1.5 frames: halves go up, never to the even one
+
+    def test_what_is_drawn_at_24_frames_a_second(self):
+        rng = np.random.default_rng(0)
+        drawn = [video.pick(200, 24.0, rng) for _ in range(4000)]
+        apart = np.array([p["frames_apart"] for p in drawn])
+        self.assertEqual(sorted(set(apart[:, 0])), [1, 2, 3, 4, 5, 6])  # the gaps of the point-track test and between
+        self.assertEqual(set(apart[:, 1]), {3})
+        self.assertEqual((apart[:, 2].min(), apart[:, 2].max()), (2, 12))
+        for p in drawn:
+            k, r, h = p["frames_apart"]
+            s = p["frames"][2]
+            self.assertEqual(p["frames"], [s - k, s - r, s, s + h])
+            self.assertTrue(0 <= min(p["frames"]) and max(p["frames"]) <= 199)
+            self.assertEqual((p["gap_s"], p["reference_s"], p["horizon_s"]), (k / 24.0, r / 24.0, h / 24.0))
+            self.assertEqual(p["told"], p["horizon_s"])  # the predictor is told the true seconds
+        self.assertLess(abs(np.corrcoef(apart[:, 0], apart[:, 2])[0, 1]), 0.05)  # horizon independent of the gap
+        anchors = np.array([p["frames"][2] for p in drawn])
+        self.assertLess(anchors.min(), 12)
+        self.assertGreater(anchors.max(), 185)
+        # log-uniform in seconds: one frame (up to 1.5 / 24 s) is drawn more often than six
+        self.assertGreater((apart[:, 0] == 1).mean(), 1.5 * (apart[:, 0] == 6).mean())
+
+    def test_the_time_told_is_that_of_the_frames_at_the_videos_own_rate(self):
+        rng = np.random.default_rng(1)
+        drawn = [video.pick(200, 12.0, rng) for _ in range(2000)]
+        self.assertEqual(sorted({p["frames_apart"][0] for p in drawn}), [1, 2, 3])
+        self.assertEqual({p["frames_apart"][1] for p in drawn}, {2})
+        self.assertEqual({p["reference_s"] for p in drawn}, {2 / 12.0})
+        self.assertEqual({round(p["gap_s"] * 12) for p in drawn}, {1, 2, 3})
+        for p in drawn[:50]:
+            self.assertEqual(p["gap_s"], p["frames_apart"][0] / 12.0)
+
+    def test_the_baseline_counts_in_its_own_gaps(self):
+        rng = np.random.default_rng(2)
+        drawn = [video.pick(200, 24.0, rng, "steps") for _ in range(2000)]
+        self.assertEqual(sorted({p["told"] for p in drawn}), [1.0, 2.0, 3.0, 4.0])
+        for p in drawn:
+            k, _, h = p["frames_apart"]
+            self.assertEqual(h, int(p["told"]) * k)
+            self.assertEqual(p["horizon_s"], h / 24.0)
+        # the count says nothing of the frame rate: the same draws at another rate are told the same
+        slow = [video.pick(200, 12.0, np.random.default_rng(3), "steps") for _ in range(5)]
+        self.assertTrue(all(p["told"] in (1.0, 2.0, 3.0, 4.0) for p in slow))
+
+    def test_a_video_too_short_for_what_was_drawn_gives_none(self):
+        self.assertIsNone(video.pick(5, 24.0, np.random.default_rng(0)))
+        seen = {None if (p := video.pick(9, 24.0, np.random.default_rng(seed))) is None else tuple(p["frames"])
+                for seed in range(300)}  # fmt: skip
+        self.assertIn(None, seen)
+        for frames in seen - {None}:
+            self.assertTrue(0 <= min(frames) and max(frames) <= 8)
+        self.assertIn(8, {f[3] for f in seen - {None}})  # the last frame can be the later one
+        self.assertIn(0, {min(f) for f in seen - {None}})  # and the first frame the earliest
+        with self.assertRaises(ValueError):
+            video.pick(100, 24.0, np.random.default_rng(0), "frames")
+        with self.assertRaises(ValueError):
+            video.pick(100, 0.0, np.random.default_rng(0))
+
+    def test_one_crop_for_every_frame(self):
+        base = np.random.default_rng(0).integers(0, 200, (1, 40, 60, 3), dtype=np.uint8)
+        frames = np.concatenate([base + 10 * j for j in range(4)])  # the same picture, 10 brighter each frame
+        std = torch.tensor(video.STD).view(1, 3, 1, 1)
+        for seed in range(20):
+            out = video.one_crop(frames, 32, np.random.default_rng(seed))
+            self.assertEqual(out.shape, (4, 3, 32, 32))
+            self.assertEqual(out.dtype, torch.float32)
+            step = (out[1:] - out[:-1]) * std * 255.0
+            self.assertLess((step - 10.0).abs().max().item(), 1e-2)
+        flat = np.full((2, 16, 16, 3), 128, dtype=np.uint8)
+        out = video.one_crop(flat, 8, np.random.default_rng(0))
+        wanted = (128 / 255.0 - torch.tensor(video.MEAN)) / torch.tensor(video.STD)
+        self.assertTrue(torch.allclose(out[0, :, 0, 0], wanted, atol=1e-5))
+        # crops differ from draw to draw, and some are mirrored
+        ramp = np.tile(np.arange(60, dtype=np.uint8)[None, None, :, None] * 4, (1, 40, 1, 3))
+        crops = [video.one_crop(ramp, 16, np.random.default_rng(seed)) for seed in range(20)]
+        rises = [float(crop[0, 0, 0, -1] - crop[0, 0, 0, 0]) for crop in crops]  # falls when mirrored
+        self.assertTrue(min(rises) < 0 < max(rises))
+        self.assertGreater(len({round(abs(rise), 3) for rise in rises}), 5)  # and of different widths
+
+    def test_a_list_of_videos(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "list.csv"
+            path.write_text("/a/b.webm 3\n\n/c d/e.mp4 -1\n/f/g.mp4\n/h/2020 clip.mp4\n")
+            self.assertEqual(video.read_list(path), ["/a/b.webm", "/c d/e.mp4", "/f/g.mp4", "/h/2020 clip.mp4"])
+            path.write_text("\n")
+            with self.assertRaises(ValueError):
+                video.read_list(path)
+
+    def numbered(self, n_frames=80, fps=24.0, broken=()):
+        """open_video for videos whose frame i is the value i all over."""
+
+        def open_video(path):
+            if path in broken:
+                raise OSError("cannot be read")
+            length = 6 if path == "short" else n_frames
+            return length, fps, lambda index: np.stack([np.full((20, 24, 3), i, dtype=np.uint8) for i in index])
+
+        return open_video
+
+    def which_frames(self, example):
+        mean, std = torch.tensor(video.MEAN)[0], torch.tensor(video.STD)[0]
+        return [round(float((frame[0, 0, 0] * std + mean) * 255.0)) for frame in example["frames"]]
+
+    def test_an_example_holds_the_four_frames_picked_and_their_true_times(self):
+        torch.manual_seed(0)
+        data = video.VideoMoments(["a", "b"], size=16, open_video=self.numbered())
+        self.assertEqual(len(data), 2)
+        for index in (0, 1, 0, 1, 0):
+            example = data[index]
+            self.assertEqual(example["frames"].shape, (4, 3, 16, 16))
+            earlier, reference, anchor, later = self.which_frames(example)
+            self.assertAlmostEqual(example["gap_s"].item(), (anchor - earlier) / 24.0, places=5)
+            self.assertAlmostEqual(example["reference_s"].item(), (anchor - reference) / 24.0, places=5)
+            self.assertAlmostEqual(example["horizon_s"].item(), (later - anchor) / 24.0, places=5)
+            self.assertEqual(example["told"].item(), example["horizon_s"].item())
+            self.assertEqual(anchor - reference, 3)
+        steps = video.VideoMoments(["a"], size=16, horizon="steps", open_video=self.numbered())
+        example = steps[0]
+        earlier, _, anchor, later = self.which_frames(example)
+        self.assertEqual(later - anchor, int(example["told"].item()) * (anchor - earlier))
+
+    def test_a_video_that_cannot_be_used_gives_way_to_another(self):
+        torch.manual_seed(0)
+        data = video.VideoMoments(["bad", "short", "good"], size=16, open_video=self.numbered(broken=("bad",)))
+        for index in (0, 1):
+            self.assertEqual(data[index]["frames"].shape, (4, 3, 16, 16))
+        self.assertGreaterEqual(data.unreadable, 1)
+        hopeless = video.VideoMoments(["bad"], size=16, open_video=self.numbered(broken=("bad",)))
+        with self.assertRaises(RuntimeError):
+            hopeless[0]
+
+    def test_a_loader_collates_examples_into_what_an_update_is_shown(self):
+        torch.manual_seed(0)
+        data = video.VideoMoments(["a", "b", "c"], size=16, open_video=self.numbered())
+        batch = next(iter(torch.utils.data.DataLoader(data, batch_size=3)))
+        self.assertEqual(batch["frames"].shape, (3, 4, 3, 16, 16))
+        drawn, drawn_times, reference, reference_times, later = video.views(batch)
+        self.assertEqual((drawn.shape, reference.shape, later.shape), ((3, 3, 2, 16, 16),) * 2 + ((3, 3, 1, 16, 16),))
+        frames = batch["frames"]
+        self.assertTrue(torch.equal(drawn[:, :, 0], frames[:, 0]))
+        self.assertTrue(torch.equal(reference[:, :, 0], frames[:, 1]))
+        self.assertTrue(torch.equal(drawn[:, :, 1], frames[:, 2]))  # both views END on the anchor frame
+        self.assertTrue(torch.equal(reference[:, :, 1], frames[:, 2]))
+        self.assertTrue(torch.equal(later[:, :, 0], frames[:, 3]))
+        self.assertTrue(torch.equal(drawn_times, torch.stack([-batch["gap_s"], torch.zeros(3)], dim=1)))
+        self.assertTrue(torch.equal(reference_times, torch.stack([-batch["reference_s"], torch.zeros(3)], dim=1)))
+
+    def test_rendered_examples_are_the_scene_at_those_times(self):
+        batch = video.rendered(5, generator(3))
+        self.assertEqual(batch["frames"].shape, (5, 4, 3, world.FRAME, world.FRAME))
+        again = generator(3)
+        torch.randint(2**31, (1,), generator=again)
+        scenes = world.draw_scenes(5, again)
+        times = torch.stack([-batch["gap_s"], -batch["reference_s"], torch.zeros(5), batch["horizon_s"]], dim=1)
+        self.assertTrue(torch.allclose(batch["frames"], world.render(scenes, times).transpose(1, 2), atol=1e-6))
+        self.assertTrue(torch.equal(batch["told"], batch["horizon_s"]))
+        steps = video.rendered(64, generator(4), "steps")
+        self.assertEqual(sorted(set(steps["told"].tolist())), [1.0, 2.0, 3.0, 4.0])
+        self.assertTrue(torch.allclose(steps["horizon_s"], steps["told"] * steps["gap_s"]))
+        again = generator(4)
+        torch.randint(2**31, (1,), generator=again)
+        later = world.render(world.draw_scenes(64, again), steps["horizon_s"][:, None])[:, :, 0]
+        self.assertTrue(torch.allclose(steps["frames"][:, 3], later, atol=1e-6))  # at the seconds, not at the count
+
+
+class OneUpdate(unittest.TestCase):
+    def test_the_table_of_arms(self):
+        self.assertEqual(set(stage_d.ARMS), set(stage_d.PURPOSE))
+        full = stage_d.ARMS["D1"]
+        self.assertEqual(full, dict(timed=True, rate=1.0, prediction=1.0, horizon="seconds", on="patches"))
+
+        def differs(arm):
+            return {key: value for key, value in stage_d.ARMS[arm].items() if value != full[key]}
+
+        self.assertEqual(differs("D5"), {"timed": False, "rate": 0.0, "horizon": "steps"})
+        self.assertEqual(differs("D8"), {"prediction": 0.0, "on": "summary"})
+        self.assertEqual(sorted(stage_d.ARMS), ["D1", "D5", "D8"])
+
+    def test_the_parts_are_the_terms_on_the_anchor_frames_tokens(self):
+        for arm in ("D1", "D5"):
+            encoder, head, batch, setting = parts_of(arm)
+            if setting["timed"]:
+                wake(encoder)
+            parts = stage_d.loss_parts(encoder, head, batch, 64, setting, seed=7)
+            drawn, drawn_times, reference, reference_times, later = video.views(batch)
+
+            def anchor_tokens(clip, times):
+                out = encoder(clip, times) if setting["timed"] else encoder(clip)
+                return head.map(out[:, 64:])  # of the two frames fed, the later one's
+
+            at_drawn, at_reference = anchor_tokens(drawn, drawn_times), anchor_tokens(reference, reference_times)
+            target = head.map(encoder(later))
+            self.assertAlmostEqual(parts["rate"].item(), terms.rate_term(at_drawn, at_reference).item(), places=5)
+            wanted = terms.prediction_term(head.predictor(at_drawn, batch["told"]), target)
+            self.assertAlmostEqual(parts["prediction"].item(), wanted.item(), places=5)
+            shown = (at_drawn, at_reference, target)
+            regulariser = sum(terms.token_regulariser(v, 7 + 100 * i) for i, v in enumerate(shown)) / 3.0
+            weight = stage_a.REGULARISER_PER_FRAME * 4
+            self.assertAlmostEqual(parts["regulariser"].item(), weight * regulariser.item(), places=4)
+            self.assertGreater(parts["rate"].item(), 0, arm)
+
+    def test_what_the_encoder_is_fed_and_told(self):
+        for arm in ("D1", "D5"):
+            encoder, head, batch, setting = parts_of(arm)
+            kept = Keeps(encoder)
+            stage_d.loss_parts(kept, head, batch, 64, setting, seed=0)
+            drawn, drawn_times, reference, reference_times, later = video.views(batch)
+            self.assertEqual(len(kept.calls), 2)
+            (two_views, _), (alone, _) = kept.calls
+            self.assertTrue(torch.equal(two_views[0], torch.cat([drawn, reference])))
+            self.assertTrue(torch.equal(alone[0], later))
+            if setting["timed"]:
+                self.assertTrue(torch.equal(two_views[1], torch.cat([drawn_times, reference_times])))
+                self.assertTrue((two_views[1][:, 0] < 0).all() and (two_views[1][:, 1] == 0).all())
+                self.assertTrue(torch.equal(alone[1], torch.zeros(4, 1)))  # one frame: no gap to tell
+            else:
+                self.assertEqual((len(two_views), len(alone)), (1, 1))  # no times at all
+
+    def test_the_predictor_is_told_the_horizon_and_never_the_gap(self):
+        for arm in ("D1", "D5"):
+            encoder, head, batch, setting = parts_of(arm)
+            head.predictor = Keeps(head.predictor)
+            stage_d.loss_parts(encoder, head, batch, 64, setting, seed=0)
+            ((_, told), _), = head.predictor.calls
+            self.assertTrue(torch.equal(told, batch["told"]))
+            self.assertFalse(torch.equal(told, batch["gap_s"]))
+        self.assertTrue(torch.equal(batch["told"], batch["told"].round()))  # the baseline's is a count of steps
+
+    def test_both_views_and_the_later_frame_carry_gradients(self):
+        """No stop-gradient: with the regulariser out of the way the anchor
+        frame's tokens of the reference view and the later frame's tokens
+        each get a gradient from the two terms."""
+        encoder, head, batch, setting = parts_of("D1")
+        wake(encoder)
+        seen, mapping = [], head.map
+
+        class Map(torch.nn.Module):
+            def forward(self, tokens):
+                out = mapping(tokens)
+                out.retain_grad()
+                seen.append(out)
+                return out
+
+        head.map = Map()
+        zero = lambda tokens, seed, **how: tokens.sum() * 0.0  # noqa: E731
+        with mock.patch.object(terms, "token_regulariser", zero):
+            parts = stage_d.loss_parts(encoder, head, batch, 64, setting, seed=0)
+        stage_d.total_of(parts, setting, 10, 0).backward()
+        moments, target = seen
+        self.assertGreater(moments.grad[:4].abs().sum().item(), 0)  # the drawn view
+        self.assertGreater(moments.grad[4:].abs().sum().item(), 0)  # the reference view
+        self.assertGreater(target.grad.abs().sum().item(), 0)  # the later frame
+        self.assertGreater(sum(p.grad.abs().sum().item() for p in encoder.gap.parameters()), 0)
+
+    def test_on_the_summary_token_only(self):
+        encoder, head, batch, setting = parts_of("D8")
+        wake(encoder)
+        kept = Keeps(encoder)
+        parts = stage_d.loss_parts(kept, head, batch, 64, setting, seed=5)
+        self.assertEqual(len(kept.calls), 1)  # the later frame is not fed: there is no prediction term
+        self.assertEqual(kept.calls[0][1], {"with_summary": True})
+        drawn, drawn_times, reference, reference_times, _ = video.views(batch)
+        at_drawn = head.map(encoder(drawn, drawn_times, with_summary=True)[1])[:, None]
+        at_reference = head.map(encoder(reference, reference_times, with_summary=True)[1])[:, None]
+        self.assertAlmostEqual(parts["rate"].item(), terms.rate_term(at_drawn, at_reference).item(), places=5)
+        self.assertEqual(parts["prediction"].item(), 0.0)
+        across = sum(
+            terms.token_regulariser(v, 5 + 100 * i, within_frame=False) for i, v in enumerate((at_drawn, at_reference))
+        )
+        weight = stage_a.REGULARISER_PER_FRAME * 4
+        self.assertAlmostEqual(parts["regulariser"].item(), weight * across.item() / 2.0, places=4)
+        stage_d.total_of(parts, setting, 10, 0).backward()
+        self.assertEqual(sum(p.grad.abs().sum().item() for p in head.predictor.parameters() if p.grad is not None), 0)
+        self.assertGreater(sum(p.grad.abs().sum().item() for p in encoder.gap.parameters()), 0)
+
+    def test_the_weights_of_the_terms_and_the_ramp(self):
+        parts = {"rate": torch.tensor(3.0), "prediction": torch.tensor(5.0), "regulariser": torch.tensor(0.5)}
+        self.assertAlmostEqual(stage_d.total_of(parts, stage_d.ARMS["D1"], 100, 0).item(), 8.5)
+        self.assertAlmostEqual(stage_d.total_of(parts, stage_d.ARMS["D5"], 100, 0).item(), 5.5)
+        self.assertAlmostEqual(stage_d.total_of(parts, stage_d.ARMS["D8"], 100, 0).item(), 3.5)
+        for update, wanted in ((0, 5.5), (250, 6.25), (1000, 8.5), (5000, 8.5)):
+            self.assertAlmostEqual(stage_d.total_of(parts, stage_d.ARMS["D1"], update, 1000).item(), wanted)
+
+    def test_two_frames_must_give_two_frames_of_tokens(self):
+        encoder, head, batch, setting = parts_of("D1")
+        with self.assertRaises(ValueError):
+            stage_d.loss_parts(encoder, head, batch, 63, setting, seed=0)
+        with self.assertRaises(ValueError):
+            stage_d.tokens_of(encoder, video.views(batch)[0])  # two frames and no times
+
+    def test_it_starts_as_the_released_model_and_the_check_sees_when_it_does_not(self):
+        encoder, _, batch, _ = parts_of("D1")
+        self.assertEqual(stage_d.starts_as_released(encoder, batch, torch.device("cpu")), 0.0)
+        wake(encoder)
+        self.assertGreater(stage_d.starts_as_released(encoder, batch, torch.device("cpu")), 1e-3)
+        self.assertEqual(stage_d.starts_as_released(parts_of("D5")[0], batch, torch.device("cpu")), 0.0)
+
+
+def arguments(folder, arm="D1", **more):
+    given = dict(steps=6, batch=4, freeze=2, ramp=3, log_every=2, save_every=3, keep_every=6, width=16)
+    given.update(more)
+    argv = ["--arm", arm, "--toy", "--rendered", "--out", str(folder)]
+    for key, value in given.items():
+        argv += [f"--{key.replace('_', '-')}", str(value)]
+    return argv
+
+
+def run(folder, arm="D1", read=None, **more):
+    lines = []
+    report = stage_d.main(arguments(folder, arm, **more), log=lines.append, read=read)
+    return report, lines
+
+
+def reading(sensitivity, share=0.9):
+    return {
+        "sensitivity": {str(pair): sensitivity for pair in (1, 2, 4, 6)},
+        "share": {str(pair): share for pair in (1, 2, 4, 6)},
+        "seconds": 0.0,
+    }
+
+
+class TheRun(unittest.TestCase):
+    def test_the_learning_rates(self):
+        args = argparse.Namespace(steps=1000, lr=1.0, encoder_lr_scale=0.1, freeze=100)
+        new = [stage_d.rates(update, args)[0] for update in range(1000)]
+        released = [stage_d.rates(update, args)[1] for update in range(1000)]
+        self.assertAlmostEqual(max(new), 1.0)
+        self.assertAlmostEqual(new[0], 1.0 / 50)
+        self.assertEqual(set(released[:100]), {0.0})  # not trained for the first `freeze` updates
+        self.assertGreater(released[100], 0.0)
+        self.assertLess(released[100], 0.01)  # and then warmed up from there
+        self.assertAlmostEqual(max(released), 0.1)
+        self.assertAlmostEqual(stage_d.rates(1000, args)[1], 0.01)  # a cosine to a tenth
+        self.assertTrue(all(a >= b for a, b in zip(released[145:], released[146:])))
+
+    def test_the_released_weights_wait_and_the_new_parts_do_not(self):
+        def weights_after(steps):
+            with tempfile.TemporaryDirectory() as folder:
+                run(folder, steps=steps, freeze=4, save_every=steps, keep_every=steps)
+                saved = {
+                    update: torch.load(Path(folder) / "toy-D1-seed0" / f"weights_{update:06d}.pt", weights_only=True)
+                    for update in (0, steps)
+                }
+            return saved[0], saved[steps]
+
+        def moved(first, last, part, own):
+            keys = [k for k in first[part] if k.startswith("gap.") == own] if part == "encoder" else list(first[part])
+            return max((first[part][k].float() - last[part][k].float()).abs().max().item() for k in keys)
+
+        first, last = weights_after(4)  # every update inside the wait
+        self.assertEqual(moved(first, last, "encoder", own=False), 0.0)
+        self.assertGreater(moved(first, last, "encoder", own=True), 0.0)  # the gap embedding is trained from the start
+        self.assertGreater(moved(first, last, "head", own=False), 0.0)
+        first, last = weights_after(6)  # two updates after it
+        self.assertGreater(moved(first, last, "encoder", own=False), 0.0)
+
+    def test_during_the_wait_the_released_weights_get_no_gradient(self):
+        """Not a learning rate of 0 alone: no gradient is taken for them, so
+        the optimiser holds nothing of the updates in which the new parts
+        were still random."""
+        with_gradient, clip = [], torch.nn.utils.clip_grad_norm_
+
+        def counted(weights, most):
+            with_gradient.append(sum(p.grad is not None for p in weights))
+            return clip(weights, most)
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(torch.nn.utils, "clip_grad_norm_", counted):
+            run(folder, steps=6, freeze=4, save_every=6, keep_every=6)
+        self.assertEqual(len(set(with_gradient[:4])), 1)
+        self.assertEqual(len(set(with_gradient[4:])), 1)
+        self.assertGreater(with_gradient[4], with_gradient[0] + 5)  # the released weights join at update 4
+
+    def test_the_regulariser_draws_anew_at_every_update(self):
+        seeds, real = [], stage_d.loss_parts
+
+        def kept(encoder, head, batch, tokens_per_frame, setting, seed):
+            seeds.append(seed)
+            return real(encoder, head, batch, tokens_per_frame, setting, seed)
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(stage_d, "loss_parts", kept):
+            stage_d.main(arguments(folder) + ["--seed", "40"], log=lambda *a: None)
+        self.assertEqual(seeds, [40, 41, 42, 43, 44, 45])
+
+    def test_an_encoder_that_does_not_start_as_the_released_one_is_not_trained(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(stage_d, "starts_as_released", lambda *a: 0.5):
+            with self.assertRaises(SystemExit):
+                run(folder)
+            self.assertFalse(list(Path(folder).rglob("weights_*.pt")))
+
+    def test_the_frames_are_drawn_as_the_arm_says(self):
+        for arm, horizon in (("D1", "seconds"), ("D5", "steps"), ("D8", "seconds")):
+            with tempfile.TemporaryDirectory() as folder:
+                with mock.patch.object(video, "rendered", wraps=video.rendered) as drawn:
+                    run(folder, arm)
+            self.assertEqual({call.args[2] for call in drawn.call_args_list}, {horizon}, arm)
+            self.assertEqual({call.args[0] for call in drawn.call_args_list}, {4})
+
+    def test_what_is_saved_read_and_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            seen = []
+
+            def read(path, update):
+                seen.append((update, os.path.exists(path)))
+                return reading(0.8)
+
+            report, lines = run(folder, read=read, steps=12, save_every=3, keep_every=6)
+            where = Path(folder) / "toy-D1-seed0"
+            self.assertEqual(seen, [(0, True), (3, True), (6, True), (9, True), (12, True)])
+            self.assertEqual(sorted(p.name for p in where.glob("weights_*.pt")),
+                             ["weights_000000.pt", "weights_000006.pt", "weights_000012.pt"])  # fmt: skip
+            self.assertEqual([os.path.basename(p) for p in report["kept"]],
+                             ["weights_000000.pt", "weights_000006.pt", "weights_000012.pt"])  # fmt: skip
+            self.assertEqual([entry["update"] for entry in report["along"]], [0, 3, 6, 9, 12])
+            self.assertEqual([entry["update"] for entry in report["loss"]], [2, 4, 6, 8, 10, 12])
+            self.assertEqual(report["ended"], "ran its 12 updates")
+            written = json.loads((where / "report.json").read_text())
+            self.assertEqual(written["ended"], report["ended"])
+            self.assertEqual(written["setting"], stage_d.ARMS["D1"])
+            self.assertEqual(written["differs_from_released_before_training"], 0.0)
+            self.assertEqual(written["constants"]["reference_s"], video.REFERENCE_S)
+            self.assertEqual(written["arguments"]["freeze"], 2)
+            self.assertTrue(any(line.startswith("  reading at update 0") for line in lines))
+            self.assertTrue(any("0.80 / +0.90" in line for line in lines))
+            for entry in report["loss"]:
+                self.assertEqual(sorted(entry), sorted(
+                    ["update", "rate", "prediction", "regulariser", "total", "seconds", "seconds_waiting_for_frames"]
+                ))  # fmt: skip
+
+    def test_a_fall_of_sensitivity_stops_the_run_and_keeps_its_weights(self):
+        with tempfile.TemporaryDirectory() as folder:
+            answers = iter([reading(0.80), reading(0.70), reading(0.64), reading(0.10)])
+            report, lines = run(folder, read=lambda path, update: next(answers), steps=12, save_every=3, keep_every=12)
+            self.assertEqual([entry["update"] for entry in report["along"]], [0, 3, 6])  # 0.70 is not a fall of 0.15
+            self.assertTrue(report["ended"].startswith("stopped at update 6: sensitivity 0.64 against 0.80"))
+            names = sorted(p.name for p in (Path(folder) / "toy-D1-seed0").glob("weights_*.pt"))
+            self.assertEqual(names, ["weights_000000.pt", "weights_000006.pt"])
+            self.assertEqual(report["loss"][-1]["update"], 6)
+            self.assertTrue(any(line.startswith("stopped at update 6") for line in lines))
+
+    def test_the_rule_of_the_fall(self):
+        first = reading(0.80)
+        self.assertFalse(stage_d.fallen(first, reading(0.66), 0.15))
+        self.assertTrue(stage_d.fallen(first, reading(0.65), 0.15))
+        self.assertFalse(stage_d.fallen(first, reading(0.99), 0.15))  # a rise is not a fall
+        self.assertTrue(stage_d.fallen(reading(0.75), reading(0.5), 0.25))  # exactly the fall named
+        self.assertFalse(stage_d.fallen(reading(0.75), reading(0.5), 0.375))
+        mixed = {"sensitivity": {"1": 0.0, "2": 0.5, "4": 0.7, "6": 0.9}}  # the pair of one frame is not in the rule
+        self.assertAlmostEqual(stage_d.mean_sensitivity(mixed), 0.7)
+        self.assertEqual(stage_d.READ_PAIRS, (2, 4, 6))
+
+    def test_without_readings_it_runs_through_and_a_fall_at_the_last_update_ends_it_as_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report, _ = run(folder)
+            self.assertEqual(report["along"], [])
+            self.assertEqual(report["ended"], "ran its 6 updates")
+        with tempfile.TemporaryDirectory() as folder:
+            answers = iter([reading(0.8), reading(0.8), reading(0.1)])
+            report, _ = run(folder, read=lambda path, update: next(answers))
+            self.assertEqual(report["ended"], "ran its 6 updates")
+            self.assertEqual(len(report["along"]), 3)
+
+    def test_each_arm_runs_and_trains_what_it_says(self):
+        for arm, has_gap in (("D1", True), ("D5", False), ("D8", True)):
+            with tempfile.TemporaryDirectory() as folder:
+                report, lines = run(folder, arm)
+                saved = torch.load(Path(folder) / f"toy-{arm}-seed0" / "weights_000006.pt", weights_only=True)
+            self.assertEqual(saved["timed"], has_gap, arm)
+            self.assertEqual(saved["arm"], arm)
+            self.assertEqual(saved["update"], 6)
+            self.assertEqual(any(key.startswith("gap.") for key in saved["encoder"]), has_gap, arm)
+            if has_gap:
+                self.assertGreater(saved["encoder"]["gap.net.2.weight"].abs().max().item(), 0.0)  # it left zero
+            self.assertTrue(all(math.isfinite(entry["total"]) for entry in report["loss"]))
+            if arm == "D8":
+                self.assertEqual({entry["prediction"] for entry in report["loss"]}, {0.0})
+
+    def test_the_same_seed_gives_the_same_run_and_another_seed_another(self):
+        def totals(seed):
+            with tempfile.TemporaryDirectory() as folder:
+                report = stage_d.main(arguments(folder) + ["--seed", str(seed)], log=lambda *a: None)
+            return [entry["total"] for entry in report["loss"]]
+
+        self.assertEqual(totals(3), totals(3))
+        self.assertNotEqual(totals(3), totals(4))
+
+    def test_a_term_that_is_not_a_number_ends_the_run(self):
+        def broken(*given, **how):
+            parts = real(*given, **how)
+            return {**parts, "rate": parts["rate"] * float("nan")}
+
+        real = stage_d.loss_parts
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(stage_d, "loss_parts", broken):
+            with self.assertRaises(FloatingPointError):
+                run(folder)
+
+    def test_what_the_command_refuses(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = ["--arm", "D1", "--out", folder]
+            for bad in (
+                base + ["--levjepa", "/m", "--rendered"],  # rendered frames are for the small model
+                base + ["--toy", "--rendered", "--tapvid", "/t"],  # readings load the released model
+                base + ["--toy", "--rendered", "--batch", "1"],
+                base + ["--toy", "--rendered", "--save-every", "0"],
+                base + ["--toy"],  # no frames
+                base + ["--rendered"],  # no model
+                base + ["--toy", "--rendered", "--videos", "/v"],
+            ):
+                with self.subTest(argv=bad), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                    stage_d.main(bad, log=lambda *a: None)
+
+    def test_a_run_on_a_list_of_videos(self):
+        """Through the loader: examples from a list, decoded by a stand-in."""
+
+        def open_video(path):
+            rng = np.random.default_rng(len(path))
+            frames = rng.integers(0, 255, (60, 40, 48, 3), dtype=np.uint8)
+            return 60, 12.0, lambda index: frames[list(index)]
+
+        with tempfile.TemporaryDirectory() as folder:
+            listed = Path(folder) / "videos.csv"
+            listed.write_text("".join(f"/v/{i}.webm 0\n" for i in range(5)))
+            argv = ["--arm", "D1", "--toy", "--videos", str(listed), "--out", folder, "--size", "32", "--workers", "0",
+                    "--steps", "4", "--batch", "3", "--freeze", "1", "--ramp", "2", "--log-every", "2",
+                    "--save-every", "4", "--keep-every", "4", "--width", "16"]  # fmt: skip
+            lines = []
+            with mock.patch.object(video, "open_with_decord", open_video):
+                report = stage_d.main(argv, log=lines.append)
+                for arm, horizon in (("D5", "steps"), ("D1", "seconds")):
+                    with mock.patch.object(video, "VideoMoments", wraps=video.VideoMoments) as made:
+                        stage_d.main(["--arm", arm] + argv[2:], log=lambda *a: None)
+                    self.assertEqual(made.call_args.args[1:3], (32, horizon), arm)
+            self.assertEqual(report["ended"], "ran its 4 updates")
+            self.assertIn("5 videos of", report["frames"])
+            self.assertEqual(len(report["loss"]), 2)
+            self.assertTrue(any("differs from the released one by 0.00e+00" in line for line in lines))
+
+
+class TheReading(unittest.TestCase):
+    def report(self, folder, name, sensitivity=(0.4, 0.5, 0.6, 0.7), share=(1.0, 0.9, 0.8, None)):
+        fitted = {
+            str(pair): {"sensitivity": {"value": s}, "share": {"value": v}}
+            for pair, s, v in zip((1, 2, 4, 6), sensitivity, share)
+        }
+        path = Path(folder) / name
+        path.write_text(json.dumps({"alone": {"readout": fitted}, "past": None}))
+        return path
+
+    def test_a_report_of_the_point_track_command_is_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            found = stage_d.read_report(self.report(folder, "r.json"))
+        self.assertEqual(found["sensitivity"], {"1": 0.4, "2": 0.5, "4": 0.6, "6": 0.7})
+        self.assertEqual({k: v for k, v in found["share"].items() if k != "6"}, {"1": 1.0, "2": 0.9, "4": 0.8})
+        self.assertTrue(math.isnan(found["share"]["6"]))  # a share that could not be read
+        self.assertAlmostEqual(stage_d.mean_sensitivity(found), 0.6)
+
+    def test_the_command_is_the_tests_own_with_pairs_that_end_at_the_label(self):
+        reader = stage_d.PointTrackReading("/m/LeVJEPA", "/d/robotap", "/o/readings", videos=40, every=12, size=256)
+        command = reader.command("/o/weights_000500.pt", 500)
+        self.assertEqual(command[1:4], ["-m", "evals.input_format_study.run", "pointtrack"])
+        parser = study.build_parser()
+        args = parser.parse_args(command[3:])  # the command's own parser takes it
+        self.assertEqual((args.levjepa, args.levjepa_weights), ("/m/LeVJEPA", "/o/weights_000500.pt"))
+        self.assertEqual((args.anchor, args.layouts, args.every, args.size), ("last", ["alone"], 12, 256))
+        self.assertEqual((args.max_videos, args.tag), (40, "update000500"))
+        self.assertEqual((args.out, args.tapvid), ("/o/readings", "/d/robotap"))
+        self.assertEqual(args.partitions, 0)
+        self.assertFalse(args.false_clock)
+
+    def test_the_file_it_wrote_is_found_and_a_failure_is_not_passed_over(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = os.path.join(folder, "readings")
+
+            def ran(code, files):
+                def run(command, stdout, stderr):
+                    stdout.write("the command's own lines\n")
+                    for name in files:
+                        self.report(out, name)
+                    return argparse.Namespace(returncode=code)
+
+                return run
+
+            good = ran(0, ["g0_pointtrack_LeVJEPA_weights_000500_anchorlast_alone_every12_first40_update000500.json"])
+            reader = stage_d.PointTrackReading("/m", "/d", out, run=good)
+            found = reader("/o/weights_000500.pt", 500)
+            self.assertEqual(found["sensitivity"]["6"], 0.7)
+            self.assertTrue(found["file"].endswith("update000500.json"))
+            self.assertIn("the command's own lines", (Path(out) / "update000500.log").read_text())
+            failed = ran(1, ["g0_pointtrack_LeVJEPA_update001000.json"])  # it left a file and still failed
+            with self.assertRaisesRegex(RuntimeError, "failed"):
+                stage_d.PointTrackReading("/m", "/d", out, run=failed)("/o/w.pt", 1000)
+            with self.assertRaises(RuntimeError):
+                stage_d.PointTrackReading("/m", "/d", out, run=ran(0, []))("/o/w.pt", 1500)  # nothing written
+            two = ran(0, ["g0_pointtrack_a_update002000.json", "g0_pointtrack_b_update002000.json"])
+            with self.assertRaises(RuntimeError):
+                stage_d.PointTrackReading("/m", "/d", out, run=two)("/o/w.pt", 2000)
+
+
+class BackIntoTheEvaluations(unittest.TestCase):
+    def saved(self, folder, is_timed):
+        encoder = small(is_timed, seed=3)
+        if is_timed:
+            wake(encoder, seed=4)
+        with torch.no_grad():
+            for p in encoder.model.parameters():
+                p.add_(0.01)  # as if trained
+        path = os.path.join(folder, "weights_000500.pt")
+        stage_d.save(path, encoder, preflight.Head(32, 8, 16, 32, 4), 500, "D1" if is_timed else "D5")
+        return encoder, path
+
+    def test_saved_weights_give_the_trained_encoder_back(self):
+        clip = torch.randn(2, 3, 2, 32, 32, generator=generator(2))
+        times = torch.tensor([[-0.1, 0.0], [-0.2, 0.0]])
+        for is_timed in (True, False):
+            with tempfile.TemporaryDirectory() as folder:
+                trained, path = self.saved(folder, is_timed)
+                torch.manual_seed(9)
+                fresh = timed.SmallReleased(dim=32, patch=8, depth=1)  # the released model, as it is downloaded
+                loaded = external.with_trained_weights(fresh, 32, 8, path).eval()
+            self.assertEqual(loaded.takes_frame_times, is_timed)
+            given = (clip, times) if is_timed else (clip,)
+            self.assertTrue(torch.equal(loaded(*given), trained(*given)))
+
+    def test_a_file_that_is_not_this_encoders_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, path = self.saved(folder, True)
+            saved = torch.load(path, weights_only=True)
+            del saved["encoder"]["gap.none"]
+            torch.save(saved, path)
+            with self.assertRaises(RuntimeError):
+                external.with_trained_weights(timed.SmallReleased(dim=32, patch=8, depth=1), 32, 8, path)
+
+    def test_the_probe_loads_them_and_names_its_result_after_the_run(self):
+        loaded = (small(), {"patch_size": 8, "tubelet_size": 1})
+        with mock.patch.object(external, "load_levjepa", return_value=loaded) as load:
+            cfg = {"feature_mode": "clip", "frames_per_clip": 16, "short_side": 64}
+            args_eval = {"levjepa": "/m/LeVJEPA-1.5-Large", "levjepa_weights": "/runs/LeV-D1-seed0/weights_000500.pt"}
+            encoder, name, _ = tracking.load_probe_encoder(args_eval, cfg, torch.device("cpu"))
+        load.assert_called_once_with("/m/LeVJEPA-1.5-Large", weights="/runs/LeV-D1-seed0/weights_000500.pt")
+        self.assertEqual(name, "LeVJEPA-1.5-Large_LeV-D1-seed0_weights_000500.pt")
+        self.assertTrue(encoder.takes_frame_times)
+        self.assertEqual(cfg["tubelet_size"], 1)
+        with self.assertRaises(ValueError):
+            tracking.load_probe_encoder({"levjepa_weights": "/w.pt", "folder": "/f"}, dict(cfg), torch.device("cpu"))
+
+    def test_the_point_track_commands_pass_them_on(self):
+        loaded = (small(), "LeVJEPA-1.5-Large_LeV-D1-seed0_weights_000500.pt", None)
+        args = argparse.Namespace(
+            run=None, released=None, levjepa="/m/L", levjepa_weights="/r/w.pt", checkpoint=None, random_init=False
+        )
+
+        def load(args_eval, cfg, device):
+            cfg.update({"patch_size": 8, "tubelet_size": 1})
+            self.assertEqual(args_eval["levjepa_weights"], "/r/w.pt")
+            return loaded
+
+        with mock.patch.object(study.tracking, "load_probe_encoder", side_effect=load):
+            _, geometry, stem, _ = study.load_encoder(args, 64)
+        self.assertEqual(stem, "LeVJEPA-1.5-Large_LeV-D1-seed0_weights_000500")
+        self.assertEqual(geometry["tubelet_size"], 1)
+        args.levjepa, args.run = None, "/a/run"
+        with self.assertRaises(SystemExit):
+            study.load_encoder(args, 64)
+        # a command built without the option (the commands that make their own arguments) still loads
+        plain = argparse.Namespace(run=None, released=None, levjepa="/m/L", checkpoint=None, random_init=False)
+        args.levjepa_weights = None
+
+        def load_plain(args_eval, cfg, device):
+            cfg.update({"patch_size": 8, "tubelet_size": 1})
+            self.assertIsNone(args_eval["levjepa_weights"])
+            return loaded
+
+        with mock.patch.object(study.tracking, "load_probe_encoder", side_effect=load_plain) as called:
+            study.load_encoder(plain, 64)
+        self.assertEqual(called.call_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

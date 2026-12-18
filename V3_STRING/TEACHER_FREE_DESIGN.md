@@ -195,7 +195,7 @@ frame, as before.
 | F7 | Features drift from the released model (semantics, tracking) | small learning rate, 9,000 updates; the framework's own loss can be kept running | tracking falls more than 3 points: the run stops (standing rule) | – |
 | F8 | The summary token does the conversion and the patch tokens stay as they were | terms 1 and 2 are on patch tokens | – | LeVJEPA's own loss with rate views only |
 | F9 | Easy at the start: from released weights the time path begins at zero, so the first gradient of term 1 can only shrink motion | term 2 from the first step; a warm-up in which term 1 is ramped from 0 | sensitivity dips early | logged every 500 updates |
-| F10 | Motion never enters: from random weights term 2 falls without it (the frame's look is predicted, the rest is not) and nothing rewards the first trace of motion; found in the stage A pilots, 2026-12-17 | none in the design. Every later stage begins from weights that hold motion, and stage A now does | sensitivity at 0 while the losses fall and the tokens stay about their patch | an arm from random weights |
+| F10 | Motion never enters: from random weights term 2 falls without it (the frame's look is predicted, the rest is not) and nothing rewards the first trace of motion; found in the stage A pilots, 2026-12-17 | none in the three terms. Every later stage begins from weights that hold motion, and stage A now does. A fourth term is tried against it: the embedding of the difference of two frames, predicted from the moment's tokens (MotionJEPA's, in a timed form; arms A8 and A9, section 8) | sensitivity at 0 while the losses fall and the tokens stay about their patch | an arm from random weights |
 
 F9 is the one that did not exist with the teacher, whose target held
 the motion fixed. It is why term 1 is ramped and why sensitivity is read
@@ -333,6 +333,58 @@ one, which is the full claim. A fails → nothing dear is spent.
   baseline's share falling slowly with no clock (0.70 to 0.87 at the
   end, its line missed by 0.005 at one pair).
 
+**A term against F10, built 2026-12-18, not run** (predictions and
+the rule for what is said: `EVAL_PROTOCOL.md` §11, 2026-12-18, later).
+MotionJEPA (arXiv 2609.23881) names F10 for losses of this family and
+adds a term: a second encoder embeds the difference of two frames, a
+predictor given both frames' embeddings predicts it, SIGReg on both. It
+is given no time. Two arms of stage A:
+- **A8 = A1 plus the term in a timed form.** The difference is of the
+  frame a horizon after the moment and the frame of the moment; its
+  predictor has the moment's tokens and the horizon in seconds, never
+  the gap. The move the difference shows is speed times horizon, so the
+  token has to hold the speed.
+- **A9 = A5 plus the term as published.** The difference is of the two
+  frames shown; the predictor has both frames' tokens and no time.
+Run on the server with `python -m app.rate_views.several --set
+difference`: A1 and A8 from the displacement code, and A1, A5, A8, A9
+from random weights, two seeds. If A8 from random weights holds motion
+as a speed code, a difference arm is added to stage D. The difference
+encoder is trained with everything else and gives no target from a
+frozen or averaged copy; it is a second set of weights all the same,
+and the claim then reads "one encoder and a small encoder of
+differences".
+
+**Stage D as built, 2026-12-18, not run** (`app/rate_views/stage_d.py`,
+`timed.py`, `video.py`; predictions, the rule and the checks:
+`EVAL_PROTOCOL.md` §11, 2026-12-18, later). Built for the case that
+gates B1 and B2 pass; revised before any run if either does not.
+- An example is four frames of one video at its own frame rate: the
+  anchor s, the frame a drawn gap before it (1/24 to 1/4 s), the frame
+  1/7.5 s before it, the frame a drawn horizon after it (1/12 to
+  1/2 s). The encoder is fed (s − k, s) and (s − r, s), told the true
+  seconds, and s + h alone; the terms act on a linear map of the
+  tokens of frame s.
+- The time enters as a vector added to the patch embedding of every
+  frame after the first, zero at the start, so the encoder begins as
+  the released one exactly (checked before the first update of every
+  run). **The rotary position along time is left as the index of the
+  frame**: section 5 named both ways in, and only this one is built
+  (LeVJEPA computes that position inside every attention layer).
+- Recipe of `w14`: batch 16, 9,000 updates, 2e-4 for the new parts and
+  a tenth for the released weights after 900 updates without them,
+  term 1 ramped over 1,000 updates. The videos `w14` was trained on.
+- Arms: D1 the design; D5 the baseline (no clock, no rate term,
+  horizon in steps of the input gap); D8 the rate term and SIGReg on
+  the summary token only (F8).
+- On the way: every 500 updates the point-track test's own command on
+  the saved weights (pairs ending at the label, lone token, 40 RoboTAP
+  videos); a fall of sensitivity of 0.15 stops the run. Tracking is
+  read after the run on the weights kept, not during it (a change from
+  what this section said for stage C).
+- Weights saved by a run load back into every evaluation through
+  `--levjepa-weights` (`evals/video_tracking_frozen/external.py`).
+
 **Stage C, as far as it can be fixed now.** Settings of `w14` except:
 targets from the live encoder with gradients; anchor weight 0; SIGReg
 as in section 3; a share of clips masked so that one moment is visible
@@ -366,6 +418,14 @@ The rule of `PROGRESS.md` §4.4, which `w11` failed.
 - Whether LeVJEPA's own training code for the released (first) version
   and its projector weights are to be had is not checked; stage D as
   written does not need them.
+- MotionJEPA (arXiv 2609.23881), read 2026-12-18 from the text of its
+  arXiv page: a second encoder embeds the difference of two frames, a
+  predictor given the two frames' embeddings predicts it, and the loss
+  is that error (0.5) with SIGReg on the embeddings (0.25) and on the
+  differences (2), beside the prediction of the next embedding. No time
+  or frame rate is given to any part. One vector per frame, small
+  environments. Arms A8 and A9 use its form on a token per patch with
+  our weights; they are not its method.
 - LeWorldModel (arXiv 2603.19312), read 2026-12-17 before stage A was
   built (first 40k characters of the paper's text verbatim, the rest
   through a summary): its loss is the squared error of the predicted

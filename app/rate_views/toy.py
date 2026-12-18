@@ -25,6 +25,10 @@ encoder at its first step computes what the untimed one computes.
 
 The predictor is told a horizon and has no argument for the gap between the
 frames the encoder saw: section 3, term 2 of the design rests on that.
+
+`DifferenceEncoder` embeds one frame less another and sees nothing else.  It
+is the target side of the difference term (arms A8 and A9; after DISReg of
+MotionJEPA, arXiv 2609.23881): what it holds is what changed.
 """
 
 import math
@@ -191,23 +195,58 @@ def moment_tokens(features, tokens_per_step):
 
 class Predictor(nn.Module):
     """Tokens of one moment [B, P, width_in] and a horizon [B] -> the tokens of
-    the single frame that horizon later, [B, P, width_in].
+    the single frame that horizon later, [B, P, width_out].
 
     The horizon is whatever number the caller gives: seconds in the design,
     a count of steps of the input's own gap in the baseline arm.  There is
     no argument for the gap between the frames the encoder was shown.
+
+    `width_out` is `width_in` unless given.  With `told=False` the predictor
+    is told nothing: it has no time path, and a horizon handed to it is
+    refused.
     """
 
-    def __init__(self, width_in, grid, dim=128, depth=2, heads=4):
+    def __init__(self, width_in, grid, dim=128, depth=2, heads=4, width_out=None, told=True):
         super().__init__()
-        self.enter, self.leave = nn.Linear(width_in, dim), nn.Linear(dim, width_in)
+        self.enter, self.leave = nn.Linear(width_in, dim), nn.Linear(dim, width_out or width_in)
         self.register_buffer("place", sincos_2d(grid, dim), persistent=False)
-        self.horizon = Gap(dim, start_at_zero=False)
+        self.horizon = Gap(dim, start_at_zero=False) if told else None
         self.blocks = nn.ModuleList([Block(dim, heads) for _ in range(depth)])
         self.norm = nn.LayerNorm(dim)
 
-    def forward(self, tokens, horizon):
-        x = self.enter(tokens) + self.place + self.horizon(horizon)[:, None]
+    def forward(self, tokens, horizon=None):
+        if (self.horizon is None) != (horizon is None):
+            raise ValueError("a predictor that is told a horizon needs one, and one that is not is given none")
+        x = self.enter(tokens) + self.place
+        if horizon is not None:
+            x = x + self.horizon(horizon)[:, None]
+        for block in self.blocks:
+            x = block(x)
+        return self.leave(self.norm(x))
+
+
+class DifferenceEncoder(nn.Module):
+    """Two frames [B, 3, H, W] -> tokens [B, P, width] of `second - first`, a
+    token per patch in row-major order.
+
+    The subtraction is the first thing done and the two frames are used
+    nowhere else, so what is common to both (a still ground, the colour a
+    texture has all over) cannot reach the output.  No time is given.
+    """
+
+    def __init__(self, frame=64, patch=8, dim=128, depth=2, heads=4, width=32):
+        super().__init__()
+        self.grid = frame // patch
+        self.embed = nn.Conv2d(3, dim, patch, patch)
+        self.register_buffer("place", sincos_2d(self.grid, dim), persistent=False)
+        self.blocks = nn.ModuleList([Block(dim, heads) for _ in range(depth)])
+        self.norm = nn.LayerNorm(dim)
+        self.leave = nn.Linear(dim, width)
+
+    def forward(self, first, second):
+        if first.shape != second.shape or first.ndim != 4:
+            raise ValueError(f"expected two [B, 3, H, W] frames, got {tuple(first.shape)}, {tuple(second.shape)}")
+        x = self.embed(second - first).flatten(2).transpose(1, 2) + self.place
         for block in self.blocks:
             x = block(x)
         return self.leave(self.norm(x))
