@@ -343,7 +343,13 @@ to 0.91). So F10 has a term that opposes it in this world, and by the
 rule written a difference arm is added to stage D. Open: the clock
 share of A8 from random weights is 0.55 to 1.88; whether the timing of
 the term matters is not shown (A1 with the published form was not
-run). **Built 2026-12-19, not run:** the two other combinations, A10
+run). **Scored 2026-12-19:** from random weights neither of the two
+other combinations holds motion (A10, the design with the published
+form: 0.02 at most, as predicted; A11, the baseline with the term over
+its own horizon: 0.03 at most, predicted to hold it: failed). Motion
+enters in one cell of six, A8. The term needs the design around it and
+the design needs the term in this form; which part of the design is
+not separated. **As built 2026-12-19:** the two other combinations, A10
 (A1 with the published form) and A11 (the baseline with the term over
 its own horizon, told the count of gaps); predictions in the protocol,
 §11, 2026-12-19.
@@ -383,6 +389,15 @@ patch) is not known. Stage A did not contain this case. **Term 1 is
 looked at again before anything of stage D is trained.** B3, second
 run with the GPU empty: a batch of 32 fits (1.80 s an update, 9,000
 updates in 4.5 hours); every term's gradient reaches the encoder.
+
+**The look at term 1 that gate B2 asks for, 2026-12-19**
+(`EVAL_PROTOCOL.md` §11, 2026-12-19, later). One more run without
+training splits the distance between pairs into the part all the
+tokens of a frame share and the rest (`pointtrack.frame_mean_parts`).
+Decided before it: term 1 stays on every patch token, unsplit (a code
+at a fixed interval may not depend on the gap in anything it holds,
+and the regulariser holds both parts at one scale); stage D reports
+the rate term in the same two parts, which add up to it.
 
 **Stage D as built, 2026-12-18, not run and on hold after gate B2**
 (`app/rate_views/stage_d.py`,

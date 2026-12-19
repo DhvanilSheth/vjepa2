@@ -71,10 +71,17 @@ near even odds. The term as published (the two frames shown, a
 predictor given both frames' tokens and no time), added to the
 baseline, put no motion in the tokens (sensitivity at most $0.11$),
 where we had predicted that it would; this is its form with our
-network and weights, not that method. The two runs differ both in the
-form of the term and in what it is added to, and the three terms with
-the published form were not run, so we do not attribute the result to
-the timing of the term. On video, the three terms are built for the released
+network and weights, not that method. Those two runs differ both in
+the form of the term and in what it is added to, so we ran the two
+other combinations, with three predictions recorded first. The three
+terms with the term as published put no motion in the tokens
+(sensitivity at most $0.02$), as predicted. The baseline with the term
+over its own horizon put none in either (at most $0.03$), where we had
+predicted a displacement code. Of the six combinations from random
+weights, motion enters in one: the three timed terms with the
+difference of a later frame predicted from one moment's tokens. Which
+of the clock, the first term and a horizon in seconds that term needs
+beside it we have not separated. On video, the three terms are built for the released
 LeVJEPA encoder with a baseline and a control, with predictions
 recorded; nothing has been trained, and a check we set before training
 did not pass. In that encoder, when only the earlier of two frames is

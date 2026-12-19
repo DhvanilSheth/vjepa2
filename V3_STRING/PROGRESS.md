@@ -1223,7 +1223,26 @@ for an encoder without a teacher is not designed.
   than A1 (0.68 to 0.91). By the rule a difference arm is added to
   stage D, predictions first. Not shown: that it is the timing of the
   term (the design with the published form was not run).
-- **The two other combinations, built 2026-12-19, not run** (protocol
+- **What gate B2's floor is made of, built 2026-12-19, not run**
+  (protocol §11, 2026-12-19, later). `run pointtrack-still
+  --frame-means` splits the distance between pairs into the part every
+  token of a frame shares (the mean over its patches) and the rest.
+  Three predictions on record (most of the floor is shared; what is
+  left follows motion; the gate's line is still not met by what is
+  left). Decided before the run: term 1 stays on every patch token,
+  unsplit, and every stage D run reports the rate term in the same two
+  parts, so which part falls can be seen.
+- **The two other combinations scored 2026-12-19 (protocol §11a):
+  neither lets motion in.** `A10r` (the design with the published
+  form): sensitivity 0.02 at most, as predicted. `A11r` (the baseline
+  with the term over its own horizon): 0.03 at most, **predicted to
+  hold motion as a displacement code: failed.** So from random weights
+  motion enters in one cell of six: the design with the difference of
+  a later frame predicted from one moment's tokens. Neither half alone
+  does it. Not known: which of the clock, the rate term and a horizon
+  in seconds the term needs beside it. Not made: "the term brings
+  motion in and the clock decides which code".
+- **The two other combinations, as built 2026-12-19** (protocol
   §11, 2026-12-19): A10 (the design plus the published form) and A11
   (the baseline plus the term over its own horizon), from random
   weights, two seeds, by `several.py --set attribution`. Three

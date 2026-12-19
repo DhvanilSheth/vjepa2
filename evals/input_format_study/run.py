@@ -931,7 +931,7 @@ def run_pointtrack_still(args):
     start = time.time()
     collected = pointtrack.collect(
         student, both, load, timed, (args.size // args.patch_size) ** 2, args.batch_size, log=logger.info,
-        layouts=("alone",), anchor=args.anchor,
+        layouts=("alone",), anchor=args.anchor, frame_means=args.frame_means,
     )  # fmt: skip
     rows = collected["alone"]
     # a row is of a moving label (2 px or more) or of a still one (under 0.5 px): nothing lies between
@@ -958,6 +958,9 @@ def run_pointtrack_still(args):
         "between_pairs": pointtrack.between_pairs(rows, seed=args.seed),
         "seconds": time.time() - start,
     }
+    if args.frame_means:
+        parts = pointtrack.frame_mean_parts(rows, seed=args.seed)
+        report["between_pairs_parts"] = {key: parts[key] for key in ("frame_mean", "rest", "of_the_whole")}
     twice = pointtrack.TWICE
     if args.anchor == "last":
         twice = "last frame twice"
@@ -966,9 +969,14 @@ def run_pointtrack_still(args):
         logger.info(line)
     for line in pointtrack.format_between_pairs(report["between_pairs"], twice).split("\n"):
         logger.info(line)
+    if args.frame_means:
+        for line in pointtrack.format_frame_mean_parts(report["between_pairs_parts"], twice).split("\n"):
+            logger.info(line)
     if args.anchor == "last":
         stem += "_anchorlast"
     stem += "_still"
+    if args.frame_means:
+        stem += "_framemeans"
     if args.every > 1:
         stem += f"_every{args.every}"
     if args.max_videos:
@@ -1713,6 +1721,11 @@ def build_parser():
         default="first",
         help="the frame the pairs of a label share: first, (s, s + pair), or last, (s - pair, s), for an encoder "
         "whose token describes its own frame from that frame and earlier ones",
+    )
+    p.add_argument(
+        "--frame-means",
+        action="store_true",
+        help="also split the distance between pairs into the part every token of a frame shares and the rest",
     )
     p.set_defaults(fn=run_pointtrack_still)
 

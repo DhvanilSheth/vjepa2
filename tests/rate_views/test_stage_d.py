@@ -470,6 +470,42 @@ class OneUpdate(unittest.TestCase):
         self.assertEqual(sum(p.grad.abs().sum().item() for p in head.predictor.parameters() if p.grad is not None), 0)
         self.assertGreater(sum(p.grad.abs().sum().item() for p in encoder.gap.parameters()), 0)
 
+    def test_the_rate_term_is_read_in_two_parts_that_add_up_to_it(self):
+        torch.manual_seed(0)
+        one, other = torch.randn(4, 9, 5), torch.randn(4, 9, 5)
+        shared, rest = stage_d.rate_in_two_parts(one, other)
+        self.assertAlmostEqual((shared + rest).item(), terms.rate_term(one, other).item(), places=6)
+        by_hand = (one - other).mean(dim=1).square().mean()
+        self.assertAlmostEqual(shared.item(), by_hand.item(), places=6)
+        # a shift every token of a frame shares is all in the first part; a change of one patch mostly in the second
+        whole_frame = one + torch.randn(4, 1, 5)
+        shared, rest = stage_d.rate_in_two_parts(whole_frame, one)
+        self.assertGreater(shared.item(), 0.1)
+        self.assertLess(rest.item(), 1e-10)
+        one_patch = one.clone()
+        one_patch[:, 3] += 1.0
+        shared, rest = stage_d.rate_in_two_parts(one_patch, one)
+        self.assertAlmostEqual(shared.item(), 1.0 / 81.0, places=6)
+        self.assertAlmostEqual(rest.item(), 1.0 / 9.0 - 1.0 / 81.0, places=6)
+        self.assertFalse(stage_d.rate_in_two_parts(one.requires_grad_(), other)[0].requires_grad)  # read, not trained
+
+    def test_the_two_parts_are_in_every_arm_and_change_no_total(self):
+        for arm in ("D1", "D5", "D8"):
+            encoder, head, batch, setting = parts_of(arm)
+            if setting["timed"]:
+                wake(encoder)
+            parts = stage_d.loss_parts(encoder, head, batch, 64, setting, seed=0)
+            self.assertAlmostEqual(
+                (parts["rate_frame_mean"] + parts["rate_rest"]).item(), parts["rate"].item(), places=5, msg=arm
+            )
+            three = {key: parts[key] for key in ("rate", "prediction", "regulariser")}
+            with_them, without = (stage_d.total_of(given, setting, 10, 0).item() for given in (parts, three))
+            self.assertEqual(with_them, without)
+            if arm == "D8":
+                self.assertEqual(parts["rate_rest"].item(), 0.0)  # one token a clip: nothing but the shared part
+            else:
+                self.assertGreater(parts["rate_rest"].item(), 0.0)
+
     def test_the_weights_of_the_terms_and_the_ramp(self):
         parts = {"rate": torch.tensor(3.0), "prediction": torch.tensor(5.0), "regulariser": torch.tensor(0.5)}
         self.assertAlmostEqual(stage_d.total_of(parts, stage_d.ARMS["D1"], 100, 0).item(), 8.5)
@@ -621,7 +657,9 @@ class TheRun(unittest.TestCase):
             for entry in report["loss"]:
                 self.assertEqual(sorted(entry), sorted(
                     ["update", "rate", "prediction", "regulariser", "total", "seconds", "seconds_waiting_for_frames"]
+                    + ["rate_frame_mean", "rate_rest"]
                 ))  # fmt: skip
+                self.assertAlmostEqual(entry["rate_frame_mean"] + entry["rate_rest"], entry["rate"], places=5)
 
     def test_a_fall_of_sensitivity_stops_the_run_and_keeps_its_weights(self):
         with tempfile.TemporaryDirectory() as folder:

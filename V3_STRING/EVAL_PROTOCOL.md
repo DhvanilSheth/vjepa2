@@ -2962,6 +2962,92 @@ seeds, 2,500 updates. A11 differs from A8 in three things at once (no
 clock, no rate term, a horizon in counts), as the baseline does from
 the design throughout.
 
+### 2026-12-19, later: what the floor of gate B2 is made of, with predictions before the run
+
+**Why.** Gate B2 did not pass (§11a): on the released LeVJEPA, when
+only the earlier frame changes, the token of a still point moves as far
+as that of a moving point. The rule says term 1 is looked at again
+before anything of stage D is trained. What is not known is whether
+that change is something every token of a frame shares or something of
+each patch. This measures it. Nothing is trained.
+
+**The measure** (`pointtrack.frame_mean_parts`, written by `run
+pointtrack-still --frame-means`). When the input changes, the token at
+a patch moves by d. With m the mean of d over all the patches of the
+frame, d = m + (d − m), and over the patches of a frame the mean of
+|d|² is |m|² plus the mean of |d − m|². Term 1 on every patch token is
+that sum, so the two parts say how its value divides. The command keeps,
+for every row and input, the mean of the tokens of every patch of the
+frame read, and gives the B2 table twice more: for the frame's mean,
+and for the token less the frame's mean, both on the scale of the
+whole table (the distance between tokens of different videos), and the
+share of the whole that is in the frame's mean. The labelled rows are
+not every patch, so the two parts need not add up exactly.
+
+**What is run.** LeVJEPA ViT-L, RoboTAP at every 12th frame, 256 px,
+pairs that end at the label: the still run of stage B with
+`--frame-means`. The whole table must come out as in §11a (0.136 and
+0.164 at 2 against 4): if it does not, the run is not the same and is
+not read.
+
+**Predictions, written before the run.** "The six pairs" are the pairs
+of real inputs (1, 2, 4, 6 frames apart, two at a time).
+1. **Most of the floor is shared by the frame.** On still rows, 2
+   against 4 frames, the frame's mean holds half or more of the whole
+   distance, and 0.4 or more at each of the six pairs. (Near 55 in
+   100.)
+2. **What is left follows the motion.** In the token less the frame's
+   mean, moving less still has an interval above 0 at each of the six
+   pairs. (Near 55 in 100.)
+3. **But the gate's line is still not met by what is left.** In the
+   token less the frame's mean, 2 against 4 frames, the still rows'
+   distance is half or more of the moving rows'. (Near 65 in 100.)
+
+**What is said, and what it decides.**
+- 1 holds: on this model the patch tokens carry a code of the pair of
+  frames that the whole frame shares; it is what term 1 mostly starts
+  from. It goes into the paper's supplement with the number. Arm D8
+  (the terms on the summary token) is then the arm aimed at that part.
+- 1 fails with the frame's mean under a quarter: the floor is of each
+  patch and is not explained.
+- 3 fails (the line is met by what is left): prediction 6 and the
+  gate's line hold once the shared part is set aside; said so.
+- **For stage D, in every case:** term 1 stays on every patch token,
+  unsplit. The reason: a code at a fixed interval may not depend on
+  the gap in anything it holds, on moving or on still patches, shared
+  or not, and the regulariser already holds both parts at one scale,
+  so there is no weight to choose between them. What changes is what
+  is read: every stage D run now reports the rate term in the same two
+  parts (`stage_d.rate_in_two_parts`; they add up to the term), so a
+  run in which only the shared part falls can be told from one in
+  which the per-patch part falls. The stage D entry is revised with
+  the numbers of this run, the batch from gate B3, and a difference
+  arm by the rule of the rendered runs, before anything is trained.
+
+**Checks on the code before the run.** The collector: on a stand-in
+whose token holds its frames, its video, its own number among the
+patches and the times told, the mean kept is that of the frame read
+for that row and input, the tokens are as without the option, and
+nothing is kept unless asked. The measure: on rows built by hand with a
+shift the whole frame shares on top of a move only moving rows make,
+the shift is all in the frame's mean and equal on moving and still
+rows, the rest is what the rows held before, the parts add up, and the
+share is their ratio; what is refused; the text. The command: its
+whole table equals that of the run without the option, the file has a
+name of its own, a stand-in with a token per frame gives the same
+numbers as its two-frame twin. Stage D: the two parts add up to the
+rate term in every arm, change no total and carry no gradient.
+**27 planted faults in the measure and the command: 24 made a test
+fail at once, one (the text printing the frame's mean under the title
+of the rest) after a test was made stricter, and 2 change nothing that
+is written.** `tests/rate_views` and `tests/probes`: 558 passed, 1
+skipped.
+
+**Limits.** One model, one set of videos, one run. The mean is over
+the 256 patches of the frame at 256 px. A part "shared by the frame"
+may still be about motion (of the camera, or of the scene as a whole);
+this run does not say what it encodes.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -5383,6 +5469,66 @@ frozen or averaged copy of anything. The environment the runs used was
 not written down: the server has torch 2.14.1 in `modeldeploy` and
 2.14.0 in `base`, both with CUDA, and the command was started in one
 of them.
+
+### The two other combinations of the difference term, scored 2026-12-19 (commit `969aee4`, server, `modeldeploy`; 4 runs, all exited 0)
+
+From random weights, token per frame, 2,500 updates, about 15 minutes a
+pair of runs. Sensitivity of the readout fitted at 1, 2, 4, 6 frames:
+
+| Run | 1 | 2 | 4 | 6 | Readable |
+|---|---|---|---|---|---|
+| `A10r` (the design, the term as published), seed 0 | 0.00 | 0.01 | 0.01 | 0.02 | no |
+| `A10r`, seed 1 | 0.00 | 0.00 | 0.00 | 0.00 | no |
+| `A11r` (the baseline, the term over its own horizon), seed 0 | 0.00 | 0.00 | 0.03 | 0.02 | no |
+| `A11r`, seed 1 | 0.01 | 0.01 | 0.03 | 0.02 | no |
+
+Shares are not given: every sensitivity is under 0.25.
+
+**Against the predictions of §11 (2026-12-19).**
+
+| | Prediction | Result | |
+|---|---|---|---|
+| 1 | the published form does not let motion in on the design either: `A10r` not readable on either seed | sensitivity 0.02 at most | met |
+| 2 | the term over the later frame lets motion in on the baseline too: `A11r` readable on both seeds | sensitivity 0.03 at most | **failed** |
+| 3 | and there it is a displacement code | not readable, so not scored | – |
+
+**The square, from random weights** (sensitivity, lowest to highest
+over the four pairs and both seeds; `A8r` and `A9r` from the entry
+before):
+
+| | The term over the later frame, from the moment's tokens | The term over the two frames shown, from both frames' tokens | No difference term |
+|---|---|---|---|
+| The design | **0.39 to 0.68, a speed code** (`A8r`) | 0.00 to 0.02 (`A10r`) | 0.00 (`A1r`) |
+| The baseline | 0.00 to 0.03 (`A11r`) | 0.00 to 0.11 (`A9r`) | 0.01 to 0.18 (`A5r`) |
+
+**What is said, by the rule written.**
+- 2 failed: the term over the later frame needs the design around it.
+  By the rule that is said with no reason given. Which of the three
+  things the design has and the baseline has not (the clock, the rate
+  term, a horizon in seconds) it needs is not known.
+- 1 held: on the design, the form of the term decides. `A8r` and
+  `A10r` have the same three terms, clock and settings and differ only
+  in the difference term: over a horizon from one moment's tokens, a
+  speed code on both seeds; over the two frames shown from both
+  frames' tokens, no motion.
+- Together: **in this world motion enters from random weights in one
+  cell of six, the design with the difference of a later frame
+  predicted from one moment's tokens. Neither the design without it,
+  nor that term on the baseline, nor the published form on either
+  does it.** The sentence of the entry before stands and is made
+  sharper: it is the timed term on the timed design, and neither
+  half alone.
+- The sentence that was hoped for under prediction 3 ("the term
+  brings motion in and the clock decides which code") is **not**
+  made: the term did not bring motion in without the design.
+
+**Described, not predicted.** On the baseline the difference term in
+either form leaves less motion than the baseline alone (0.03 and 0.11
+at most against 0.18). Two seeds; not explained.
+
+**Limits.** As before: one world, one small network, two seeds, 2,500
+updates, one weight for the term. The form "as published" is its
+form with our network and weights, on a token per patch.
 
 ## 12. Order and cost
 

@@ -101,10 +101,24 @@ def tokens_of(encoder, clip, times=None, **how):
     return encoder(clip, times, **how)
 
 
+def rate_in_two_parts(at_drawn, at_reference):
+    """The rate term split, for reading only (no graph): the part every token
+    of a frame shares, and the rest.  With d the difference of the two views
+    at a patch and m its mean over the patches of the frame, the mean of d^2
+    is the mean of m^2 plus the mean of (d - m)^2: the two numbers add up to
+    the rate term.  Gate B2 found that on the released model most of what
+    changes with the gap is not the motion of the patch; these say which
+    part of the term falls during a run."""
+    apart = (at_drawn - at_reference).detach().float()
+    shared = apart.mean(dim=1, keepdim=True)
+    return shared.square().mean(), (apart - shared).square().mean()
+
+
 def loss_parts(encoder, head, batch, tokens_per_frame, setting, seed):
     """{"rate", "prediction", "regulariser"} of one batch, each a tensor with
     its graph and none yet weighed but the regulariser, which is already
-    times its weight (per frame of the batch, as in stage A)."""
+    times its weight (per frame of the batch, as in stage A); and, for
+    reading only, "rate_frame_mean" and "rate_rest" (`rate_in_two_parts`)."""
     drawn, drawn_times, reference, reference_times, later = video.views(batch)
     told_times = getattr(encoder, "takes_frame_times", False)
     clips = torch.cat([drawn, reference])  # one pass for the two views of every moment
@@ -118,10 +132,13 @@ def loss_parts(encoder, head, batch, tokens_per_frame, setting, seed):
         regulariser = sum(
             terms.token_regulariser(view.float(), seed + 100 * i, within_frame=False) for i, view in enumerate(shown)
         )
+        shared, rest = rate_in_two_parts(at_drawn, at_reference)
         return {
             "rate": terms.rate_term(at_drawn, at_reference),
             "prediction": at_drawn.sum() * 0.0,
             "regulariser": weight * regulariser / len(shown),
+            "rate_frame_mean": shared,
+            "rate_rest": rest,
         }
     both = tokens_of(encoder, clips, times)
     if both.ndim != 3 or both.shape[1] != 2 * tokens_per_frame:
@@ -134,10 +151,13 @@ def loss_parts(encoder, head, batch, tokens_per_frame, setting, seed):
     target = head.map(tokens_of(encoder, later))
     shown = (at_drawn, at_reference, target)
     regulariser = sum(terms.token_regulariser(view.float(), seed + 100 * i) for i, view in enumerate(shown))
+    shared, rest = rate_in_two_parts(at_drawn, at_reference)
     return {
         "rate": terms.rate_term(at_drawn, at_reference),
         "prediction": terms.prediction_term(head.predictor(at_drawn, batch["told"]), target),
         "regulariser": weight * regulariser / len(shown),
+        "rate_frame_mean": shared,
+        "rate_rest": rest,
     }
 
 

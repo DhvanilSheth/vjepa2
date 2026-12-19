@@ -2831,6 +2831,28 @@ class Command(unittest.TestCase):
             # point: mostly background, the same in every frame
             self.assertGreater(between["moving"]["1-6"]["value"], 4 * between["still"]["1-6"]["value"])
             self.assertGreater(between["moving_less_still"]["1-6"]["low"], 0.0)
+            # asked for, the same command also splits that measure, in a file of its own
+            for root, encoder, tubelet in ((pair, None, 2), (frame, _EachFrame(), 1)):
+                parted = self._still(root, ["--anchor", "last", "--frame-means"], encoder=encoder, tubelet=tubelet)
+                name = "g0_pointtrack_run_latest_anchorlast_still_framemeans.json"
+                self.assertTrue((root / "out" / name).exists())
+                self.assertEqual(parted["between_pairs"], reports[root][1]["between_pairs"])
+                parts = parted["between_pairs_parts"]
+                self.assertEqual(sorted(parts), ["frame_mean", "of_the_whole", "rest"])
+                self.assertEqual(list(parts["rest"]["moving"]), list(between["moving"]))
+                self.assertEqual(parts["rest"]["counts"], parted["between_pairs"]["counts"])
+                scale = parted["between_pairs"]["scale_squared_distance_between_videos"]
+                self.assertAlmostEqual(parts["rest"]["scale_squared_distance_between_videos"], scale, places=6)
+                # one small square slides over a frame of 16 patches: the mean of the frame hardly follows it
+                self.assertLess(parts["of_the_whole"]["moving"]["1-6"], 0.2)
+                rest, shared = (parts[part]["moving"]["1-6"]["value"] for part in ("rest", "frame_mean"))
+                self.assertGreater(rest, 4 * shared)
+                self.assertNotIn("between_pairs_parts", reports[root][1])
+            both = [json.loads((root / "out" / name).read_text())["between_pairs_parts"] for root in (pair, frame)]
+            for key in both[0]["rest"]["moving"]:
+                for part in ("frame_mean", "rest"):
+                    one, two = (b[part]["moving"][key]["value"] for b in both)
+                    self.assertAlmostEqual(one, two, places=6, msg=f"{part} {key}")
             # without `--anchor` the still command writes its own file and the same measure
             plain = self._still(pair)
             self.assertTrue((pair / "out" / "g0_pointtrack_run_latest_still.json").exists())
@@ -2941,6 +2963,27 @@ class PairsThatEndAtTheLabel(unittest.TestCase):
             np.testing.assert_array_equal(x[:, :4], told["alone"]["x"][pair][:, :4])
             np.testing.assert_allclose(x[:, 0], told["alone"]["frame"] - pair)
             np.testing.assert_allclose(x[:, 5], frames_told / 24.0, atol=1e-6)
+
+    def test_the_mean_over_the_patches_of_the_frame_read_is_kept_when_asked_for(self):
+        """The stand-in's token holds its frames, its video, its own number
+        among the patches and the times told: the mean over the patches of a
+        frame has the same frames, video and times, and the middle patch."""
+        collected, _ = self._collect(("alone",), frame_means=True)
+        rows = collected["alone"]
+        self.assertEqual(set(rows["mean"]), set(rows["x"]))
+        for pair, mean in rows["mean"].items():
+            x = rows["x"][pair]
+            self.assertEqual(mean.shape, x.shape)
+            self.assertEqual(mean.dtype, np.float32)
+            np.testing.assert_allclose(mean[:, [0, 1, 2, 4, 5]], x[:, [0, 1, 2, 4, 5]], atol=1e-5, err_msg=f"{pair}")
+            np.testing.assert_allclose(mean[:, 3], (GRID * GRID - 1) / 2.0, atol=1e-5)
+        self.assertGreater(len(set(rows["x"][6][:, 3].tolist())), 1)  # the rows are of several patches
+        plain, _ = self._collect(("alone",))
+        self.assertNotIn("mean", plain["alone"])
+        for pair in rows["x"]:
+            np.testing.assert_array_equal(plain["alone"]["x"][pair], rows["x"][pair])
+        behind, _ = self._collect(("past",), frame_means=True)  # the means are of tokens fed alone
+        self.assertNotIn("mean", behind["past"])
 
     def test_the_past_clip_ends_at_the_frame_of_the_label(self):
         for tokens, stride in ((4, 2), (3, 2)):
@@ -3062,6 +3105,93 @@ class BetweenPairs(unittest.TestCase):
         for missing in (0, 6):
             with self.assertRaisesRegex(ValueError, "the anchor frame twice and the pair of the label"):
                 pointtrack.between_pairs({**rows, "x": {k: v for k, v in rows["x"].items() if k != missing}})
+
+    def test_a_scale_given_replaces_the_rows_own(self):
+        rows, _, _ = _between_rows()
+        own = pointtrack.between_pairs(rows, seed=4)
+        scale = own["scale_squared_distance_between_videos"]
+        other = pointtrack.between_pairs(rows, seed=4, scale=4.0 * scale)
+        self.assertAlmostEqual(other["scale_squared_distance_between_videos"], 4.0 * scale, places=4)
+        for kind in ("moving", "still", "moving_less_still"):
+            for key in own[kind]:
+                self.assertAlmostEqual(other[kind][key]["value"], own[kind][key]["value"] / 4.0, places=6)
+        for bad in (0.0, -1.0, float("nan")):
+            with self.assertRaisesRegex(ValueError, "above 0"):
+                pointtrack.between_pairs(rows, scale=bad)
+
+    def _with_a_shift_of_the_frame(self):
+        """`_between_rows`, and on top of every token a shift that all the
+        tokens of its frame share: the pair times one more direction.  The
+        mean over the patches of a frame is a look of the video and that
+        shift; the rest is what the rows had."""
+        rows, steps, look = _between_rows()
+        shift, of_video = 0.7 * np.eye(6)[2], np.random.default_rng(9).normal(0, 2.0, (4, 6))
+        mean = {pair: (of_video[rows["video"]] + pair * shift).astype(np.float32) for pair in rows["x"]}
+        x = {pair: rows["x"][pair] + pair * shift.astype(np.float32) for pair in rows["x"]}
+        rest = {pair: x[pair] - mean[pair] for pair in x}
+        return {**rows, "x": x, "mean": mean}, {**rows, "x": rest}, steps
+
+    def test_what_the_frame_shares_and_what_is_left_are_told_apart(self):
+        rows, rest_rows, steps = self._with_a_shift_of_the_frame()
+        report = pointtrack.frame_mean_parts(rows, seed=4)
+        self.assertEqual(sorted(report), ["frame_mean", "of_the_whole", "rest", "whole"])
+        whole = pointtrack.between_pairs({key: rows[key] for key in ("video", "still", "x")}, seed=4)
+        self.assertEqual(report["whole"], whole)
+        scale = whole["scale_squared_distance_between_videos"]
+        for part in ("frame_mean", "rest"):
+            self.assertAlmostEqual(report[part]["scale_squared_distance_between_videos"], scale, places=4)
+        for key in whole["moving"]:
+            a, b = (int(part) for part in key.split("-"))
+            shared = 0.49 * (b - a) ** 2 / scale  # the shift, the same on moving and on still rows
+            for kind in ("moving", "still"):
+                self.assertAlmostEqual(report["frame_mean"][kind][key]["value"], shared, places=5, msg=key)
+            self.assertAlmostEqual(report["frame_mean"]["moving_less_still"][key]["value"], 0.0, places=5)
+            # the rest is what the rows held before the shift: motion on moving rows, the offset on still ones
+            moving = np.mean(np.square(steps * (b - a))) / scale
+            quiet = 0.09 / scale if a == 0 else 0.0
+            self.assertAlmostEqual(report["rest"]["moving"][key]["value"], moving, places=5, msg=key)
+            self.assertAlmostEqual(report["rest"]["still"][key]["value"], quiet, places=5, msg=key)
+            # the shift is across the other two changes, so here the parts add up to the whole
+            self.assertAlmostEqual(whole["moving"][key]["value"], shared + moving, places=5, msg=key)
+            self.assertAlmostEqual(whole["still"][key]["value"], shared + quiet, places=5, msg=key)
+            self.assertAlmostEqual(report["of_the_whole"]["moving"][key], shared / (shared + moving), places=5)
+            self.assertAlmostEqual(report["of_the_whole"]["still"][key], shared / (shared + quiet), places=5)
+        self.assertAlmostEqual(report["of_the_whole"]["still"]["2-4"], 1.0, places=5)  # still rows: only the shift
+        self.assertLess(report["of_the_whole"]["moving"]["2-4"], 0.5)
+        again = pointtrack.between_pairs(rest_rows, seed=4, scale=scale)
+        self.assertEqual(report["rest"]["moving"], again["moving"])
+
+    def test_the_parts_of_rows_with_no_still_rows_and_what_is_refused(self):
+        rows, _, _ = self._with_a_shift_of_the_frame()
+        with self.assertRaisesRegex(ValueError, "frame means"):
+            pointtrack.frame_mean_parts({key: value for key, value in rows.items() if key != "mean"})
+        fewer = {**rows, "mean": {pair: value for pair, value in rows["mean"].items() if pair != 2}}
+        with self.assertRaisesRegex(ValueError, "different inputs"):
+            pointtrack.frame_mean_parts(fewer)
+        moving = {key: value for key, value in rows.items() if key != "still"}
+        report = pointtrack.frame_mean_parts(moving)
+        self.assertTrue(np.isnan(report["of_the_whole"]["still"]["1-6"]))
+        self.assertGreater(report["of_the_whole"]["moving"]["1-6"], 0.0)
+
+    def test_the_text_of_the_parts(self):
+        rows, _, _ = self._with_a_shift_of_the_frame()
+        report = pointtrack.frame_mean_parts(rows, seed=4)
+        lines = pointtrack.format_frame_mean_parts(report, "last frame twice").split("\n")
+        self.assertEqual(len(lines), 3 * 11 + 1 + 1)  # two tables with their header and title, the shares
+        self.assertTrue(lines[0].startswith("the part every token of the frame shares"))
+        self.assertEqual(lines[1], "  inputs | moving | still | moving less still")
+        self.assertTrue(lines[12].startswith("the rest (each token less the mean"))
+        self.assertEqual(lines[24], "share of the whole distance that is in the frame mean: inputs | moving | still")
+        shared = pointtrack.format_between_pairs(report["frame_mean"], "last frame twice").split("\n")[1:]
+        left = pointtrack.format_between_pairs(report["rest"], "last frame twice").split("\n")[1:]
+        self.assertEqual(lines[1:12], shared)  # each table under its own title
+        self.assertEqual(lines[13:24], left)
+        self.assertNotEqual(shared, left)
+        share = report["of_the_whole"]
+        self.assertEqual(lines[-1], f"  4 and 6 | {share['moving']['4-6']:.2f} | {share['still']['4-6']:.2f}")
+        self.assertTrue(lines[25].startswith("  0 and 1 | "))
+        no_still = pointtrack.frame_mean_parts({key: value for key, value in rows.items() if key != "still"})
+        self.assertTrue(pointtrack.format_frame_mean_parts(no_still).split("\n")[-1].endswith("| n/a"))
 
     def test_the_text_names_the_inputs(self):
         rows, _, _ = _between_rows()

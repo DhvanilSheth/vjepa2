@@ -556,6 +556,7 @@ def collect(
     told=None,
     past=(PAST_TOKENS, PAST_STRIDE),
     anchor="first",
+    frame_means=False,
 ):
     """Run the encoder over the labelled tokens.
 
@@ -580,7 +581,11 @@ def collect(
 
     anchor="last" (labels from `labels_of` with the same anchor): the pair of
     a label at frame s is (s - pair, s) and its "past" clip ends at s.  The
-    first frame twice is then frame s twice.  "clip" is refused."""
+    first frame twice is then frame s twice.  "clip" is refused.
+
+    frame_means=True: "alone" also holds "mean": {pair: float32 [rows, D]},
+    for each row and input the mean of the tokens of every patch of the
+    time-step the row's token is read from (`frame_mean_parts`)."""
     unknown = [layout for layout in layouts if layout not in EVERY_LAYOUT]
     if unknown or not layouts:
         raise ValueError(f"layouts are among {EVERY_LAYOUT}, and at least one: got {tuple(layouts)}")
@@ -608,6 +613,7 @@ def collect(
         "alone": {pair: [] for pair in (STATIC,) + PAIR_FRAMES},
         PAST: {pair: [] for pair in PAIR_FRAMES},
     }
+    means = {pair: [] for pair in features["alone"]}
     names = []
     for number, (name, labels) in enumerate(videos):
         keep = np.flatnonzero(labels["moving"])
@@ -635,6 +641,8 @@ def collect(
                 starts = begins(firsts, pair)
                 out = _alone(student, frames, starts, pair, timed, batch_size * N_TOKENS, tokens_per_step)
                 features["alone"][pair].append(out[torch.as_tensor(where), torch.as_tensor(token)].numpy())
+                if frame_means:
+                    means[pair].append(out.mean(dim=1)[torch.as_tensor(where)].numpy())
             for pair, frames_told in falsified:
                 out = _alone(
                     student, frames, begins(firsts, pair), pair, timed, batch_size * N_TOKENS, tokens_per_step,
@@ -682,6 +690,8 @@ def collect(
             continue
         rows = {key: np.concatenate(values) for key, values in part.items()}
         rows["x"] = {pair: np.concatenate(values).astype(np.float32) for pair, values in features[layout].items()}
+        if layout == "alone" and frame_means:
+            rows["mean"] = {pair: np.concatenate(values).astype(np.float32) for pair, values in means.items()}
         if layout == "alone" and falsified:
             rows["x_told"] = {pair: {} for pair in told}
             for (pair, frames_told), values in falsified.items():
@@ -1513,7 +1523,7 @@ def still_report(rows, answers, pairs=PAIR_FRAMES, n_boot=1000, seed=0):
     }
 
 
-def between_pairs(rows, n_boot=1000, seed=0):
+def between_pairs(rows, n_boot=1000, seed=0, scale=None):
     """How far the token of a label moves when the pair it is shown at changes.
 
     No readout and no label: the distance itself.  It is what a training term
@@ -1532,7 +1542,10 @@ def between_pairs(rows, n_boot=1000, seed=0):
     token is the same at both pairs, 1 if it is as far as the tokens of
     unrelated points.  Means over videos with an interval from resampling
     videos, for the moving rows, the still rows, and the first less the
-    second over the videos that have both."""
+    second over the videos that have both.
+
+    `scale`: a scale to use in place of the rows' own, so that a part of the
+    tokens (`frame_mean_parts`) is given in the units of the whole."""
     shown = [STATIC] + [pair for pair in PAIR_FRAMES if pair in rows["x"]]
     if STATIC not in rows["x"] or CANONICAL_FRAMES not in rows["x"]:
         raise ValueError("needs the anchor frame twice and the pair of the label among the inputs")
@@ -1548,7 +1561,10 @@ def between_pairs(rows, n_boot=1000, seed=0):
     if not unrelated.any():
         raise ValueError("needs rows of more than one video: the scale is the distance between videos")
     label = rows["x"][CANONICAL_FRAMES]
-    scale = float(squared(label[unrelated], label[other[unrelated]]).mean())
+    if scale is None:
+        scale = float(squared(label[unrelated], label[other[unrelated]]).mean())
+    elif not scale > 0:
+        raise ValueError("a scale given is a squared distance above 0")
     videos = np.unique(video)
     moving_rows = [np.flatnonzero((video == v) & ~still) for v in videos]
     still_rows = [np.flatnonzero((video == v) & still) for v in videos]
@@ -1577,6 +1593,67 @@ def between_pairs(rows, n_boot=1000, seed=0):
         },
         **parts,
     }
+
+
+def frame_mean_parts(rows, n_boot=1000, seed=0):
+    """`between_pairs` again for the two parts of every token: what all the
+    patches of its frame share, and the rest.
+
+    When the input changes, the token at a patch moves by d.  With m the
+    mean of d over every patch of the frame (the part every token of the
+    frame shares: `rows["mean"]`, from `collect(frame_means=True)`), d = m +
+    (d - m), and over the patches of a frame |d|^2 = |m|^2 + |d - m|^2 on
+    average.  A training term on every patch token (term 1 of
+    V3_STRING/TEACHER_FREE_DESIGN.md) is that sum, so the two parts say how
+    its value divides.
+
+    Returns {"whole", "frame_mean", "rest": reports of `between_pairs`, all on
+    the scale of the whole, "of_the_whole": {"moving" | "still": {inputs:
+    the frame mean's value over the whole's}}}.  The labelled rows are not
+    every patch, so the two parts need not add up to the whole exactly."""
+    if "mean" not in rows:
+        raise ValueError("needs the frame means: collect(..., frame_means=True)")
+    if set(rows["mean"]) != set(rows["x"]):
+        raise ValueError("the frame means and the tokens are of different inputs")
+    whole = between_pairs(rows, n_boot, seed)
+    scale = whole["scale_squared_distance_between_videos"]
+    mean = {pair: np.asarray(rows["mean"][pair], dtype=np.float32) for pair in rows["x"]}
+    rest = {pair: np.asarray(rows["x"][pair], dtype=np.float32) - mean[pair] for pair in rows["x"]}
+    shared = between_pairs({**rows, "x": mean}, n_boot, seed, scale=scale)
+    left = between_pairs({**rows, "x": rest}, n_boot, seed, scale=scale)
+
+    def share(kind):
+        out = {}
+        for key, entry in whole[kind].items():
+            value, part = entry["value"], shared[kind][key]["value"]
+            out[key] = float(part / value) if entry.get("groups") and value == value and value > 0 else float("nan")
+        return out
+
+    return {
+        "whole": whole,
+        "frame_mean": shared,
+        "rest": left,
+        "of_the_whole": {"moving": share("moving"), "still": share("still")},
+    }
+
+
+def format_frame_mean_parts(report, twice=None):
+    """A report of `frame_mean_parts` as text: the two parts, each as a table
+    of `format_between_pairs`, then the share of the whole in the frame mean."""
+
+    def share(value):
+        return "n/a" if value != value else f"{value:.2f}"
+
+    lines = ["the part every token of the frame shares (the mean over its patches), on the scale of the whole:"]
+    lines += format_between_pairs(report["frame_mean"], twice).split("\n")[1:]
+    lines.append("the rest (each token less the mean over the patches of its frame), on the scale of the whole:")
+    lines += format_between_pairs(report["rest"], twice).split("\n")[1:]
+    lines.append("share of the whole distance that is in the frame mean: inputs | moving | still")
+    for key in report["of_the_whole"]["moving"]:
+        a, b = key.split("-")
+        moving, still = report["of_the_whole"]["moving"][key], report["of_the_whole"]["still"][key]
+        lines.append(f"  {a} and {b} | {share(moving)} | {share(still)}")
+    return "\n".join(lines)
 
 
 def format_between_pairs(report, twice=None):
