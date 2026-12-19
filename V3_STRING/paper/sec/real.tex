@@ -339,7 +339,9 @@ expected LeVJEPA to be read less well, and its sensitivity is that of the
 ViT-L (0.56 to 0.82 against 0.51 to 0.82 on RoboTAP). Both are
 displacement codes (Table~\ref{tab:tracks}). The ViT-L scores as the
 ViT-B. LeVJEPA is at 0.91 to 1.17 on both sets, alone and in a clip,
-close to the displacement reference. Shown 6 frames apart it puts moving points
+close to the displacement reference; read instead at the point's own
+patch in the later frame, with pairs that end at the labelled frame, it
+is at 0.78 to 1.17 (five predictions written first, all met). Shown 6 frames apart it puts moving points
 1.69 octaves above still ones and shown 1 apart 0.05 ($-1.64$,
 $[-1.68, -1.60]$), where the ViT-L keeps 0.57 of 1.86. One model of each
 kind is read, and neither is trained here.

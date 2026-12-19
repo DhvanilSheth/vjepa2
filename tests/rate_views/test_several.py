@@ -16,6 +16,13 @@ from pathlib import Path
 from app.rate_views import several, start, train
 
 GOOD = {"share": [0.95, 1.2], "sensitivity": [0.6, 0.8], "clock_share": [0.0, 0.1], "readable": True}
+READING = {
+    "readout": {
+        "6": {"sensitivity": {"value": 0.8}, "share": {"value": 0.95}},
+        "1": {"sensitivity": {"value": 0.6}, "share": {"value": 1.2}},
+        "2": {"sensitivity": {"value": 0.1}, "share": {"value": None}},
+    }
+}
 
 
 def stand_in(headlines=None, codes=None, seen=None):
@@ -32,16 +39,17 @@ def stand_in(headlines=None, codes=None, seen=None):
         code = (codes or {}).get(name, 0)
         if code == 0:
             folder.mkdir(parents=True, exist_ok=True)
-            (folder / "report.json").write_text(json.dumps({"headline": (headlines or {}).get(name, GOOD)}))
+            report = {"headline": (headlines or {}).get(name, GOOD), "reading": READING}
+            (folder / "report.json").write_text(json.dumps(report))
         return code
 
     return go
 
 
-def run(folder, **how):
+def run(folder, which="difference", **how):
     lines, seen = [], []
     failed = several.main(
-        ["--set", "difference", "--out", str(folder), "--at-once", "1"],
+        ["--set", which, "--out", str(folder), "--at-once", "1"],
         go=stand_in(seen=seen, **how),
         log=lines.append,
     )
@@ -57,6 +65,19 @@ class TheSet(unittest.TestCase):
         self.assertEqual(from_start, [("A1", 0), ("A1", 1), ("A8", 0), ("A8", 1)])
         self.assertEqual(at_random, [(arm, seed) for arm in ("A1", "A5", "A8", "A9") for seed in (0, 1)])
         self.assertEqual({kind for kind, *_ in chosen["runs"]}, {"frame"})
+
+    def test_the_runs_of_the_attribution_set(self):
+        chosen = several.SETS["attribution"]
+        self.assertEqual(chosen["starts"], [])
+        self.assertEqual(chosen["runs"], [("frame", arm, seed, False) for arm in ("A10", "A11") for seed in (0, 1)])
+        with tempfile.TemporaryDirectory() as folder:
+            failed, lines, seen = run(folder, "attribution")
+            self.assertTrue((Path(folder) / "random" / "frame-A11-seed1" / "report.json").exists())
+        self.assertEqual(failed, 0)
+        self.assertEqual([dict(zip(c[3::2], c[4::2]))["--arm"] for c in seen], ["A10", "A10", "A11", "A11"])
+        self.assertFalse(any("--start" in c for c in seen))
+        self.assertEqual(lines[-1], "=== ATTRIBUTION SET DONE: 4 run or found, 0 with an exit code other than 0")
+        self.assertEqual(several.by_pair("a run", None), f"{'a run':<24} no report")
 
     def test_the_commands_are_those_of_the_two_modules(self):
         out = Path("/o")
@@ -96,8 +117,15 @@ class RunningIt(unittest.TestCase):
             self.assertTrue((Path(folder) / "random" / "frame-A9-seed1" / "report.json").exists())
             self.assertTrue((Path(folder) / "frame-A8-seed0" / "report.json").exists())
         self.assertEqual(lines[-1], "=== DIFFERENCE SET DONE: 14 run or found, 0 with an exit code other than 0")
-        table = lines[lines.index("\n=== the difference set, as read at the end of each run") + 1 : -1]
+        begins = lines.index("\n=== the difference set, as read at the end of each run")
+        pairs = lines.index("\n=== pair by pair, frames apart: sensitivity / share")
+        table = lines[begins + 1 : pairs]
         self.assertEqual(len(table), 14)
+        detail = lines[pairs + 1 : -1]
+        self.assertEqual(len(detail), 14)
+        cells = "1: +0.60 / +1.20   2: +0.10 / not read   6: +0.80 / +0.95"
+        self.assertEqual(detail[2], f"{'frame-A1-seed0':<24} {cells}")
+        self.assertTrue(detail[-1].startswith("frame-A9-seed1-random"))
         self.assertTrue(table[0].startswith("frame-start-seed0"))
         self.assertIn("frame-A9-seed1-random", table[-1])
         self.assertIn("share +0.95 to +1.20   sensitivity +0.60 to +0.80   clock share +0.00 to +0.10", table[2])
@@ -114,7 +142,7 @@ class RunningIt(unittest.TestCase):
         self.assertEqual(sum("not run, its start is missing or missed its line" in line for line in lines), 2)
         self.assertTrue(any("frame-start-seed1" in line and "meets its line" in line and "False" in line
                             for line in lines))  # fmt: skip
-        self.assertEqual(sum(line.endswith("no report") for line in lines), 2)
+        self.assertEqual(sum(line.endswith("no report") for line in lines), 4)  # in the table and pair by pair
         self.assertEqual(failed, 0)
 
     def test_a_run_that_failed_is_counted_and_shown(self):
@@ -123,7 +151,8 @@ class RunningIt(unittest.TestCase):
         self.assertEqual(failed, 2)
         self.assertIn("frame-A8-seed1-random: exit 3, 0 s", lines)
         self.assertTrue(lines[-1].endswith("2 with an exit code other than 0"))
-        self.assertTrue(any(line.startswith("frame-A8-seed1-random") and line.endswith("no report") for line in lines))
+        missing = [line for line in lines if line.startswith("frame-A8-seed1-random") and line.endswith("no report")]
+        self.assertEqual(len(missing), 2)
         self.assertEqual(sum("not run, its start is missing" in line for line in lines), 2)  # the arms of seed 0
 
     def test_what_is_there_is_not_run_again(self):
@@ -149,6 +178,13 @@ class RunningIt(unittest.TestCase):
                 self.assertIsNotNone(found)
                 self.assertIn("share", several.row("a run", found))
                 self.assertIsInstance(several.meets_start_line(found), bool)
+            for folder_of_run in (
+                several.start_folder(folder, "frame", 0),
+                several.run_folder(folder, "frame", "A8", 0, False),
+            ):
+                detail = several.by_pair("a run", several.report_of(folder_of_run))
+                pairs = [cell.split(":")[0].strip() for cell in detail[25:].split("   ")]
+                self.assertEqual(pairs, ["1", "2", "4", "6"])
             self.assertTrue((several.start_folder(folder, "frame", 0) / "encoder.pt").exists())
             self.assertIsNone(several.headline_of(Path(folder) / "nothing"))
 

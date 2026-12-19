@@ -36,6 +36,11 @@ is the whole difference between the two arms:
              the tokens of both frames; the predictor is told nothing.  The
              move to be found is the displacement shown.  The published
              form (A9).
+
+A10 and A11 are the two other combinations, so that the form of the term
+and what it is added to can be told apart: A10 is A1 with "shown", A11 the
+baseline with "horizon" (its later frame is a whole number of the input's
+gaps on and its predictor is told that count, as the baseline's own).
 """
 
 import math
@@ -55,7 +60,7 @@ DIFFERENCE_WEIGHT = 1.0  # weight of the difference term, as the prediction term
 # timed: the encoder is told the times of its frames.  rate, prediction: weights of terms 1 and 2.
 # horizon: what the predictor is told, "seconds" or "steps" (a count of the input's own gaps).
 # stop_gradient: targets detached.  within_frame: the second part of the regulariser.
-# difference (A8, A9 only): which two frames the difference term is over, "horizon" or "shown".
+# difference (A8 to A11 only): which two frames the difference term is over, "horizon" or "shown".
 ARMS = {
     "A1": dict(timed=True, rate=1.0, prediction=1.0, horizon="seconds", stop_gradient=False, within_frame=True),
     "A2": dict(timed=False, rate=1.0, prediction=1.0, horizon="seconds", stop_gradient=False, within_frame=True),
@@ -67,6 +72,8 @@ ARMS = {
 }
 ARMS["A8"] = dict(ARMS["A1"], difference="horizon")
 ARMS["A9"] = dict(ARMS["A5"], difference="shown")
+ARMS["A10"] = dict(ARMS["A1"], difference="shown")
+ARMS["A11"] = dict(ARMS["A5"], difference="horizon")
 PURPOSE = {
     "A1": "all three terms, the clock given",
     "A2": "all three terms, no clock",
@@ -77,6 +84,8 @@ PURPOSE = {
     "A7": "A1 with the regulariser on frame means only",
     "A8": "A1 and a difference term over the horizon, its predictor told the horizon in seconds",
     "A9": "the baseline and a difference term over the frames shown, its predictor told nothing",
+    "A10": "A1 and a difference term over the frames shown, its predictor told nothing",
+    "A11": "the baseline and a difference term over its own horizon, its predictor told the count of gaps",
 }
 
 

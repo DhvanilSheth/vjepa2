@@ -1188,9 +1188,48 @@ for an encoder without a teacher is not designed.
   program on the GPU, 0.66, 1.02, 1.54 s an update at batches of 4, 8,
   16 (9,000 updates in 1.6, 2.5, 3.9 hours); a batch of 32 does not
   fit. A defect in its reading of gradients under 16-bit floats was
-  fixed; that reading is taken again on a second run. B1 and B2 were
-  still running when this was written.
-- **A term against F10, built 2026-12-18, not run** (protocol §11,
+  fixed; that reading is taken again on a second run.
+- **Stage B scored 2026-12-18 (protocol §11a): gate B1 passes, gate B2
+  does not.** Of ten predictions eight are met and two failed. The
+  second preflight run (GPU empty): 0.42 to 1.80 s an update at
+  batches of 4 to 32, a batch of 32 fits (33.8 GB, 9,000 updates in
+  4.5 hours), every term's gradient reaches the encoder and only the
+  summary token is reached by none; the corrected gradient reading no
+  longer falls with the batch. B1: with pairs that end at the label
+  and the token read at the point's own patch, the released LeVJEPA is
+  readable (sensitivity 0.59, 0.75, 0.83 at 2, 4, 6 frames on RoboTAP)
+  and a displacement code alone and at the end of a clip on both sets
+  (share 0.78 to 1.17), and loses its separation of moving from still
+  at 1 frame apart (1.73 octaves to 0.15). **B2: when only the earlier
+  frame changes, the token of a still point moves as far as that of a
+  moving point** (0.164 against 0.136 of the distance between videos, 2
+  against 4 frames; under half was predicted; moving less still is not
+  above 0 at any of six pairs). So most of what term 1 starts from on
+  this model is not the motion the test reads. By the rule written,
+  term 1 is looked at again and nothing of stage D is trained before
+  that. Not known: whether the larger part is shared by every token of
+  a frame or belongs to each patch.
+- **The difference term scored 2026-12-19 (protocol §11a): in the
+  rendered world the timed form removes F10.** From random weights,
+  no teacher and no label, both seeds: `A8r` is a speed code (share
+  −0.14 to 0.06, sensitivity 0.39 to 0.68; clock share 0.55 to 1.88),
+  where `A1r` holds no motion (0.00) and the baseline a little (0.18
+  at most). Four of five predictions met (the one on `A8r` was put
+  near even odds). **Failed: the published form on the baseline
+  (`A9r`) was to bring motion in as a displacement code and brought
+  none** (sensitivity 0.11 at most). The laptop's stage A is
+  reproduced on the server (A1: share 0.00 to 0.15, sensitivity 0.58
+  to 0.85). From the displacement code A8 is read a little better
+  than A1 (0.68 to 0.91). By the rule a difference arm is added to
+  stage D, predictions first. Not shown: that it is the timing of the
+  term (the design with the published form was not run).
+- **The two other combinations, built 2026-12-19, not run** (protocol
+  §11, 2026-12-19): A10 (the design plus the published form) and A11
+  (the baseline plus the term over its own horizon), from random
+  weights, two seeds, by `several.py --set attribution`. Three
+  predictions on record: A10 holds no motion, A11 holds it, as a
+  displacement code.
+- **A term against F10, as built 2026-12-18** (protocol §11,
   2026-12-18, later). MotionJEPA (arXiv 2609.23881) adds a term that
   predicts the embedding of the difference of two frames; it is given
   no time. Two arms of stage A: A8 (the design plus the term in a
@@ -1212,7 +1251,8 @@ for an encoder without a teacher is not designed.
   weights every 500 updates and a fall of sensitivity of 0.15 stops
   the run. Saved weights load into every evaluation with
   `--levjepa-weights`. Eight predictions and the rule for the claim on
-  record. Built for the case that gates B1 and B2 pass. 51 tests, 77
+  record. Built for the case that gates B1 and B2 pass; **B2 did not,
+  so it is on hold** (above). 51 tests, 77
   planted faults all caught (9 after tests were added or made
   stricter).
 - **CleanJepa** (read at commit `19b705d`, not run): same call and

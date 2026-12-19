@@ -23,6 +23,12 @@ SETS
               displacement code (A1, A8), and from random weights the
               design, the baseline, the design with it and the baseline
               with the published form (A1, A5, A8, A9).
+  attribution the two other combinations from random weights (protocol 11,
+              2026-12-19): the design with the published form (A10) and
+              the baseline with the term over its own horizon (A11).
+
+After the table, the same runs pair by pair: sensitivity and share of the
+readout fitted at each pair of frames.
 """
 
 import argparse
@@ -40,6 +46,10 @@ SETS = {
         # (kind, arm, seed, from the start of that kind and seed)
         "runs": [("frame", arm, seed, True) for arm in ("A1", "A8") for seed in SEEDS]
         + [("frame", arm, seed, False) for arm in ("A1", "A5", "A8", "A9") for seed in SEEDS],
+    },
+    "attribution": {
+        "starts": [],
+        "runs": [("frame", arm, seed, False) for arm in ("A10", "A11") for seed in SEEDS],
     },
 }
 START_LINE = "share 0.8 to 1.3 and sensitivity 0.5 or more"
@@ -68,10 +78,31 @@ def run_command(out, kind, arm, seed, started):
     return command + ["--out", str(Path(out) / "random")]
 
 
+def report_of(folder):
+    path = Path(folder) / "report.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
 def headline_of(folder):
     """The report's few numbers, or None if the run left no report."""
-    path = Path(folder) / "report.json"
-    return json.loads(path.read_text())["headline"] if path.exists() else None
+    report = report_of(folder)
+    return None if report is None else report["headline"]
+
+
+def by_pair(name, report):
+    """Sensitivity and share of the readout fitted at each pair of frames."""
+    if report is None:
+        return f"{name:<24} no report"
+
+    def number(entry):
+        return "not read" if entry["value"] is None else f"{entry['value']:+.2f}"
+
+    fitted = report["reading"]["readout"]
+    cells = [
+        f"{pair}: {number(fitted[pair]['sensitivity'])} / {number(fitted[pair]['share'])}"
+        for pair in sorted(fitted, key=int)
+    ]
+    return f"{name:<24} " + "   ".join(cells)
 
 
 def meets_start_line(short):
@@ -150,6 +181,11 @@ def main(argv=None, go=in_a_process, log=print):
         log(row(f"{kind}-start-seed{seed}", headline_of(start_folder(out, kind, seed))))
     for item in chosen["runs"]:
         log(row(name_of(*item), headline_of(run_folder(out, *item))))
+    log("\n=== pair by pair, frames apart: sensitivity / share")
+    for kind, seed in chosen["starts"]:
+        log(by_pair(f"{kind}-start-seed{seed}", report_of(start_folder(out, kind, seed))))
+    for item in chosen["runs"]:
+        log(by_pair(name_of(*item), report_of(run_folder(out, *item))))
     failed = sum(code != 0 for code in codes)
     log(f"=== {args.which.upper()} SET DONE: {len(codes)} run or found, {failed} with an exit code other than 0")
     return failed

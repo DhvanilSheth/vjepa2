@@ -335,7 +335,7 @@ class Arms(unittest.TestCase):
 
     def test_the_table_of_arms(self):
         self.assertEqual(set(arms.ARMS), set(arms.PURPOSE))
-        self.assertEqual(sorted(arms.ARMS), ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9"])
+        self.assertEqual(sorted(arms.ARMS, key=lambda arm: int(arm[1:])), [f"A{i}" for i in range(1, 12)])
         full = arms.ARMS["A1"]
         self.assertEqual(
             full, dict(timed=True, rate=1.0, prediction=1.0, horizon="seconds", stop_gradient=False, within_frame=True)
@@ -353,7 +353,10 @@ class Arms(unittest.TestCase):
         # the two arms with a difference term: A1 and the baseline, with that term and nothing else changed
         self.assertEqual(differs("A8"), {"difference": "horizon"})
         self.assertEqual(differs("A9"), {**differs("A5"), "difference": "shown"})
-        self.assertEqual([arm for arm in sorted(arms.ARMS) if "difference" in arms.ARMS[arm]], ["A8", "A9"])
+        self.assertEqual(differs("A10"), {"difference": "shown"})
+        self.assertEqual(differs("A11"), {**differs("A5"), "difference": "horizon"})
+        with_the_term = sorted(arm for arm in arms.ARMS if "difference" in arms.ARMS[arm])
+        self.assertEqual(with_the_term, ["A10", "A11", "A8", "A9"])
 
     def test_where_a_moment_and_the_later_frame_sit_in_time(self):
         gap = torch.tensor([0.1, 0.2])

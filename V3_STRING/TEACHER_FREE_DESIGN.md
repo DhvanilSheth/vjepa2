@@ -195,7 +195,7 @@ frame, as before.
 | F7 | Features drift from the released model (semantics, tracking) | small learning rate, 9,000 updates; the framework's own loss can be kept running | tracking falls more than 3 points: the run stops (standing rule) | – |
 | F8 | The summary token does the conversion and the patch tokens stay as they were | terms 1 and 2 are on patch tokens | – | LeVJEPA's own loss with rate views only |
 | F9 | Easy at the start: from released weights the time path begins at zero, so the first gradient of term 1 can only shrink motion | term 2 from the first step; a warm-up in which term 1 is ramped from 0 | sensitivity dips early | logged every 500 updates |
-| F10 | Motion never enters: from random weights term 2 falls without it (the frame's look is predicted, the rest is not) and nothing rewards the first trace of motion; found in the stage A pilots, 2026-12-17 | none in the three terms. Every later stage begins from weights that hold motion, and stage A now does. A fourth term is tried against it: the embedding of the difference of two frames, predicted from the moment's tokens (MotionJEPA's, in a timed form; arms A8 and A9, section 8) | sensitivity at 0 while the losses fall and the tokens stay about their patch | an arm from random weights |
+| F10 | Motion never enters: from random weights term 2 falls without it (the frame's look is predicted, the rest is not) and nothing rewards the first trace of motion; found in the stage A pilots, 2026-12-17 | none in the three terms. Every later stage begins from weights that hold motion, and stage A now does. A fourth term opposes it in the rendered world (scored 2026-12-19: from random weights a speed code on both seeds): the embedding of the difference of two frames, predicted from the moment's tokens (MotionJEPA's, in a timed form; arms A8 and A9, section 8) | sensitivity at 0 while the losses fall and the tokens stay about their patch | an arm from random weights |
 
 F9 is the one that did not exist with the teacher, whose target held
 the motion fixed. It is why term 1 is ramped and why sensitivity is read
@@ -333,7 +333,22 @@ one, which is the full claim. A fails → nothing dear is spent.
   baseline's share falling slowly with no clock (0.70 to 0.87 at the
   end, its line missed by 0.005 at one pair).
 
-**A term against F10, built 2026-12-18, not run** (predictions and
+**The term against F10, scored 2026-12-19** (`EVAL_PROTOCOL.md` §11a).
+From random weights, both seeds, 2,500 updates: A8 holds motion as a
+speed code (share −0.14 to 0.06, sensitivity 0.39 to 0.68), A1 holds
+none, A5 a little (0.18 at most), A9 none (0.11 at most; predicted to
+hold it as a displacement code: failed). From the displacement code A8
+does as A1 or a little better (share −0.03 to 0.17, sensitivity 0.68
+to 0.91). So F10 has a term that opposes it in this world, and by the
+rule written a difference arm is added to stage D. Open: the clock
+share of A8 from random weights is 0.55 to 1.88; whether the timing of
+the term matters is not shown (A1 with the published form was not
+run). **Built 2026-12-19, not run:** the two other combinations, A10
+(A1 with the published form) and A11 (the baseline with the term over
+its own horizon, told the count of gaps); predictions in the protocol,
+§11, 2026-12-19.
+
+**A term against F10, as built 2026-12-18** (predictions and
 the rule for what is said: `EVAL_PROTOCOL.md` §11, 2026-12-18, later).
 MotionJEPA (arXiv 2609.23881) names F10 for losses of this family and
 adds a term: a second encoder embeds the difference of two frames, a
@@ -355,7 +370,22 @@ frozen or averaged copy; it is a second set of weights all the same,
 and the claim then reads "one encoder and a small encoder of
 differences".
 
-**Stage D as built, 2026-12-18, not run** (`app/rate_views/stage_d.py`,
+**Stage B scored, 2026-12-18** (`EVAL_PROTOCOL.md` §11a). B1 passes:
+with pairs that end at the label, the token of the frame at the point's
+own patch is readable and a displacement code (RoboTAP alone, 2, 4, 6
+frames: sensitivity 0.59, 0.75, 0.83, share 0.89 to 0.98). **B2 does
+not pass:** when only the earlier frame changes, the token of a point
+at rest moves as far as that of a moving point (0.164 against 0.136 of
+the distance between videos, 2 against 4 frames). The motion the test
+reads is a small part of what term 1 would start from on this model;
+what the larger part is (shared by every token of a frame, or of each
+patch) is not known. Stage A did not contain this case. **Term 1 is
+looked at again before anything of stage D is trained.** B3, second
+run with the GPU empty: a batch of 32 fits (1.80 s an update, 9,000
+updates in 4.5 hours); every term's gradient reaches the encoder.
+
+**Stage D as built, 2026-12-18, not run and on hold after gate B2**
+(`app/rate_views/stage_d.py`,
 `timed.py`, `video.py`; predictions, the rule and the checks:
 `EVAL_PROTOCOL.md` §11, 2026-12-18, later). Built for the case that
 gates B1 and B2 pass; revised before any run if either does not.

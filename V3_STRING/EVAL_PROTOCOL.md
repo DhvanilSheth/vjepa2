@@ -2595,7 +2595,8 @@ the names of the weights no term reaches are written into the report.
 unscaled reading is off by more than 20% or is zero; the halving; the
 names), 6 planted faults all caught; `tests/rate_views`: 60 passed.
 
-**Against the predictions, for now.** Prediction 10 (a batch of 16 fits
+**Against the predictions, for now (prediction 9 is scored in §11a on
+the second run: met).** Prediction 10 (a batch of 16 fits
 in 48 GB at 9.6 s an update or less): met with the GPU shared, so met
 (1.54 s, 19.0 GB). Prediction 9 (every term's gradient above 0, at most
 10 weight tensors not reached): met by its letter, on numbers I do not
@@ -2711,7 +2712,12 @@ reads as not readable.
 
 ### 2026-12-18, later: stage D as built (LeVJEPA ViT-L, no teacher, on video), with predictions before any run
 
-**Standing of this entry.** Stage B's gates B1 and B2 are running on
+**Standing of this entry, changed 2026-12-18 after stage B was scored
+(§11a): gate B1 passed and gate B2 did not. By the sentence in bold
+below nothing of stage D is trained until term 1 has been looked at
+again and this entry revised. The entry is left as written.**
+
+Stage B's gates B1 and B2 are running on
 the server and are not scored. Stage D is built here for the case that
 both pass (pairs that end at a shared frame; term 1 on every patch
 token). **If either gate does not pass, this entry is revised before
@@ -2886,6 +2892,75 @@ on the way is on 40 videos of one set and decides the stop. The
 recipe is `w14`'s and may not suit a loss with no teacher; it is not
 tuned. Weights that start from the released LeVJEPA carry its licence
 (CC BY-NC 4.0).
+
+### 2026-12-19: the two other combinations of the difference term, with predictions before the run
+
+**Why.** The runs scored in §11a (2026-12-19) cannot say whether it is
+the form of the difference term or what it is added to that lets
+motion in: `A8r` (the design, the term over a horizon) and `A9r` (the
+baseline, the term over the two frames shown) differ in both. The two
+other cells of that square are run.
+
+| From random weights | The term over the later frame, from the moment's tokens | The term over the two frames shown, from both frames' tokens |
+|---|---|---|
+| The design (clock, rate term, horizon in seconds) | `A8r`: speed code, both seeds | **`A10r`** |
+| The baseline (no clock, no rate term, horizon a count of its gaps) | **`A11r`** | `A9r`: no motion, both seeds |
+
+- **A10 = A1 plus the term as published:** the two frames shown, the
+  predictor given the tokens of both and told nothing.
+- **A11 = A5 plus the term over its own horizon:** the frame a whole
+  number (1 to 4) of the input's gaps after the moment less the frame
+  of the moment; the predictor has the moment's tokens and is told
+  that count, never the gap or the seconds. The move it has to find is
+  the count times the displacement shown.
+
+**What is run** (`python -m app.rate_views.several --set attribution`,
+server): `A10r` and `A11r`, seeds 0 and 1, the settings of the other
+arms. Four runs. The command now also prints every run pair by pair.
+
+**Predictions, written before the run.** Readable: sensitivity 0.25 or
+more at 2, 4 and 6 frames.
+1. **The published form does not let motion in on the design either.**
+   `A10r` is not readable on either seed. (I put this near two to
+   one.)
+2. **The term over the later frame lets motion in on the baseline
+   too.** `A11r` is readable on both seeds. (Near six to four.)
+3. **And there it is a displacement code.** Where `A11r` is readable
+   its share is 0.7 or more at 2, 4 and 6 frames.
+
+**The rule for what is said.**
+- 1 and 2 hold: what lets motion in is that the difference of a later
+  frame is predicted from the tokens of one moment; given both frames'
+  tokens the predictor does not need a token to hold the motion. That
+  is said for this world.
+- 3 holds as well: the term brings motion in, and the clock with the
+  rate term decides which code it becomes (`A8r` against `A11r`). This
+  is the paper's point made on a loss with no teacher and from random
+  weights, in the rendered world.
+- 1 fails (`A10r` readable): the published form does bring motion in
+  when added to the three terms; then `A9r`'s failure belongs to the
+  baseline, and the sentence about the form of the term is not made.
+  Its share is then reported: under 0.5 would say the design converts
+  whatever lets the motion in.
+- 2 fails: the term over the later frame needs the design around it
+  (the clock, the rate term or seconds); said so, with no reason given
+  unless a further run shows one.
+- 3 fails with 2 held: reported as found; a baseline that holds a
+  speed code with no clock would contradict arm A2 and is checked
+  before anything is said.
+
+**Checks on the code before the run.** Two tests for the new arms (A10
+computes A1's own terms unchanged and shows its difference encoder the
+two frames the encoder saw; A11's predictor is told the count and the
+frames are the anchor and the one a count of gaps later), the table of
+arms, the set and the pair-by-pair lines of the command. 14 planted
+faults: 13 made a test fail; the 14th (pairs sorted as text) changes
+nothing for pairs of one digit. `tests/rate_views`: 142 passed.
+
+**Limits.** As the entry of 2026-12-18: one world, one network, two
+seeds, 2,500 updates. A11 differs from A8 in three things at once (no
+clock, no rate term, a horizon in counts), as the baseline does from
+the design throughout.
 
 ## 11a. Results
 
@@ -5086,6 +5161,228 @@ were set on pilots of A1. Nothing here is about real video, and the
 only statements about random weights are those of `A1r` and `A5r`.
 The cost I wrote ("about 20 minutes an arm") was for one arm alone;
 three together took 58 to 61 minutes each.
+
+### Stage B on the released LeVJEPA, scored 2026-12-18 (commit `25766c2`, server; gate B1 passes, gate B2 does not)
+
+Run once, 11:20 to 15:50 (4.5 hours; B1 ended 14:17), with another
+program on the GPU for at least the first part. LeVJEPA ViT-L, 256 px;
+RoboTAP at every 12th frame (38,147 moving labels in 265 videos, 55,716
+still), DAVIS at every frame (18,189 labels in 30 videos). The later
+frame's token is read; replacing the later frame moves the first
+frame's tokens by 0.0000 of their size (the encoder is causal, as
+read).
+
+**B1, pairs that end at the label: the token of the frame at the
+point's own patch.**
+
+| | Fitted at 1 | 2 | 4 | 6 frames |
+|---|---|---|---|---|
+| RoboTAP alone, sensitivity | 0.48 | 0.59 | 0.75 | 0.83 |
+| RoboTAP alone, share | 0.89 [0.86, 0.93] | 0.98 [0.96, 1.02] | 0.89 [0.87, 0.93] | 0.89 [0.86, 0.92] |
+| RoboTAP end of a clip, sensitivity | 0.82 | 0.83 | 0.79 | 0.77 |
+| RoboTAP end of a clip, share | 0.78 [0.76, 0.80] | 0.92 [0.90, 0.94] | 1.00 [0.98, 1.03] | 1.00 [0.98, 1.03] |
+| DAVIS alone, sensitivity | 0.50 | 0.54 | 0.66 | 0.68 |
+| DAVIS alone, share | 1.04 [0.95, 1.21] | 1.17 [1.09, 1.33] | 1.13 [1.04, 1.29] | 1.08 [0.96, 1.28] |
+| DAVIS end of a clip, sensitivity | 0.69 | 0.71 | 0.67 | 0.60 |
+| DAVIS end of a clip, share | 0.79 [0.68, 0.99] | 0.89 [0.80, 1.12] | 0.96 [0.84, 1.30] | 1.00 [0.85, 1.38] |
+
+Three other ways of dealing the videos into folds move the share by
+0.01 on RoboTAP and by up to 0.11 on DAVIS. Direction, each pair with
+its own readout: 13 to 21 degrees alone on RoboTAP, 25 to 30 on DAVIS.
+
+Moving against still, RoboTAP, readout fitted at 6 frames, shown 1, 2,
+4, 6 apart and the last frame twice: answer at moving 3.4, 5.0, 8.5,
+11.9 and 4.1 px; at still 3.1, 3.2, 3.4, 3.6 and 4.3 px; separation
+0.15, 0.63, 1.31, 1.73 and −0.06 octaves; change of the separation from
+6 apart to 1: −1.57 [−1.61, −1.54]; inside the 2,034 points that both
+move and rest −1.20 [−1.28, −1.11]; moving ranked above still 0.54 at 1
+apart, 0.93 at 6.
+
+**B2, how far a token moves when only the pair changes** (squared
+distance between the tokens of one label at two inputs, as a share of
+the distance between tokens of different videos; mean over videos).
+
+| Inputs (frames apart; 0 = the anchor frame twice) | LeVJEPA, pairs end at the label: moving | still | moving less still | LeVJEPA, pairs start at the label: moving | still | Meta ViT-B, pairs start at the label: moving | still |
+|---|---|---|---|---|---|---|---|
+| 0 and 1 | 0.623 | 0.481 | +0.142 | 0.661 | 0.460 | 0.213 | 0.072 |
+| 0 and 6 | 0.759 | 0.603 | +0.156 | 0.905 | 0.625 | 0.474 | 0.152 |
+| 1 and 2 | 0.110 | 0.115 | −0.006 [−0.013, 0.002] | 0.217 | 0.225 | 0.131 | 0.042 |
+| 1 and 4 | 0.248 | 0.256 | −0.008 [−0.018, 0.002] | 0.422 | 0.372 | 0.287 | 0.083 |
+| 1 and 6 | 0.320 | 0.338 | −0.018 [−0.031, −0.006] | 0.529 | 0.453 | 0.372 | 0.107 |
+| 2 and 4 | 0.136 | 0.164 | −0.028 [−0.034, −0.022] | 0.270 | 0.191 | 0.209 | 0.054 |
+| 2 and 6 | 0.213 | 0.249 | −0.036 [−0.045, −0.027] | 0.402 | 0.281 | 0.320 | 0.082 |
+| 4 and 6 | 0.086 | 0.109 | −0.023 [−0.028, −0.018] | 0.224 | 0.132 | 0.194 | 0.046 |
+
+**Against the predictions of §11 (2026-12-17, later).**
+
+| | Prediction | Result | |
+|---|---|---|---|
+| 1 | readable alone on RoboTAP: sensitivity 0.25 or more at 2, 4, 6 and 0.70 or more at 6 | 0.59, 0.75, 0.83 | met |
+| 2 | a displacement code alone: share 0.7 to 1.2 at 2, 4, 6 on RoboTAP, 0.7 to 1.4 at all four on DAVIS | 0.89 to 0.98; 1.04 to 1.17 | met |
+| 3 | at the end of a clip: share 0.6 to 1.25, both sets | 0.78 to 1.00; 0.79 to 1.00 | met |
+| 4 | read no worse at its own patch: 0.68 and 0.77 or more at 4 and 6 | 0.75, 0.83 (pairs starting at the label: 0.73, 0.82) | met |
+| 5 | moving against still: separation at 6 apart 1 octave or more; change to 1 apart −0.5 to −1.8; last frame twice under 0.5 | 1.73; −1.57; −0.06 | met |
+| 6 | the difference between pairs is about motion: moving less still above 0 for each of the six pairs of real inputs | not above 0 for any of the six; below 0 for four | **failed** |
+| 7 | grows with the ratio of the gaps on moving rows | 0.320 > 0.213 > 0.086 and 0.320 > 0.248 > 0.110 | met |
+| 8 | the floor is under half: still under half of moving, 2 against 4 frames | 0.164 against 0.136: 1.21 times | **failed** |
+| 9 | every part of the encoder is reached: each term's gradient above 0, at most 10 weight tensors reached by no term | second run of the preflight (below): rate 0.049 to 0.072, prediction 0.44, regulariser 0.12 to 0.91; 1 of 293 not reached, the summary token | met |
+| 10 | a batch of 16 fits and takes 9.6 s or less an update | 1.54 s, 19.0 GB, GPU shared | met |
+
+**The gates, by the rules written.**
+- **B1 passes.** Alone on RoboTAP at 2, 4 and 6 frames the sensitivity
+  is 0.59 to 0.83 and the share 0.89 to 0.98 with every interval above
+  0.86. Pairs that end at a shared frame are the alignment for stage D,
+  and the token term 1 would act on is a displacement code. The
+  released LeVJEPA is therefore a displacement code under both
+  alignments, alone and at the end of a clip, on both sets.
+- **B2 does not pass.** When only the earlier frame changes, the token
+  of a point that does not move changes as far as the token of a point
+  that does, at every pair of real inputs, and a little farther at four
+  of the six. By the rule: the number is given here, and **term 1 is
+  looked at again before anything of stage D is trained**; the stage D
+  entry of §11 said the same of itself. Nothing of stage D has run.
+- **B3:** by the rule (the largest batch that fits and gives 9,000
+  updates in a day) the batch is 32, from the second run below: 1.80 s
+  an update, 33.8 GB, 4.5 hours. The stage D entry of §11 was written
+  on the first run and names 16, `w14`'s; which of the two is used is
+  settled when that entry is revised. The regulariser's weight is per
+  frame of the batch, so its size doubles with the batch.
+
+**The second run of the preflight** (commit `5d7ebf1`, after stage B
+had ended; no program was on the GPU at 15:57, not checked during the
+run; `preflight_LeVJEPA-1.5-Large_224px_real_second.json`).
+
+| Batch | Seconds an update | Peak memory | 9,000 updates | Gradient on the encoder: rate, prediction, regulariser |
+|---|---|---|---|---|
+| 4 | 0.42 | 7.8 GB | 1.0 h | 0.072, 0.441, 0.115 |
+| 8 | 0.57 | 11.6 GB | 1.4 h | 0.0494, 0.441, 0.242 |
+| 16 | 0.96 | 18.9 GB | 2.4 h | 0.0586, 0.440, 0.464 |
+| 24 | 1.38 | 26.3 GB | 3.5 h | 0.0539, 0.441, 0.692 |
+| 32 | 1.80 | 33.8 GB | 4.5 h | 0.0508, 0.441, 0.905 |
+
+Terms at every batch: rate 0.006 to 0.010, prediction 0.65. The rate
+term's gradient no longer falls with the batch (first run: 0.076,
+0.019, 0.0011), so the defect was the 16-bit rounding and the fix
+holds. The one weight no term reaches is `model.encoder.cls_token`,
+which the patch tokens never see. Times are about 0.6 of the first
+run's, which shared the GPU; they do not include decoding video. At
+the first update the rate term's gradient on the encoder is about an
+eighth of the prediction term's, with a linear map of fresh weights.
+
+**What the failure of 6 and 8 does and does not say.**
+- The move of a point is still read from the token by a linear readout
+  (separation 1.73 octaves at 6 apart; the answer at still points stays
+  at 3.1 to 3.6 px whatever the pair). So what follows the motion of
+  the patch is a small part of what changes in the token when the
+  earlier frame changes. The larger part is there on still points too.
+- It is this model and not the measure: Meta's ViT-B, on the same rows
+  with pairs starting at the label, has a floor of about a quarter of
+  the moving rows' distance (0.054 against 0.209 at 2 against 4). The
+  two readings differ in more than the model (alignment, tokens of two
+  frames), so this is a description, not a controlled comparison.
+- A frame shown twice is far from every real pair, on still points too
+  (0.48 of the distance between videos, 1 frame apart). The earlier
+  finding that a repeated frame is not this model's zero is the same
+  fact.
+- **Not known: what the larger part is.** Two readings fit: something
+  every token of a frame shares (how much the scene changed, or what
+  the earlier frame held), or something of each patch that is not its
+  motion. The run does not tell them apart. Stage A did not meet this
+  case: its small encoder attends near its own patch.
+- For term 1 this means: at its first update most of its value, on
+  every patch, is not the motion the point-track test reads. Whether
+  minimising it converts the motion, removes the larger part first, or
+  drops what the token holds of the earlier frame (F1) is not answered
+  by stage A.
+
+**Limits.** One run. Still points are points at rest in a scene where
+other things move. The distance is on the encoder's tokens, not on the
+linear map term 1 acts on, and its scale is the distance between videos
+at the pair of 6 frames.
+
+### The difference term in the rendered world, scored 2026-12-19 (commit `5d7ebf1`, server; 2 starts and 12 arms, all exited 0)
+
+Run 2026-12-18, 16:20 to 17:48, two at a time on the GPU (11 to 15
+minutes a pair of runs). Token per frame, seeds 0 and 1, 2,500 updates.
+The numbers are the lowest and highest over the readouts fitted at 1,
+2, 4 and 6 frames, as the command's table gives them; the values pair
+by pair are in the reports and have not been read.
+
+| Run | Share | Sensitivity | Clock share | Readable at every pair |
+|---|---|---|---|---|
+| start, seed 0 | 0.94 to 1.29 | 0.75 to 0.93 | – | yes |
+| start, seed 1 | 0.94 to 1.23 | 0.80 to 0.95 | – | yes |
+| A1 from the start, seed 0 | 0.00 to 0.07 | 0.58 to 0.80 | 0.71 to 0.83 | yes |
+| A1 from the start, seed 1 | 0.10 to 0.15 | 0.65 to 0.85 | 0.56 to 0.70 | yes |
+| A8 from the start, seed 0 | −0.03 to 0.06 | 0.68 to 0.87 | 0.66 to 0.81 | yes |
+| A8 from the start, seed 1 | 0.09 to 0.17 | 0.75 to 0.91 | 0.54 to 0.71 | yes |
+| `A1r` (random weights), seed 0 | – | 0.00 | – | no |
+| `A1r`, seed 1 | – | 0.00 | – | no |
+| `A5r`, seed 0 | – | 0.01 to 0.18 | – | no |
+| `A5r`, seed 1 | – | 0.02 to 0.18 | – | no |
+| **`A8r`, seed 0** | **−0.13 to 0.06** | **0.40 to 0.68** | 0.55 to 1.88 | **yes** |
+| **`A8r`, seed 1** | **−0.14 to −0.03** | **0.39 to 0.67** | 0.71 to 1.65 | **yes** |
+| `A9r`, seed 0 | – | 0.00 to 0.06 | – | no |
+| `A9r`, seed 1 | – | 0.02 to 0.11 | – | no |
+
+A share is not given where the sensitivity is under 0.25 (it is a
+ratio with that below the line).
+
+**Against the predictions of §11 (2026-12-18, later).**
+
+| | Prediction | Result | |
+|---|---|---|---|
+| 1 | the laptop's result holds on the server: A1 from the start with share under 0.3 and sensitivity 0.5 or more at all four pairs, both seeds; `A1r` not readable | 0.00 to 0.15 and 0.58 to 0.85 (laptop: 0.03 to 0.13 and 0.58 to 0.86); 0.00 | met |
+| 2 | the timed form lets motion in: `A8r` readable on both seeds (the least sure, near even odds) | sensitivity 0.39 to 0.68 at every pair, both seeds | **met** |
+| 3 | and as a speed code: share −0.2 to 0.5 | −0.14 to 0.06 | **met** |
+| 4 | the published form lets more motion in than its baseline, as a displacement code: `A9r` above `A5r` at 6 frames on both seeds and readable on at least one | not readable on either seed; its highest sensitivity at any pair is 0.06 and 0.11, `A5r`'s 0.18 and 0.18 | **failed** |
+| 5 | from a displacement code the term does no harm: A8 with share under 0.3 and sensitivity 0.5 or more | −0.03 to 0.17 and 0.68 to 0.91 | met |
+
+**What is said, by the rule written.**
+- 2 and 3 hold, and 1 holds: **in the rendered world a timed term on
+  the difference of frames removes F10. Motion enters from random
+  weights, as a speed code, with no teacher and no label, on both
+  seeds.** By the same rule a difference arm is added to stage D, with
+  its own predictions first.
+- 4 failed on sensitivity: the term in its published form, on our
+  baseline, network and weights, did not bring motion in here. By the
+  rule nothing is said of the kind of code it would give, and nothing
+  of MotionJEPA's own result, which is in another setting.
+
+**Described, not predicted.**
+- From random weights the speed code is read less well than from the
+  displacement code made with labels (0.39 to 0.68 against 0.58 to
+  0.85 for A1), after the same 2,500 updates. Whether it is still
+  rising at the end has not been read from the reports.
+- The clock share of `A8r` is 0.55 to 1.88: above 1.3 at one pair or
+  more on both seeds. A share near 0 with a clock share far from 1 is
+  the pattern stage A left unexplained, now on the other side.
+- From the start, A8 is read better than A1 on both seeds (0.68 to
+  0.91 against 0.58 to 0.85) at the same share. Two seeds; the
+  difference between seeds is of the same size.
+- A1's clock share on the server: 0.71 to 0.83 on seed 0, inside the
+  range stage A missed, and 0.56 to 0.70 on seed 1, outside it.
+
+**What these runs cannot say.**
+- **Whether it is the timing of the term or the term.** `A8r` and
+  `A9r` differ in two things at once: the form of the difference term
+  (over a horizon and told it, against the two frames shown and told
+  nothing) and what it is added to (the three terms with a clock,
+  against the baseline). The design with the published form of the
+  term was not run. Until it is, the sentence is "the timed term added
+  to the three terms", not "the timing".
+- Why the published form did nothing on the baseline. One reading, not
+  tested: its predictor is given both frames' tokens and can work the
+  difference out itself, so no single token has to hold the motion.
+- Anything about video, or about a network of real size.
+
+**Limits.** One rendered world of rigid motion, one small network, two
+seeds, one weight for the term, 2,500 updates. The difference encoder
+is a second set of weights that sees pixels; no target comes from a
+frozen or averaged copy of anything. The environment the runs used was
+not written down: the server has torch 2.14.1 in `modeldeploy` and
+2.14.0 in `base`, both with CUDA, and the command was started in one
+of them.
 
 ## 12. Order and cost
 

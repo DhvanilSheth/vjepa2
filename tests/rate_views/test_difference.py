@@ -212,6 +212,52 @@ class WhatThePredictorOfTheDifferenceGets(unittest.TestCase):
             # the other terms still act on the tokens of the moment: the last step's
             self.assertTrue(torch.allclose(model.predictor.calls[0][0], moment, atol=1e-6), kind)
 
+    def test_the_design_with_the_published_form(self):
+        """A10: every term of A1 as it was, the encoder told the times; the
+        difference term over the two frames shown, from both frames' tokens,
+        told nothing."""
+        model = model_of("A10")
+        self.assertTrue(arms.ARMS["A10"]["timed"])
+        for name in ("difference_predictor", "difference_encoder", "predictor"):
+            setattr(model, name, Keeps(getattr(model, name)))
+        (_, parts), scenes, (gap, told, later_at) = step(model, "A10")
+        (tokens,), = model.difference_predictor.calls
+        self.assertEqual(tokens.shape, (8, model.tokens_per_step, 2 * 16))
+        self.assertIsNone(model.difference_predictor.inner.horizon)
+        (first, second), = model.difference_encoder.calls
+        shown = world.render(scenes, arms.moment_times("frame", gap))
+        self.assertTrue(torch.equal(first, shown[:, :, 0]))
+        self.assertTrue(torch.equal(second, shown[:, :, 1]))
+        self.assertTrue(torch.equal(model.predictor.calls[0][1], told))  # the prediction term is told the horizon
+        self.assertTrue(torch.equal(told, later_at))  # in seconds
+        plain = model_of("A1")  # the same seed: the encoder, map and predictor begin as A10's
+        (_, without), _, _ = step(plain, "A1")
+        for key in ("rate", "prediction", "across", "within"):
+            self.assertAlmostEqual(parts[key], without[key], places=5, msg=key)
+        self.assertGreater(parts["rate"], 0)
+
+    def test_the_baseline_with_the_term_over_its_own_horizon(self):
+        """A11: no clock, no rate term; the difference is of the anchor frame
+        and the frame a whole number of the input's gaps later, from the
+        tokens of the moment, the predictor told that count and never the
+        gap or the seconds."""
+        model = model_of("A11")
+        setting = arms.ARMS["A11"]
+        self.assertEqual((setting["timed"], setting["rate"], setting["horizon"]), (False, 0.0, "steps"))
+        for name in ("difference_predictor", "difference_encoder", "predictor"):
+            setattr(model, name, Keeps(getattr(model, name)))
+        _, scenes, (gap, told, later_at) = step(model, "A11")
+        (tokens, count), = model.difference_predictor.calls
+        self.assertTrue(torch.equal(count, told))
+        self.assertTrue(set(count.tolist()) <= {1.0, 2.0, 3.0, 4.0})
+        self.assertTrue(torch.allclose(later_at, count * gap))
+        self.assertFalse(torch.equal(count, later_at))
+        self.assertTrue(torch.equal(tokens, model.predictor.calls[0][0]))
+        self.assertEqual(tokens.shape, (8, model.tokens_per_step, 16))
+        (first, second), = model.difference_encoder.calls
+        self.assertTrue(torch.equal(first, world.render(scenes, torch.zeros(8, 1))[:, :, 0]))
+        self.assertTrue(torch.equal(second, world.render(scenes, later_at[:, None])[:, :, 0]))
+
     def test_an_arm_without_the_term_has_neither_module_and_the_same_parts_as_before(self):
         model = model_of("A1")
         self.assertIsNone(model.difference_encoder)
@@ -311,7 +357,7 @@ class WhereTheGradientGoes(unittest.TestCase):
 class TheCommand(unittest.TestCase):
     def test_a_run_of_each_arm_writes_the_term_into_its_report(self):
         with tempfile.TemporaryDirectory() as folder:
-            for kind, arm in (("frame", "A8"), ("frame", "A9"), ("pair", "A8")):
+            for kind, arm in (("frame", "A8"), ("frame", "A9"), ("pair", "A8"), ("frame", "A10"), ("frame", "A11")):
                 lines = []
                 train.main(
                     f"--arm {arm} --kind {kind} --seed 3 --steps 4 --batch 6 --dim 32 --depth 1 --width 8 "
@@ -320,7 +366,8 @@ class TheCommand(unittest.TestCase):
                 )
                 written = json.loads((Path(folder) / f"{kind}-{arm}-seed3" / "report.json").read_text())
                 self.assertEqual(written["setting"], arms.ARMS[arm])
-                self.assertEqual(written["setting"]["difference"], {"A8": "horizon", "A9": "shown"}[arm])
+                form = {"A8": "horizon", "A9": "shown", "A10": "shown", "A11": "horizon"}[arm]
+                self.assertEqual(written["setting"]["difference"], form)
                 self.assertEqual(written["constants"]["difference_weight"], arms.DIFFERENCE_WEIGHT)
                 for entry in written["loss"]:
                     self.assertGreater(entry["difference"], 0)

@@ -54,15 +54,36 @@ less motion is read (sensitivity $0.35$ to $0.68$) and its direction is
 mostly lost. With an encoder whose tokens span two frames, the kind of
 V-JEPA, the same terms stop at a share of $0.27$ to $0.39$. From random
 weights the three terms put no motion in the tokens in $2{,}500$ updates
-(sensitivity $0.00$), so nothing here says the code can be learned from
-the start. MotionJEPA~\cite{karmann2026motionjepa} names this failure
-for losses of this family and adds a term that predicts the embedding
-of the difference of two frames. We have built that term in the same
-rendered world in two forms, one given the horizon in seconds and one
-as published with no time, and recorded predictions for both; neither
-has been run. On video, the three terms are built for the released
+(sensitivity $0.00$, repeated on a second machine and seed).
+MotionJEPA~\cite{karmann2026motionjepa} names this failure for losses
+of this family and adds a term that predicts the embedding of the
+difference of two frames. We added that term in the same rendered world
+in two forms, with five predictions recorded first. In the timed form a
+second small encoder embeds the frame $h$ seconds after the moment less
+the frame of the moment, and a predictor given the moment's tokens and
+$h$, not the gap, predicts that embedding; the regulariser is put on
+the difference embeddings as well. With it, from random weights and
+with no label, the three terms give a speed code on both seeds: share
+$-0.14$ to $0.06$ with sensitivity $0.39$ to $0.68$, less than from the
+displacement code made with labels ($0.58$ to $0.85$), and a clock
+share of $0.55$ to $1.88$, far from $1$ at some pairs. We had put this
+near even odds. The term as published (the two frames shown, a
+predictor given both frames' tokens and no time), added to the
+baseline, put no motion in the tokens (sensitivity at most $0.11$),
+where we had predicted that it would; this is its form with our
+network and weights, not that method. The two runs differ both in the
+form of the term and in what it is added to, and the three terms with
+the published form were not run, so we do not attribute the result to
+the timing of the term. On video, the three terms are built for the released
 LeVJEPA encoder with a baseline and a control, with predictions
-recorded; nothing has been trained. This is one rendered world of rigid motion and one small
+recorded; nothing has been trained, and a check we set before training
+did not pass. In that encoder, when only the earlier of two frames is
+changed (2 frames before against 4), the token of a point at rest moves
+as far as the token of a moving point: 0.16 against 0.14 of the
+distance between tokens of different videos, where we had written that
+it would be under half. A linear readout still tells the two apart, so
+the motion our test reads is a small part of what the first term would
+act on there, a case the rendered world did not contain. This is one rendered world of rigid motion and one small
 encoder whose starting point was made with labels; it is not evidence
 about video, and no encoder of this paper's tables was trained this way.
 
