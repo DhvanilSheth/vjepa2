@@ -3048,6 +3048,118 @@ the 256 patches of the frame at 256 px. A part "shared by the frame"
 may still be about motion (of the camera, or of the scene as a whole);
 this run does not say what it encodes.
 
+### 2026-12-19, last: stage D revised after gate B2 (term 1, the batch, a fourth arm), with predictions before any run
+
+**Standing.** This entry revises the entry "stage D as built" of
+2026-12-18 where the two differ. What is trained, the frames, how the
+time enters, the recipe apart from the batch, arms D1, D5 and D8, the
+stop rule, what is scored at the end, predictions 1 to 8 and their
+rule all stand as written there.
+
+**1. Term 1, looked at again as gate B2's rule asks.** It stays on
+every patch token, unsplit; the reason is in the entry before this
+one and was written before the frame-mean run. Every run now reports
+the rate term in two parts that add up to it (what the tokens of a
+frame share, and the rest). **Added when the frame-mean run was
+scored (§11a): the part the frame shares is 0.18 of the still rows'
+distance at 2 against 4 frames (0.11 to 0.27 over the six pairs), so
+the floor is of each patch.** Nothing in this entry was changed after
+that result: predictions 9 to 12 were written before it was read.
+
+**2. The batch: 32.** Gate B3's rule is the largest batch that fits
+and gives 9,000 updates in a day. The entry of 2026-12-18 named 16
+from a run with the GPU shared; with it empty a batch of 32 fits
+(33.8 GB of 48, 1.80 s an update, 4.5 hours for 9,000: §11a). This
+leaves `w14`'s batch of 16; the learning rates are not changed and
+nothing is tuned. All arms use one batch. If step (a) below does not
+fit at 32 with a reading alongside, the batch is 24, and if not that,
+16: decided by that step and by nothing else.
+
+**3. A fourth arm, D9: D1 and the timed difference term.** The rule
+of the rendered runs (§11a, 2026-12-19) puts a difference arm into
+stage D. D9 is arm A8 on video: a second small encoder (patches of
+the model's own size, 2 blocks, 384 wide) is given the pixels of
+frame s + h less those of frame s and nothing else of either, and
+makes a token per patch of 256 numbers; a second predictor (2 blocks),
+from the moment's tokens of the drawn view and told the horizon in
+seconds, never the gap, gives those tokens; SIGReg on them, weight
+0.1 per frame; the term's weight is 1, not ramped. The second encoder
+and predictor are new parts, trained at the full rate from the first
+update, saved with the head and used by no test. The other three
+combinations of the rendered square are not run on video: none of
+them held motion there.
+What D9 is for here is not what A8 was for. The released encoder
+already holds motion, so there is nothing to let in; D9 is the guard
+against failure F1, the rate term being met by dropping the motion,
+which gate B2 makes more likely than it looked when prediction 1 was
+written.
+
+**Predictions 1 to 8 stand as written on 2026-12-18.** Said now, with
+no change to them: they were written before gate B2 was scored, and I
+now hold 1 and 4 with less confidence than then.
+
+**New predictions, written before any run.** Pairs: 2, 4, 6 frames,
+lone token, RoboTAP.
+9. **D9 keeps the motion at least as well as D1.** D9 is not stopped
+   by the rule, and at the end its sensitivity is not more than 0.05
+   under D1's at any pair. (Near 7 in 10.)
+10. **D9 is a code at a fixed interval, as prediction 2 says of D1.**
+   Share −0.3 to 0.5 at each pair, the upper end of each interval
+   under 0.7. (Near 6 in 10.)
+11. **In D1 both parts of the rate term fall.** Mean over the last
+   500 updates against mean over updates 500 to 900 (the released
+   weights not yet trained): the rate term is under half, and so is
+   each of its two parts. (Near 6 in 10.)
+12. **In D5 it does not.** D5 is not trained on the rate term and is
+   given no clock: by the same comparison its rate term is not under
+   three quarters. (Near 7 in 10.)
+
+**The rule for what is said, added to that of 2026-12-18.**
+- Predictions 1 and 2 hold for D1 and for D9, and 5 holds: the claim
+  is made for the three terms. D9 is a row beside it, and the
+  difference term is said to be not needed when the start is a
+  released encoder.
+- 1 fails for D1, and 1 and 2 hold for D9 with 5: the claim is made
+  for four terms, the three and the difference term, with D1's loss
+  of motion and its readings on the way beside it. The paper's method
+  on video then has four terms and says so.
+- 9 fails: on video the term costs motion; said with the numbers.
+- 11 fails with 2 held: the code changed without the rate term
+  falling by half; "by the rate term" is not said of the change.
+  11 fails in one part only: said which part fell.
+- 12 fails: the rate term falls without being trained or told the
+  time, so its fall in D1 is not put down to the term.
+
+**Order on the server.** (a) 20 updates of D9, the largest arm, at a
+batch of 32 on the real list with readings at updates 0, 10 and 20:
+whether it fits with a reading alongside, the seconds of an update
+with the videos decoded, and the minutes of a reading. The hours of
+a whole run are quoted from that. (b) D1. (c) D5. (d) D9. (e) D8. One
+seed each. Then the scoring of the entry of 2026-12-18 on each, and
+DAVIS tracking of the released model as the reference for
+prediction 7.
+
+**Checks on the code before any run.** D9: its settings are D1's and
+the term; the head of each arm; the second encoder is fed the anchor
+frame and the frame a horizon later and the same picture added to
+both changes nothing; its predictor is given the drawn view's tokens
+of the moment and the horizon in seconds, not the gap; the term and
+its regulariser equal `terms.py` on those; the three other terms of
+D9 equal D1's to the last digit; gradients reach the encoder, the
+map and the two new parts, and not term 2's predictor; the weights
+of the total, with no ramp on the new term; a whole run of D9 trains
+and saves both new parts and no other arm has them; what the log
+prints under each name. `tests/rate_views/test_stage_d.py`: 57 tests.
+**32 planted faults in the new code: 31 made a test fail at once, the
+other (the log printing one part of the rate term under the other's
+name) after a test was added.** `tests/rate_views`: 148 passed.
+
+**Limits added.** The second encoder sees the difference of two
+normalised frames at 224 px, in which the camera's motion and a
+change of light are also a difference. One weight for the term, that
+of the rendered runs. A batch of 32 is not `w14`'s. Four arms, one
+seed each.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -5529,6 +5641,62 @@ at most against 0.18). Two seeds; not explained.
 **Limits.** As before: one world, one small network, two seeds, 2,500
 updates, one weight for the term. The form "as published" is its
 form with our network and weights, on a token per patch.
+
+### What gate B2's floor is made of, scored 2026-12-19 (commit `5a7c76d`, server; LeVJEPA ViT-L, RoboTAP, no training)
+
+38,147 moving rows in 265 videos, pairs that end at the label, 256 px.
+**The whole table came out as in the stage B entry** (2 against 4
+frames: moving 0.136, still 0.164; all ten rows equal), so the run is
+the same and is read. Squared distance between the tokens of one label
+at two inputs, as a share of the distance between tokens of different
+videos; the two parts are on the scale of the whole.
+
+| Inputs (frames apart) | Whole: moving | Whole: still | Frame's mean: moving | Frame's mean: still | Rest: moving | Rest: still | Rest: moving less still | Share of the still distance in the frame's mean |
+|---|---|---|---|---|---|---|---|---|
+| 1 and 2 | 0.110 | 0.115 | 0.013 | 0.012 | 0.104 | 0.108 | −0.004 [−0.011, 0.002] | 0.11 |
+| 1 and 4 | 0.248 | 0.256 | 0.061 | 0.057 | 0.233 | 0.222 | 0.011 [0.002, 0.020] | 0.22 |
+| 1 and 6 | 0.320 | 0.338 | 0.095 | 0.090 | 0.299 | 0.285 | 0.015 [0.004, 0.025] | 0.27 |
+| 2 and 4 | 0.136 | 0.164 | 0.030 | 0.029 | 0.134 | 0.146 | −0.012 [−0.018, −0.007] | 0.18 |
+| 2 and 6 | 0.213 | 0.249 | 0.057 | 0.055 | 0.207 | 0.216 | −0.009 [−0.017, −0.002] | 0.22 |
+| 4 and 6 | 0.086 | 0.109 | 0.016 | 0.016 | 0.085 | 0.100 | −0.014 [−0.019, −0.010] | 0.14 |
+
+Against the last frame shown twice the frame's mean holds more: 0.42,
+0.46, 0.53, 0.56 of the still rows' distance at 1, 2, 4, 6.
+
+**Against the predictions of §11 (2026-12-19, later).**
+
+| | Prediction | Result | |
+|---|---|---|---|
+| 1 | most of the floor is shared by the frame: half or more at 2 against 4, 0.4 or more at each of the six pairs | 0.18 at 2 against 4; 0.11 to 0.27 over the six | **failed** |
+| 2 | with the frame's mean taken off, moving less still is above 0 at each of the six pairs | above 0 at two (1 and 4, 1 and 6); not apart from 0 at one; **below 0 at three** | **failed** |
+| 3 | with the frame's mean taken off, the gate's line is still not met: still at half or more of moving, 2 against 4 | 0.146 against 0.134 | met |
+
+**What is said, by the rule written.**
+- 1 failed with the frame's mean under a quarter at 2 against 4 (and
+  0.27 at most over the six pairs): **the floor is of each patch, and
+  it is not explained.** When only the earlier frame changes, about
+  four fifths of how far a still point's token moves belongs to that
+  patch and is not shared by the frame. Arm D8 is not "the arm aimed
+  at that part"; it stays what it was, the test of failure F8.
+- 3 held and 2 failed: setting the shared part aside does not bring
+  the gate's line back. Prediction 6 of stage B and gate B2 stay
+  failed, in the whole and in what is left.
+- For stage D, as decided before the run: term 1 stays on every patch
+  token, unsplit, and every run reports it in the two parts.
+
+**Described, not predicted.** (a) The frame's mean moves the same on
+moving and on still rows (they are of the same frames), so all of the
+difference between the two is in the rest. (b) The share in the
+frame's mean grows with how far apart the two inputs are (0.11 at 1
+against 2, 0.27 at 1 against 6) and is largest against a frame shown
+twice. (c) The two parts add up to a little more than the whole on
+still rows (0.029 + 0.146 against 0.164 at 2 against 4): the labelled
+rows are not every patch, as the entry said.
+
+**Limits.** As written: one model, one set, one run; what the
+per-patch change of a still point encodes is not known (the frame
+before it, seen through attention to other patches, is one reading;
+it was not tested).
 
 ## 12. Order and cost
 

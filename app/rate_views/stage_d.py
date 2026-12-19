@@ -35,6 +35,15 @@ ARMS (`ARMS`)
       F8 of the design: does a loss on the summary reach the patch tokens
       the tests read?  LeVJEPA's projector was not released; a new linear
       map is used.
+  D9  D1 and a fourth term on the difference of two frames, as A8 of stage
+      A (after DISReg of MotionJEPA, arXiv 2609.23881): a second small
+      encoder, given only the frame s + h less the frame s, makes a token
+      per patch; a second predictor, from the moment's tokens and told the
+      horizon in seconds, never the gap, gives those tokens; SIGReg on
+      them.  In the rendered world it is the one form with which motion
+      entered from random weights; here it is the guard against failure F1
+      (the rate term met by dropping the motion).  The second encoder and
+      predictor are new parts, saved with the head and used by no test.
 
 HOW IT IS TRAINED (as `w14`, the run with a teacher this is set against,
 where that run has a setting)
@@ -71,21 +80,25 @@ import numpy as np
 import torch
 
 from app.rate_views import arms as stage_a
-from app.rate_views import preflight, terms, timed, video
+from app.rate_views import preflight, terms, timed, toy, video
 from app.rate_views.train import learning_rate, without_nan
 
 # timed: the encoder is told the seconds between its frames.  rate, prediction: weights of terms 1 and 2.
 # horizon: what the predictor is told, "seconds" or "steps".  on: the tokens the terms act on.
+# difference (D9 only): "horizon", the difference term over the anchor frame and the frame a horizon later.
 ARMS = {
     "D1": dict(timed=True, rate=1.0, prediction=1.0, horizon="seconds", on="patches"),
     "D5": dict(timed=False, rate=0.0, prediction=1.0, horizon="steps", on="patches"),
     "D8": dict(timed=True, rate=1.0, prediction=0.0, horizon="seconds", on="summary"),
 }
+ARMS["D9"] = dict(ARMS["D1"], difference="horizon")
 PURPOSE = {
     "D1": "the design: three terms on the patch tokens, the clock given",
     "D5": "baseline: horizon in steps of the input's gap, no clock, no rate term",
     "D8": "the rate term and the regulariser on the summary token only, no prediction term",
+    "D9": "D1 and a difference term over the horizon, its predictor told the horizon in seconds",
 }
+DIFFERENCE_WEIGHT = stage_a.DIFFERENCE_WEIGHT  # as stage A: the weight of the prediction term
 READ_PAIRS = (2, 4, 6)  # frames: the readouts whose sensitivity the stop rule reads, as gate B1 does
 
 
@@ -114,11 +127,30 @@ def rate_in_two_parts(at_drawn, at_reference):
     return shared.square().mean(), (apart - shared).square().mean()
 
 
+def build_head(dim, grid, width, size, patch, setting, small=False):
+    """What sits on the encoder for an arm: the linear map and the predictor
+    (`preflight.Head`), and for an arm with the difference term the second
+    encoder (pixels of two frames, one less the other) and its predictor."""
+    over = setting.get("difference")
+    if over not in (None, "horizon"):
+        raise ValueError(f"the difference term here is over 'horizon' or absent, got {over!r}")
+    if over is not None and (setting["on"] != "patches" or setting["horizon"] != "seconds"):
+        raise ValueError("the difference term is built for the patch tokens and a horizon in seconds")
+    inner = (64, 4) if small else (384, 6)
+    head = preflight.Head(dim, grid, width, *inner)
+    if over is not None:
+        head.difference_encoder = toy.DifferenceEncoder(size, patch, dim=inner[0], heads=inner[1], width=width)
+        head.difference_predictor = toy.Predictor(width, grid, dim=inner[0], heads=inner[1], width_out=width)
+    return head
+
+
 def loss_parts(encoder, head, batch, tokens_per_frame, setting, seed):
     """{"rate", "prediction", "regulariser"} of one batch, each a tensor with
     its graph and none yet weighed but the regulariser, which is already
     times its weight (per frame of the batch, as in stage A); and, for
-    reading only, "rate_frame_mean" and "rate_rest" (`rate_in_two_parts`)."""
+    reading only, "rate_frame_mean" and "rate_rest" (`rate_in_two_parts`).
+    An arm with the difference term also gives "difference" (not weighed)
+    and "difference_regulariser" (times its weight)."""
     drawn, drawn_times, reference, reference_times, later = video.views(batch)
     told_times = getattr(encoder, "takes_frame_times", False)
     clips = torch.cat([drawn, reference])  # one pass for the two views of every moment
@@ -152,20 +184,30 @@ def loss_parts(encoder, head, batch, tokens_per_frame, setting, seed):
     shown = (at_drawn, at_reference, target)
     regulariser = sum(terms.token_regulariser(view.float(), seed + 100 * i) for i, view in enumerate(shown))
     shared, rest = rate_in_two_parts(at_drawn, at_reference)
-    return {
+    parts = {
         "rate": terms.rate_term(at_drawn, at_reference),
         "prediction": terms.prediction_term(head.predictor(at_drawn, batch["told"]), target),
         "regulariser": weight * regulariser / len(shown),
         "rate_frame_mean": shared,
         "rate_rest": rest,
     }
+    if setting.get("difference") is not None:
+        # the pixels of the frame a horizon later less those of the anchor frame, and nothing else of either
+        changed = head.difference_encoder(drawn[:, :, 1], later[:, :, 0])
+        guessed = head.difference_predictor(at_drawn, batch["told"])
+        parts["difference"] = terms.prediction_term(guessed, changed)
+        parts["difference_regulariser"] = weight * terms.token_regulariser(changed.float(), seed + 300)
+    return parts
 
 
 def total_of(parts, setting, update, ramp_updates):
     """The loss of an update: the rate term is brought in over the first
     `ramp_updates`, nothing else is."""
     rate = terms.ramp(update, ramp_updates) * setting["rate"]
-    return rate * parts["rate"].float() + setting["prediction"] * parts["prediction"].float() + parts["regulariser"]
+    total = rate * parts["rate"].float() + setting["prediction"] * parts["prediction"].float() + parts["regulariser"]
+    if setting.get("difference") is not None:
+        total = total + DIFFERENCE_WEIGHT * parts["difference"].float() + parts["difference_regulariser"]
+    return total
 
 
 def rates(update, args):
@@ -337,8 +379,10 @@ def train(args, encoder, head, batches, device, dtype=None, read=None, log=print
             spent = time.time() - started
             report["loss"].append({"update": done, **mean, "seconds": spent, "seconds_waiting_for_frames": waited})
             log(
-                f"update {done:5d}  rate {mean['rate']:.4f}  prediction {mean['prediction']:.4f}  "
-                f"regulariser {mean['regulariser']:.4f}  {spent / done:.2f} s an update "
+                f"update {done:5d}  rate {mean['rate']:.4f} (frame mean {mean['rate_frame_mean']:.4f}, rest "
+                f"{mean['rate_rest']:.4f})  prediction {mean['prediction']:.4f}  "
+                + (f"difference {mean['difference']:.4f}  " if "difference" in mean else "")
+                + f"regulariser {mean['regulariser']:.4f}  {spent / done:.2f} s an update "
                 f"({waited / done:.2f} waiting for frames)"
             )
             window = {}
@@ -432,7 +476,7 @@ def main(argv=None, log=None, read=None):
     log(f"arm {args.arm} ({PURPOSE[args.arm]}), seed {args.seed}")
     encoder, dim, name = build_encoder(args, setting, device, log)
     grid = args.size // encoder.patch_size
-    head = preflight.Head(dim, grid, args.width, *((64, 4) if args.toy else ())).to(device)
+    head = build_head(dim, grid, args.width, args.size, encoder.patch_size, setting, small=args.toy).to(device)
     args.folder = os.path.join(args.out, f"{name}-{args.arm}-seed{args.seed}")
 
     generator = torch.Generator().manual_seed(1000 + args.seed)
@@ -484,6 +528,7 @@ def main(argv=None, log=None, read=None):
             "step_horizons": video.STEP_HORIZONS,
             "crop_scale": video.CROP_SCALE,
             "regulariser_per_frame": stage_a.REGULARISER_PER_FRAME,
+            "difference_weight": DIFFERENCE_WEIGHT,
             "read_pairs": READ_PAIRS,
         },
         "encoder": name,

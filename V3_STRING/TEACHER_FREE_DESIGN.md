@@ -397,7 +397,18 @@ tokens of a frame share and the rest (`pointtrack.frame_mean_parts`).
 Decided before it: term 1 stays on every patch token, unsplit (a code
 at a fixed interval may not depend on the gap in anything it holds,
 and the regulariser holds both parts at one scale); stage D reports
-the rate term in the same two parts, which add up to it.
+the rate term in the same two parts, which add up to it. **Scored
+2026-12-19:** the shared part is 0.18 of the still rows' distance at 2
+against 4 frames (predicted half or more: failed). The floor of gate
+B2 is of each patch and is not explained.
+
+**Stage D revised, 2026-12-19, not run** (`EVAL_PROTOCOL.md` §11,
+2026-12-19, last). Batch 32 by gate B3's rule. A fourth arm, D9: D1
+and the timed difference term of arm A8 (a second small encoder on
+the pixels of frame s + h less frame s; a second predictor from the
+moment's tokens, told the horizon in seconds). On a released encoder
+it is the guard against F1, not the way motion gets in. Order: 20
+updates of D9 to time it, then D1, D5, D9, D8.
 
 **Stage D as built, 2026-12-18, not run and on hold after gate B2**
 (`app/rate_views/stage_d.py`,

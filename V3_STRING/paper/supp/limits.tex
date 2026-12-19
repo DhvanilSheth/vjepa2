@@ -82,15 +82,20 @@ weights, motion enters in one: the three timed terms with the
 difference of a later frame predicted from one moment's tokens. Which
 of the clock, the first term and a horizon in seconds that term needs
 beside it we have not separated. On video, the three terms are built for the released
-LeVJEPA encoder with a baseline and a control, with predictions
-recorded; nothing has been trained, and a check we set before training
+LeVJEPA encoder with a baseline, a control and an arm that adds the
+difference term, with predictions recorded; nothing has been trained, and a check we set before training
 did not pass. In that encoder, when only the earlier of two frames is
 changed (2 frames before against 4), the token of a point at rest moves
 as far as the token of a moving point: 0.16 against 0.14 of the
 distance between tokens of different videos, where we had written that
 it would be under half. A linear readout still tells the two apart, so
 the motion our test reads is a small part of what the first term would
-act on there, a case the rendered world did not contain. This is one rendered world of rigid motion and one small
+act on there, a case the rendered world did not contain. We then split
+that change into the part all the tokens of a frame share (the mean
+over its patches) and the rest, predicting that the shared part would
+hold half or more of it on points at rest. It holds $0.18$ ($0.11$ to
+$0.27$ over the six pairs of gaps): the change belongs to each patch,
+and we have not explained it. This is one rendered world of rigid motion and one small
 encoder whose starting point was made with labels; it is not evidence
 about video, and no encoder of this paper's tables was trained this way.
 

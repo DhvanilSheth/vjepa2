@@ -1223,7 +1223,22 @@ for an encoder without a teacher is not designed.
   than A1 (0.68 to 0.91). By the rule a difference arm is added to
   stage D, predictions first. Not shown: that it is the timing of the
   term (the design with the published form was not run).
-- **What gate B2's floor is made of, built 2026-12-19, not run**
+- **Stage D revised 2026-12-19, not run** (protocol §11, 2026-12-19,
+  last). Term 1 unsplit; batch 32 by gate B3's rule (24 or 16 only if
+  the 20-update check does not fit); a fourth arm D9 = D1 plus the
+  timed difference term, as the guard against F1; four new predictions
+  (D9 keeps motion as well as D1; D9 is a code at a fixed interval;
+  both parts of the rate term fall in D1; it does not fall in D5).
+  Order: 20 updates of D9, then D1, D5, D9, D8.
+- **What gate B2's floor is made of, scored 2026-12-19 (protocol
+  §11a): it is of each patch, not of the frame.** The part every token
+  of a frame shares holds 0.18 of the still rows' distance at 2 against
+  4 frames (0.11 to 0.27 over six pairs): predicted half or more,
+  **failed**. With it taken off, moving less still is above 0 at two
+  pairs of six and below 0 at three: predicted above 0 at all,
+  **failed**. The gate's line is still not met by what is left (0.146
+  against 0.134): predicted, met. Not explained. Term 1 stays unsplit.
+- **What gate B2's floor is made of, as built 2026-12-19**
   (protocol §11, 2026-12-19, later). `run pointtrack-still
   --frame-means` splits the distance between pairs into the part every
   token of a frame shares (the mean over its patches) and the rest.

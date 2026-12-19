@@ -49,7 +49,7 @@ def parts_of(arm, n=4, seed=0):
     setting = stage_d.ARMS[arm]
     encoder = small(setting["timed"])
     torch.manual_seed(1)
-    head = preflight.Head(32, 8, 16, 32, 4)
+    head = stage_d.build_head(32, 8, 16, 64, 8, setting, small=True)  # the map and the predictor are made first
     batch = video.rendered(n, generator(seed), setting["horizon"])
     return encoder, head, batch, setting
 
@@ -367,11 +367,93 @@ class OneUpdate(unittest.TestCase):
         self.assertEqual(full, dict(timed=True, rate=1.0, prediction=1.0, horizon="seconds", on="patches"))
 
         def differs(arm):
-            return {key: value for key, value in stage_d.ARMS[arm].items() if value != full[key]}
+            return {key: value for key, value in stage_d.ARMS[arm].items() if value != full.get(key)}
 
         self.assertEqual(differs("D5"), {"timed": False, "rate": 0.0, "horizon": "steps"})
         self.assertEqual(differs("D8"), {"prediction": 0.0, "on": "summary"})
-        self.assertEqual(sorted(stage_d.ARMS), ["D1", "D5", "D8"])
+        self.assertEqual(differs("D9"), {"difference": "horizon"})
+        self.assertEqual(sorted(stage_d.ARMS), ["D1", "D5", "D8", "D9"])
+        self.assertEqual(stage_d.DIFFERENCE_WEIGHT, stage_a.DIFFERENCE_WEIGHT)
+
+    def test_the_head_of_an_arm(self):
+        for arm in ("D1", "D5", "D8"):
+            head = stage_d.build_head(32, 8, 16, 64, 8, stage_d.ARMS[arm], small=True)
+            self.assertEqual(sorted(name for name, _ in head.named_children()), ["map", "predictor"], arm)
+        head = stage_d.build_head(32, 8, 16, 64, 8, stage_d.ARMS["D9"], small=True)
+        self.assertEqual(
+            sorted(name for name, _ in head.named_children()),
+            ["difference_encoder", "difference_predictor", "map", "predictor"],
+        )
+        frames = torch.randn(2, 3, 64, 64, generator=generator(3))
+        self.assertEqual(head.difference_encoder(frames, frames.flip(0)).shape, (2, 64, 16))
+        guessed = head.difference_predictor(torch.randn(2, 64, 16), torch.tensor([0.1, 0.3]))
+        self.assertEqual(guessed.shape, (2, 64, 16))
+        self.assertIsNotNone(head.difference_predictor.horizon)  # it is told a time
+        # the sizes of a real run are those of the head the preflight timed
+        real = stage_d.build_head(48, 4, 32, 64, 16, stage_d.ARMS["D9"])
+        self.assertEqual(real.predictor.enter.out_features, 384)
+        self.assertEqual(real.difference_encoder.embed.out_channels, 384)
+        self.assertEqual(real.difference_encoder.embed.kernel_size, (16, 16))
+        self.assertEqual(real.difference_predictor.leave.out_features, 32)
+        for bad in (dict(stage_d.ARMS["D8"], difference="horizon"), dict(stage_d.ARMS["D5"], difference="horizon"),
+                    dict(stage_d.ARMS["D1"], difference="shown")):  # fmt: skip
+            with self.assertRaises(ValueError):
+                stage_d.build_head(32, 8, 16, 64, 8, bad, small=True)
+
+    def test_the_difference_term_of_d9(self):
+        """Over the anchor frame and the frame a horizon later, predicted from
+        the moment's tokens by a predictor told the horizon; the three terms
+        beside it are D1's, to the last digit."""
+        encoder, head, batch, setting = parts_of("D9")
+        wake(encoder)
+        plain_encoder, plain_head, _, plain = parts_of("D1")
+        wake(plain_encoder)
+        head.difference_encoder, head.difference_predictor = Keeps(head.difference_encoder), Keeps(
+            head.difference_predictor
+        )
+        parts = stage_d.loss_parts(encoder, head, batch, 64, setting, seed=7)
+        d1 = stage_d.loss_parts(plain_encoder, plain_head, batch, 64, plain, seed=7)
+        self.assertEqual(sorted(set(parts) - set(d1)), ["difference", "difference_regulariser"])
+        for key in d1:
+            self.assertEqual(parts[key].item(), d1[key].item(), key)
+        ((first, second), _), = head.difference_encoder.calls
+        self.assertTrue(torch.equal(first, batch["frames"][:, 2]))  # the anchor frame
+        self.assertTrue(torch.equal(second, batch["frames"][:, 3]))  # the frame a horizon later
+        ((given, told), _), = head.difference_predictor.calls
+        self.assertTrue(torch.equal(told, batch["told"]))
+        self.assertTrue(torch.equal(told, batch["horizon_s"]))  # seconds
+        self.assertFalse(torch.equal(told, batch["gap_s"]))
+        drawn, drawn_times, _, _, _ = video.views(batch)
+        at_drawn = head.map(encoder(drawn, drawn_times)[:, 64:])
+        self.assertTrue(torch.allclose(given, at_drawn, atol=1e-6))  # the moment's tokens, of the drawn view
+        changed = head.difference_encoder.inner(batch["frames"][:, 2], batch["frames"][:, 3])
+        wanted = terms.prediction_term(head.difference_predictor.inner(at_drawn, batch["told"]), changed)
+        self.assertAlmostEqual(parts["difference"].item(), wanted.item(), places=5)
+        weight = stage_a.REGULARISER_PER_FRAME * 4
+        own = weight * terms.token_regulariser(changed, 7 + 300)
+        self.assertAlmostEqual(parts["difference_regulariser"].item(), own.item(), places=4)
+        self.assertGreater(parts["difference"].item(), 0)
+        # what the two frames share does not reach it: the same picture added to both changes nothing
+        more = torch.randn(4, 3, 64, 64, generator=generator(5))
+        shifted = head.difference_encoder.inner(batch["frames"][:, 2] + more, batch["frames"][:, 3] + more)
+        self.assertTrue(torch.allclose(shifted, changed, atol=1e-4))
+
+    def test_the_difference_term_reaches_the_encoder_and_its_own_parts(self):
+        encoder, head, batch, setting = parts_of("D9")
+        wake(encoder)
+        for p in encoder.parameters():
+            p.requires_grad_(True)
+        parts = stage_d.loss_parts(encoder, head, batch, 64, setting, seed=0)
+        parts["difference"].backward(retain_graph=True)
+        for name, part in (("the encoder", encoder), ("its encoder", head.difference_encoder),
+                           ("its predictor", head.difference_predictor), ("the map", head.map)):  # fmt: skip
+            got = sum(p.grad.abs().sum().item() for p in part.parameters() if p.grad is not None)
+            self.assertGreater(got, 0, name)
+        self.assertTrue(all(p.grad is None for p in head.predictor.parameters()))  # term 2's predictor is not its
+        head.zero_grad()
+        parts["difference_regulariser"].backward()
+        self.assertGreater(sum(p.grad.abs().sum().item() for p in head.difference_encoder.parameters()), 0)
+        self.assertTrue(all(p.grad is None for p in head.difference_predictor.parameters()))  # only what it embeds
 
     def test_the_parts_are_the_terms_on_the_anchor_frames_tokens(self):
         for arm in ("D1", "D5"):
@@ -513,6 +595,12 @@ class OneUpdate(unittest.TestCase):
         self.assertAlmostEqual(stage_d.total_of(parts, stage_d.ARMS["D8"], 100, 0).item(), 3.5)
         for update, wanted in ((0, 5.5), (250, 6.25), (1000, 8.5), (5000, 8.5)):
             self.assertAlmostEqual(stage_d.total_of(parts, stage_d.ARMS["D1"], update, 1000).item(), wanted)
+        more = {**parts, "difference": torch.tensor(2.0), "difference_regulariser": torch.tensor(0.25)}
+        self.assertAlmostEqual(stage_d.total_of(more, stage_d.ARMS["D9"], 100, 0).item(), 8.5 + 2.0 + 0.25)
+        self.assertAlmostEqual(stage_d.total_of(more, stage_d.ARMS["D9"], 0, 1000).item(), 5.5 + 2.0 + 0.25)  # no ramp
+        self.assertAlmostEqual(stage_d.total_of(more, stage_d.ARMS["D1"], 100, 0).item(), 8.5)  # not of D1
+        with self.assertRaises(KeyError):
+            stage_d.total_of(parts, stage_d.ARMS["D9"], 100, 0)
 
     def test_two_frames_must_give_two_frames_of_tokens(self):
         encoder, head, batch, setting = parts_of("D1")
@@ -621,7 +709,7 @@ class TheRun(unittest.TestCase):
             self.assertFalse(list(Path(folder).rglob("weights_*.pt")))
 
     def test_the_frames_are_drawn_as_the_arm_says(self):
-        for arm, horizon in (("D1", "seconds"), ("D5", "steps"), ("D8", "seconds")):
+        for arm, horizon in (("D1", "seconds"), ("D5", "steps"), ("D8", "seconds"), ("D9", "seconds")):
             with tempfile.TemporaryDirectory() as folder:
                 with mock.patch.object(video, "rendered", wraps=video.rendered) as drawn:
                     run(folder, arm)
@@ -660,6 +748,12 @@ class TheRun(unittest.TestCase):
                     + ["rate_frame_mean", "rate_rest"]
                 ))  # fmt: skip
                 self.assertAlmostEqual(entry["rate_frame_mean"] + entry["rate_rest"], entry["rate"], places=5)
+            printed = [line for line in lines if line.startswith("update")]
+            self.assertEqual(len(printed), len(report["loss"]))
+            for line, entry in zip(printed, report["loss"]):  # each part under its own name
+                parts = f"rate {entry['rate']:.4f} (frame mean {entry['rate_frame_mean']:.4f}, rest "
+                self.assertIn(parts + f"{entry['rate_rest']:.4f})  prediction {entry['prediction']:.4f}", line)
+            self.assertTrue(any(entry["rate_frame_mean"] != entry["rate_rest"] for entry in report["loss"]))
 
     def test_a_fall_of_sensitivity_stops_the_run_and_keeps_its_weights(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -708,6 +802,39 @@ class TheRun(unittest.TestCase):
             self.assertTrue(all(math.isfinite(entry["total"]) for entry in report["loss"]))
             if arm == "D8":
                 self.assertEqual({entry["prediction"] for entry in report["loss"]}, {0.0})
+            self.assertFalse(any(key.startswith("difference") for key in saved["head"]), arm)
+            self.assertFalse(any("difference" in key for entry in report["loss"] for key in entry), arm)
+            self.assertFalse(any("difference" in line for line in lines if line.startswith("update")), arm)
+            self.assertTrue(all("frame mean" in line for line in lines if line.startswith("update")), arm)
+
+    def test_d9_runs_and_trains_its_second_encoder_and_predictor(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report, lines = run(folder, "D9")
+            where = Path(folder) / "toy-D9-seed0"
+            before, after = (
+                torch.load(where / f"weights_{update:06d}.pt", weights_only=True) for update in (0, 6)
+            )
+            written = json.loads((where / "report.json").read_text())
+        self.assertEqual(written["setting"], stage_d.ARMS["D9"])
+        self.assertEqual(written["constants"]["difference_weight"], 1.0)
+        for part in ("difference_encoder.", "difference_predictor.", "map.", "predictor."):
+            names = [key for key in after["head"] if key.startswith(part)]
+            self.assertTrue(names, part)
+            moved = max((after["head"][key].float() - before["head"][key].float()).abs().max().item() for key in names)
+            self.assertGreater(moved, 0.0, part)  # a new part, trained from the first update
+        self.assertEqual(sorted(before["encoder"]), sorted(after["encoder"]))
+        self.assertTrue(after["timed"])
+        for entry in report["loss"]:
+            self.assertGreater(entry["difference"], 0.0)
+            self.assertGreater(entry["difference_regulariser"], 0.0)
+            self.assertTrue(math.isfinite(entry["total"]))
+            self.assertGreater(entry["total"], entry["difference"])  # it is in the total
+        updates = [line for line in lines if line.startswith("update")]
+        self.assertTrue(updates and all("  difference " in line for line in updates))
+        # the same seed with and without the term: another run from the first update on
+        with tempfile.TemporaryDirectory() as folder:
+            plain, _ = run(folder, "D1")
+        self.assertNotEqual(plain["loss"][-1]["rate"], report["loss"][-1]["rate"])
 
     def test_the_same_seed_gives_the_same_run_and_another_seed_another(self):
         def totals(seed):
