@@ -14,6 +14,7 @@ import argparse
 import json
 import math
 import os
+import pickle
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,7 +27,9 @@ from app.rate_views import arms as stage_a
 from app.rate_views import preflight, stage_d, terms, timed, video, world
 from evals.input_format_study import run as study
 from evals.video_tracking_frozen import eval as tracking
+from evals.input_format_study import pointtrack
 from evals.video_tracking_frozen import external
+from tests.probes.test_pointtrack import _moving_patch_file, _with_still_points
 
 
 def generator(seed=0):
@@ -1003,6 +1006,72 @@ class BackIntoTheEvaluations(unittest.TestCase):
         self.assertEqual(cfg["tubelet_size"], 1)
         with self.assertRaises(ValueError):
             tracking.load_probe_encoder({"levjepa_weights": "/w.pt", "folder": "/f"}, dict(cfg), torch.device("cpu"))
+
+    def _command(self, root, name, extra, encoder):
+        """A point-track command of `evals.input_format_study.run`, whole, on
+        `encoder` in place of the one it would load."""
+
+        def load_encoder(args, resolution, frames_per_clip=16):
+            return encoder, {"patch_size": 16, "tubelet_size": 1}, "LeV-D1-seed0_weights_000500", torch.device("cpu")
+
+        argv = [
+            name, "--levjepa", "/m/L", "--levjepa-weights", "/r/w.pt", "--tapvid", str(root / "tapvid.pkl"),
+            "--out", str(root / "out"), "--size", "64", "--batch-size", "4", *extra,
+        ]  # fmt: skip
+        with mock.patch.object(study, "load_encoder", load_encoder):
+            return study.main(argv)
+
+    def test_every_command_that_reads_or_scores_a_run_runs_on_an_encoder_with_a_clock(self):
+        """A trained stage D encoder gives a token per frame AND is told the
+        time: no released model is both, so each command is run whole on a
+        stand-in that is, and every clip of two or more frames must come with
+        its times."""
+        torch.manual_seed(0)
+        inner = timed.TimedPatchTokens(timed.SmallReleased(dim=32, patch=16, depth=1), 32, 16, timed=True).eval()
+        wake(inner)
+        encoder = Keeps(inner)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            with open(root / "tapvid.pkl", "wb") as handle:
+                pickle.dump(_with_still_points(_moving_patch_file(n_frames=60)), handle)
+            # the reading on the way, as `PointTrackReading.command` asks for it
+            asked = stage_d.PointTrackReading("/m/L", str(root / "tapvid.pkl"), str(root / "out"), 4, 1, 64).command(
+                "/r/w.pt", 500
+            )
+            options = asked[asked.index("--anchor") :]
+            options = [o for i, o in enumerate(options) if o not in ("--out", "--size") and options[i - 1] not in (
+                "--out", "--size")]  # fmt: skip
+            report = self._command(root, "pointtrack", options, encoder)
+            found = list((root / "out").glob("g0_pointtrack_*_update000500.json"))
+            self.assertEqual(len(found), 1)
+            reading = stage_d.read_report(found[0])
+            self.assertEqual(sorted(reading["sensitivity"], key=int), ["1", "2", "4", "6"])
+            self.assertTrue(math.isfinite(stage_d.mean_sensitivity(reading)))
+            record = report["settings"]["per_frame_tokens"]
+            self.assertEqual(record["first_frame_tokens_move_when_the_later_frame_is_replaced"], 0.0)  # causal
+            self.assertGreater(record["later_frame_tokens_move_when_the_later_frame_is_replaced"], 0.0)
+            # what scores a finished run
+            for name, extra in (
+                ("pointtrack", ["--anchor", "last", "--layouts", "alone", "past", "--partitions", "1", "--tag", "a"]),
+                ("pointtrack", ["--anchor", "last", "--false-clock", "--tag", "b"]),
+                ("pointtrack-still", ["--anchor", "last", "--frame-means", "--tag", "c"]),
+                ("pointtrack", ["--tag", "d"]),
+            ):
+                before = len(encoder.calls)
+                self._command(root, name, extra, encoder)
+                self.assertGreater(len(encoder.calls), before, extra)
+            self.assertEqual(len(list((root / "out").glob("g0_pointtrack_*.json"))), 5)
+        self.assertGreater(len(encoder.calls), 20)
+        for given, how in encoder.calls:
+            clip = given[0]
+            self.assertEqual(clip.shape[2] % 2, 0)  # pairs of frames, never one alone
+            times = how["frame_times"]
+            self.assertEqual(tuple(times.shape), (clip.shape[0], clip.shape[2]))
+            self.assertTrue((times[:, 1:] >= times[:, :-1]).all())
+        # the check of what the first frame sees is told the true time between its two frames
+        first, how = encoder.calls[0]
+        self.assertEqual(tuple(first[0].shape[:3]), (1, 3, 2))
+        self.assertAlmostEqual(float(how["frame_times"][0, 1] - how["frame_times"][0, 0]), 6 / 24.0, places=6)
 
     def test_the_point_track_commands_pass_them_on(self):
         loaded = (small(), "LeVJEPA-1.5-Large_LeV-D1-seed0_weights_000500.pt", None)

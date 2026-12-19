@@ -687,8 +687,10 @@ def _per_frame_tokens(raw, frames, args):
     two frames of `frames`, 6 apart, the second then mirrored)."""
     later = min(pointtrack.CANONICAL_FRAMES, len(frames) - 1)
     tokens = (args.size // args.patch_size) ** 2
+    # an encoder with a clock (one stage D trained) is told the time the two frames are apart; others ignore it
+    times = torch.tensor([0.0, later / pointtrack.FPS])
     earlier_moves, later_moves = pointtrack.change_with_the_later_frame(
-        raw, frames[0], frames[later], frames[later].flip(-1), tokens
+        lambda clip: raw(clip, times), frames[0], frames[later], frames[later].flip(-1), tokens
     )
     logger.info(
         f"one token per frame: the later frame's token of each pair is read; when the later frame is replaced "
