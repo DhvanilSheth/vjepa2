@@ -137,7 +137,7 @@ in its order, with what was done:
 | 4 | The rendered headline is narrow: untimed rows cannot pass by Prop. 1, intervals are trained ones, translation only, slope not calibrated | true; now said; B and an oracle calibration not built |
 | 5 | Title, abstract and conclusion claimed more than shown | fixed in the text (below) |
 | 6 | "Pre-registered" is our own editable file; later tests were written after the first results | wording fixed; the failed `w9` clock prediction (0.68 against 0.07) now reported |
-| 7 | No task gains, and "released features plus log δ at the readout" does the same with no training | true; a stated limitation. **The readout half built 2026-12-21, not run**: the interval told to the readout and not to the encoder, four ways (the logarithm of the interval taken off the answer; that times a coefficient measured on other videos with no labels; one readout fitted on all four intervals with the logarithm as a free input; a readout per interval), on moving points and against still ones; `run pointtrack-told` reads the answers every run already saved (no GPU), `run pointtrack-still --joint` needs an encoder pass; predictions 17 to 24 and the rule for what the paper then says are in protocol §11; found while building: a share near 0 for the fitted offset or the told readout is arithmetic and is not counted. No task yet: needs U |
+| 7 | No task gains, and "released features plus log δ at the readout" does the same with no training | true; a stated limitation. **The readout half built 2026-12-21, not run**: the interval told to the readout and not to the encoder, four ways (the logarithm of the interval taken off the answer; that times a coefficient measured on other videos with no labels; one readout fitted on all four intervals with the logarithm as a free input; a readout per interval), on moving points and against still ones; `run pointtrack-told` reads the answers every run already saved (no GPU), `run pointtrack-still --joint` needs an encoder pass; predictions 17 to 24 and the rule for what the paper then says are in protocol §11; found while building: a share near 0 for the fitted offset or the told readout is arithmetic and is not counted. **The half that needs no encoder scored 2026-12-21 (§11a): on RoboTAP the released encoder with one coefficient ties `w14`.** Error in octaves at 1, 2, 4, 6 frames with the 6-frame readout: Meta as scored 1.64, 1.21, 0.66, 0.43; after the logarithm of the interval is taken off 1.16, 0.79, 0.53, 0.43; after that times a coefficient from other videos with no labels (0.63 to 0.64, leaving ±0.01 in a fold) 0.82, 0.71, 0.53, 0.43; `w14` at epoch 90 with nothing told 0.82, 0.71, 0.56, 0.41, and its three other runs 0.85 to 0.91, 0.82 to 0.87, 0.66 to 0.69. Predictions 17, 18, 19 met; 20 (Meta at least 0.05 worse than `w14` at 1 frame) failed. On DAVIS (30 videos) `w14` is 0.10 better at 1 frame, level at 2, 0.06 worse at 4. Not predicted: `w14`'s one readout is 0.07 to 0.10 octaves worse than a readout per interval at 1 to 4 frames at epoch 90 on RoboTAP (0.14 to 0.23 in the other runs), which the share does not show. **Moving against still by the readout, scored the same day:** shown 1 frame apart, a readout fitted at 1 frame separates moving from still by 0.60 octaves for Meta (0.56 with the 6-frame readout; moving ranked above still 0.75 with either), against 1.60 and 0.88 for `w14` with its 6-frame readout and nothing told; prediction 21 failed on its range (0.7 to 1.4 written), on the side against the baseline. Not predicted: `w14`'s own readout fitted at 1 frame separates by 0.46 and ranks 0.70, worse than its 6-frame readout, so what `w14` adds on still points is that a readout fitted at a long interval carries over to a short one, not something a readout can find from labels at the short one. By the rule so far: told the interval, a readout on the released encoder matches `w14` on points that move and does not tell moving from still at a short interval as `w14` does. Still open: the joint readouts (predictions 22 to 24), which need the encoder; the paper is changed once those are read, by the rule in §11. No task yet: needs U |
 | 8 | Controls are single runs; seeds share initial weights; one dataset; one backbone | true |
 | 9 | Missing arms: teacher shown the student's own pair; λ = 0; another δ*; flow baseline | not run |
 | 10 | The conversion is a switch on the interval input, not a function of time | S2 says so for negative clocks in `w14`; **`w16` (2026-12-14) follows a decreasing clock: 80 to 87% of tokens read the scene as filmed, line met**; clocks beyond the range not run |
@@ -1209,7 +1209,26 @@ for an encoder without a teacher is not designed.
   term 1 is looked at again and nothing of stage D is trained before
   that. Not known: whether the larger part is shared by every token of
   a frame or belongs to each patch.
-- **Stage D trained 2026-12-20 and 21, not yet scored** (protocol
+- **Stage D, first scores, 2026-12-21** (protocol §11a; RoboTAP, all
+  265 videos, lone token, 2, 4, 6 frames; the scoring chain is at
+  step 4 of 23). Share: the baseline D5 1.00, 0.90, 0.89; D9 0.38,
+  0.31, 0.28 with the motion kept (sensitivity 0.56 to 0.79 against
+  the released model's 0.59 to 0.83); D1, stopped at 2,000, 0.49,
+  0.39, 0.32 with motion lost (0.44 to 0.65). Predictions 5, 9, 10
+  met; 1 failed for D1 and holds for D9; 2 met on RoboTAP, its DAVIS
+  half not run. So far the rule points to the claim for four terms,
+  with D1's loss of motion beside it, and with this said: the share
+  stops at 0.28 to 0.38, not near 0; at the end of a clip D9 is at
+  0.68 to 0.80; nothing is said of the clock until the false clock is
+  read. **Through the map (predictions 13 to 16):** D9 through its
+  own map 0.18, 0.19, 0.21; through a random map 0.38, 0.34, 0.32;
+  D5 through its map 0.90 to 1.04; D1's map holds less motion (0.42
+  against 0.63). 14, 15, 16 met; 13 failed by the letter (0.21 at 6
+  frames, 0.2 asked). By the rule the map is not where the change
+  stopped and the arm without a map is not built on this. Not read
+  yet: D8, tracking, the false clock, still points, DAVIS, the rate
+  term's two parts (11, 12).
+- **Stage D trained 2026-12-20 and 21** (protocol
   §11, 2026-12-21; server, commit `2e9b63e`). Readings on the way, 40
   videos: D1 stopped by the rule at update 2,000 (sensitivity 0.73 to
   0.55); D5 ran 9,000 and did not change; D9 ran 9,000, kept the
@@ -1218,7 +1237,7 @@ for an encoder without a teacher is not designed.
   at 3,000 (0.57). A run of 9,000 took 12.6 hours, not the 6.6 quoted
   (8 workers decode too slowly). The scoring is running. The paper is
   not changed until it is read.
-- **The reading after the map, built 2026-12-21, not run** (protocol
+- **The reading after the map, built 2026-12-21, scored above** (protocol
   §11, 2026-12-21). The terms act on a linear map of the tokens
   (1,024 to 256) and the test reads the tokens, so the rate term can
   be met at the map with the tokens left as they were. `run pointtrack
