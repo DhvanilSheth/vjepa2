@@ -52,6 +52,7 @@ from evals.input_format_study import (
     timescale,
 )
 from evals.video_tracking_frozen import eval as tracking
+from evals.video_tracking_frozen import external
 from evals.video_tracking_frozen.davis import read_sequences
 from src.utils.logging import get_logger
 
@@ -681,6 +682,27 @@ def _pair_student(encoder, geometry, args):
     return student, raw
 
 
+def _through_map(encoder, weights, which, seed, device):
+    """(`encoder` with every token passed through a linear map, the spectrum
+    of that map).  "saved": the map stage D trained with the encoder, the one
+    its terms acted on.  "random": a map of the same shape that no loss
+    trained, drawn by `seed`."""
+    linear = external.saved_map(weights)
+    if which == "random":
+        linear = external.random_map(linear, seed)
+    elif which != "saved":
+        raise ValueError(f"the map is 'saved' or 'random', got {which!r}")
+    found = external.spectrum(linear)
+    values = found["singular_values"]
+    logger.info(
+        f"tokens are read through the {which} map, {linear.in_features} -> {linear.out_features}: singular values "
+        f"{values[0]:.3f} (largest), {values[len(values) // 2]:.3f} (middle), {values[-1]:.3f} (smallest); "
+        f"effective rank {found['effective_rank']:.1f} of {len(values)}; "
+        f"{found['under_a_hundredth_of_the_largest']} under a hundredth of the largest"
+    )
+    return external.ThroughMap(encoder, linear.to(device)).eval(), found
+
+
 def _per_frame_tokens(raw, frames, args):
     """What is on record for an encoder with one token per frame: which token
     is read, and whether the first frame's tokens see the second (measured on
@@ -722,8 +744,15 @@ def run_pointtrack(args):
         past_reach = pointtrack.past_reach(*past)
     except ValueError as error:
         raise SystemExit(f"--past-tokens {args.past_tokens} --past-stride {args.past_stride}: {error}")
+    through = getattr(args, "through_map", None)
+    if through is not None and getattr(args, "levjepa_weights", None) is None:
+        raise SystemExit("--through-map needs --levjepa-weights: the file that holds the map")
     data, fold, order, order_check, videos, counts = _point_labels(args)
     encoder, geometry, stem, device = load_encoder(args, args.size)
+    map_spectrum = None
+    if through is not None:
+        encoder, map_spectrum = _through_map(encoder, args.levjepa_weights, through, args.seed, device)
+        stem += "_map" if through == "saved" else "_randommap"  # never the name of the encoder's own tokens
     student, raw = _pair_student(encoder, geometry, args)
     timed = bool(getattr(encoder, "takes_frame_times", False))
     logger.info(f"encoder takes frame times: {timed}")
@@ -784,6 +813,8 @@ def run_pointtrack(args):
             "point_order_check": order_check,
             "takes_frame_times": timed,
             "per_frame_tokens": per_frame,
+            "through_map": through,
+            "map_spectrum": map_spectrum,
             "layouts": list(layouts),
             "past_tokens": args.past_tokens,
             "past_stride_pairs": args.past_stride,
@@ -1697,6 +1728,12 @@ def build_parser():
         default="first",
         help="the frame the pairs of a label share: first, (s, s + pair), or last, (s - pair, s), for an encoder "
         "whose token describes its own frame from that frame and earlier ones",
+    )
+    p.add_argument(
+        "--through-map",
+        choices=("saved", "random"),
+        help="with --levjepa-weights: read every token through the linear map stage D's terms acted on (saved), "
+        "or through a map of that shape no loss trained, drawn by --seed (random)",
     )
     p.add_argument("--past-tokens", type=int, default=pointtrack.PAST_TOKENS, help="tokens of the past clip")
     p.add_argument(

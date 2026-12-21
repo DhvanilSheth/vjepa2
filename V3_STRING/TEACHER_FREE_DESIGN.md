@@ -402,6 +402,17 @@ the rate term in the same two parts, which add up to it. **Scored
 against 4 frames (predicted half or more: failed). The floor of gate
 B2 is of each patch and is not explained.
 
+**Stage D trained, 2026-12-20 and 21, not yet scored**
+(`EVAL_PROTOCOL.md` §11, 2026-12-21). Readings on the way, 40 videos:
+D1 was stopped by the rule at update 2,000 (failure F1: sensitivity
+0.73 to 0.55); D5 did not change; D9 ran its 9,000 updates, kept the
+motion (0.70) and ended at a share of 0.40, 0.36, 0.33; D8 was stopped
+at 3,000. Nearly all of D9's change came before the released weights
+were trained. Built for the question that leaves: the terms act on a
+linear map of the tokens (1,024 to 256) and the tests read the tokens,
+so `run pointtrack --through-map` reads the tokens after that map,
+with a random map as the control and four predictions on record.
+
 **Stage D revised, 2026-12-19, not run** (`EVAL_PROTOCOL.md` §11,
 2026-12-19, last). Batch 32 by gate B3's rule. A fourth arm, D9: D1
 and the timed difference term of arm A8 (a second small encoder on

@@ -1105,5 +1105,185 @@ class BackIntoTheEvaluations(unittest.TestCase):
         self.assertEqual(called.call_count, 1)
 
 
+class ThroughTheMap(unittest.TestCase):
+    """The reading of a run's tokens after the linear map its terms acted on
+    (`run pointtrack --through-map`): the map is the one the file saved, the
+    control map is one no loss trained, and the encoder's own tokens keep
+    their own file."""
+
+    def _saved(self, folder, seed=3):
+        torch.manual_seed(seed)
+        encoder = timed.TimedPatchTokens(timed.SmallReleased(dim=32, patch=16, depth=1), 32, 16, timed=True).eval()
+        wake(encoder)
+        head = stage_d.build_head(32, 4, 12, 64, 16, stage_d.ARMS["D9"], small=True)
+        with torch.no_grad():
+            head.map.bias.normal_()  # a bias left out would otherwise go unseen
+        path = os.path.join(folder, "weights_000500.pt")
+        stage_d.save(path, encoder, head, 500, "D9")
+        return encoder, head, path
+
+    def test_the_map_is_the_one_the_file_saved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, head, path = self._saved(tmp)
+            linear = external.saved_map(path)
+            tokens = torch.randn(3, 5, 32, generator=generator(1))
+            self.assertEqual((linear.in_features, linear.out_features), (32, 12))
+            self.assertTrue(torch.equal(linear(tokens), head.map(tokens)))
+            self.assertGreater(float(linear.bias.abs().max()), 0.1)
+            # a file without a map says so
+            torch.save({"encoder": {}, "head": {"predictor.x": torch.zeros(1)}, "timed": True}, path)
+            with self.assertRaisesRegex(ValueError, "holds no linear map"):
+                external.saved_map(path)
+
+    def test_the_control_map_has_that_shape_and_was_trained_by_nothing(self):
+        like = torch.nn.Linear(32, 12)
+        drawn = external.random_map(like, 0)
+        self.assertEqual(tuple(drawn.weight.shape), (12, 32))
+        self.assertTrue(torch.allclose(drawn.weight @ drawn.weight.T, torch.eye(12), atol=1e-5))  # orthonormal rows
+        self.assertEqual(float(drawn.bias.detach().abs().max()), 0.0)
+        self.assertTrue(torch.equal(drawn.weight, external.random_map(like, 0).weight))  # by its seed
+        self.assertFalse(torch.allclose(drawn.weight, external.random_map(like, 1).weight))
+        self.assertFalse(torch.allclose(drawn.weight, like.weight))
+        # nothing of `like` but its shape: another map of that shape gives the same one
+        self.assertTrue(torch.equal(drawn.weight, external.random_map(torch.nn.Linear(32, 12), 0).weight))
+
+    def test_every_token_goes_through_the_map_and_the_times_are_passed_on(self):
+        for is_timed in (True, False):
+            torch.manual_seed(0)
+            inner = timed.TimedPatchTokens(
+                timed.SmallReleased(dim=32, patch=16, depth=1), 32, 16, timed=is_timed
+            ).eval()
+            if is_timed:
+                wake(inner)
+            linear = torch.nn.Linear(32, 12)
+            through = external.ThroughMap(Keeps(inner), linear).eval()
+            self.assertEqual(through.takes_frame_times, is_timed)
+            clip = torch.randn(2, 3, 2, 64, 64, generator=generator(2))
+            times = torch.tensor([[0.0, 0.25], [0.0, 0.5]])
+            how = {"frame_times": times} if is_timed else {}
+            with torch.no_grad():
+                out, want = through(clip, **how), linear(inner(clip, **how))
+            self.assertEqual(tuple(out.shape), (2, 2 * 16, 12))
+            self.assertTrue(torch.equal(out, want))
+            if is_timed:  # and the time told changes what comes out: it reached the encoder
+                self.assertTrue(torch.equal(through.encoder.calls[0][1]["frame_times"], times))
+                with torch.no_grad():
+                    other = through(clip, frame_times=times * 2)
+                self.assertFalse(torch.allclose(out, other))
+            # what the tracking code asks an encoder: this one is asked the same
+            got = tracking.encode(through, clip, times if is_timed else None)
+            self.assertTrue(torch.allclose(got, want.float()))
+
+    def test_the_spectrum_of_a_map(self):
+        even, one = torch.nn.Linear(6, 4), torch.nn.Linear(6, 4)
+        with torch.no_grad():
+            even.weight.copy_(3.0 * torch.eye(4, 6))
+            one.weight.copy_(torch.outer(torch.tensor([1.0, 2.0, 0.0, 0.0]), torch.ones(6)))
+        found = external.spectrum(even)
+        self.assertEqual(len(found["singular_values"]), 4)
+        self.assertTrue(np.allclose(found["singular_values"], 3.0))
+        self.assertAlmostEqual(found["effective_rank"], 4.0, places=6)
+        self.assertEqual(found["under_a_hundredth_of_the_largest"], 0)
+        found = external.spectrum(one)
+        self.assertAlmostEqual(found["singular_values"][0], math.sqrt(5.0 * 6.0), places=5)
+        self.assertAlmostEqual(found["effective_rank"], 1.0, places=4)
+        self.assertEqual(found["under_a_hundredth_of_the_largest"], 3)
+        mixed = torch.nn.Linear(3, 3)
+        with torch.no_grad():
+            mixed.weight.copy_(torch.diag(torch.tensor([0.3, 4.0, 0.03])))
+        found = external.spectrum(mixed)
+        self.assertTrue(np.allclose(found["singular_values"], [4.0, 0.3, 0.03]))  # largest first
+        self.assertEqual(found["under_a_hundredth_of_the_largest"], 1)  # 0.03 is; 0.3 is not
+        share = np.array([4.0, 0.3, 0.03]) / 4.33
+        self.assertAlmostEqual(found["effective_rank"], float(np.exp(-(share * np.log(share)).sum())), places=6)
+
+    def _command(self, root, weights, encoder, extra, seen):
+        def load_encoder(args, resolution, frames_per_clip=16):
+            return encoder, {"patch_size": 16, "tubelet_size": 1}, "LeV-D9-seed0_weights_000500", torch.device("cpu")
+
+        collect = pointtrack.collect
+
+        def spy(student, *given, **how):
+            seen.append(student)
+            return collect(student, *given, **how)
+
+        argv = [
+            "pointtrack", "--levjepa", "/m/L", "--tapvid", str(root / "tapvid.pkl"), "--out", str(root / "out"),
+            "--size", "64", "--batch-size", "4", "--anchor", "last", "--layouts", "alone", *extra,
+        ]  # fmt: skip
+        if weights is not None:
+            argv += ["--levjepa-weights", weights]
+        with mock.patch.object(study, "load_encoder", load_encoder), mock.patch.object(pointtrack, "collect", spy):
+            return study.main(argv)
+
+    def test_the_command_reads_the_tokens_through_the_map(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            encoder, head, weights = self._saved(tmp)
+            with open(root / "tapvid.pkl", "wb") as handle:
+                pickle.dump(_with_still_points(_moving_patch_file(n_frames=60)), handle)
+            clip = torch.randn(2, 3, 2, 64, 64, generator=generator(5))
+            times = torch.tensor([[0.0, 0.25], [0.0, 1 / 24]])
+            with torch.no_grad():
+                own = pointtrack.later_frame_tokens(encoder(clip, frame_times=times), 2, 16)
+            maps = {
+                "saved": head.map,
+                "random": external.random_map(head.map, 7),
+            }
+            names = {"saved": "_map_", "random": "_randommap_"}
+            for which, linear in maps.items():
+                seen = []
+                report = self._command(root, weights, encoder, ["--through-map", which, "--seed", "7"], seen)
+                with torch.no_grad():
+                    self.assertTrue(torch.allclose(seen[0](clip, times), linear(own).float(), atol=1e-6), which)
+                self.assertEqual(report["settings"]["through_map"], which)
+                found = report["settings"]["map_spectrum"]
+                self.assertEqual(len(found["singular_values"]), 12)
+                self.assertTrue(np.allclose(found["singular_values"], external.spectrum(linear)["singular_values"]))
+                self.assertTrue(report["settings"]["takes_frame_times"])
+                written = [f.name for f in (root / "out").glob("g0_pointtrack_*.json") if names[which] in f.name]
+                self.assertEqual(len(written), 1, which)
+            # the random map's spectrum is flat, the trained one's is not: the two are not one map under two names
+            self.assertAlmostEqual(external.spectrum(maps["random"])["effective_rank"], 12.0, places=3)
+            self.assertLess(external.spectrum(maps["saved"])["effective_rank"], 11.9)
+            # without the option: the encoder's own tokens, under their own name, and no map on record
+            seen = []
+            report = self._command(root, weights, encoder, [], seen)
+            with torch.no_grad():
+                self.assertTrue(torch.allclose(seen[0](clip, times), own.float(), atol=1e-6))
+            self.assertIsNone(report["settings"]["through_map"])
+            self.assertIsNone(report["settings"]["map_spectrum"])
+            files = sorted(f.name for f in (root / "out").glob("g0_pointtrack_*.json"))
+            self.assertEqual(len(files), 3)
+            self.assertEqual(sum("map" in name for name in files), 2)
+            # the false clock goes through the map as well: the encoder under it is still told the time
+            seen = []
+            argv = ["--through-map", "saved", "--false-clock"]
+            with mock.patch.object(study, "load_encoder", lambda *a, **k: (
+                encoder, {"patch_size": 16, "tubelet_size": 1}, "LeV-D9-seed0_weights_000500", torch.device("cpu")
+            )):
+                report = study.main([
+                    "pointtrack", "--levjepa", "/m/L", "--levjepa-weights", weights, "--tapvid",
+                    str(root / "tapvid.pkl"), "--out", str(root / "out"), "--size", "64", "--batch-size", "4",
+                    "--anchor", "last", *argv,
+                ])  # fmt: skip
+            self.assertEqual(report["settings"]["through_map"], "saved")
+            self.assertEqual(len(list((root / "out").glob("g0_pointtrack_*_map_anchorlast_clockgrid*.json"))), 1)
+
+    def test_what_the_option_refuses(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            encoder, _, weights = self._saved(tmp)
+            with open(root / "tapvid.pkl", "wb") as handle:
+                pickle.dump(_with_still_points(_moving_patch_file(n_frames=60)), handle)
+            with self.assertRaisesRegex(SystemExit, "needs --levjepa-weights"):
+                self._command(root, None, encoder, ["--through-map", "saved"], [])
+            with self.assertRaises(SystemExit):  # not a map this command knows
+                self._command(root, weights, encoder, ["--through-map", "other"], [])
+            with self.assertRaisesRegex(ValueError, "'saved' or 'random'"):
+                study._through_map(encoder, weights, "other", 0, torch.device("cpu"))
+            self.assertEqual(list((root / "out").glob("*")) if (root / "out").exists() else [], [])
+
+
 if __name__ == "__main__":
     unittest.main()

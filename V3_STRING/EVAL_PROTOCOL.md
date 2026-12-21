@@ -3160,6 +3160,140 @@ change of light are also a difference. One weight for the term, that
 of the rendered runs. A batch of 32 is not `w14`'s. Four arms, one
 seed each.
 
+### 2026-12-21: the tokens read after the linear map the terms act on, with predictions before the run
+
+**Where stage D stands (nothing here is a score).** The 20-update
+check of D9 passed on the server (commit `2e9b63e`): a batch of 32
+fits with a reading alongside, the encoder starts 0.00e+00 from the
+released one, and the reading before the first update is within 0.04
+of gate B1's sensitivity at each pair. The four runs then ended
+(2026-12-20 and 21, same commit, exit 0). Readings on the way (the
+first 40 RoboTAP videos, lone token, no interval read), sensitivity
+as the mean over 2, 4 and 6 frames and share at 2, 4, 6:
+
+| arm | ended | sensitivity | share |
+|---|---|---|---|
+| before the first update | | 0.73 | 0.96, 0.85, 0.79 |
+| D5 | ran 9,000 | 0.73 | 0.96, 0.80, 0.77 |
+| D1 | stopped by the rule at 2,000 | 0.55 | 0.44, 0.34, 0.27 |
+| D9 | ran 9,000 | 0.70 | 0.40, 0.36, 0.33 |
+| D8 | stopped by the rule at 3,000 | 0.57 | 0.63, 0.55, 0.53 |
+
+D9's share by update: 0.74, 0.68, 0.65 at 500 (released weights
+still frozen); 0.42, 0.33, 0.27 at 1,000 (released weights trained
+for 100 updates of their warm-up); 0.40, 0.36, 0.33 at 9,000. Nearly
+all of the change came before the released weights were trained, and
+8,000 more updates moved nothing. D9's rate term over its last 50
+updates is 0.0085; D5's, which is not trained on it, is 0.35. The
+scoring of §11 (2026-12-18) is running on the four runs' weights and
+is recorded in §11a when read.
+
+**Two corrections to what was written.** (1) The scoring of the entry
+of 2026-12-18 is two point-track commands and not one: `--false-clock`
+feeds lone tokens only and is refused with `--layouts`. It is run as
+`--anchor last --layouts alone past --partitions 3` and, for the arms
+with a clock, `--anchor last --false-clock`. (2) A run of 9,000
+updates took 12.6 hours (D5), not the 6.6 quoted from the 20-update
+check: an update is 1.85 s of computing and about 2.5 s of waiting
+for frames with 8 workers on 96 cores, and the check did not wait
+because its readings gave the workers time to get ahead.
+
+**Why this reading.** The terms act on a linear map of the tokens
+(1,024 to 256, `preflight.Head.map`), and the test reads the tokens.
+A map of that shape reads 256 directions of 1,024. The rate term can
+be met by a map that does not read the directions in which the two
+views of a moment differ, with the tokens left as they were; once it
+is met there is no gradient left to change them. That would give what
+is seen: the term near zero, and a share that stops near 0.35. The
+other explanations not ruled out: the released weights are trained at
+a tenth of the rate, and the clock is one vector added to every patch.
+
+**What is built** (`evals/input_format_study/run.py`,
+`evals/video_tracking_frozen/external.py`; no training).
+`run pointtrack --through-map saved`, with `--levjepa-weights`: every
+token is passed through the linear map saved in that file before the
+test reads it, and the test is otherwise the same (the encoder under
+the map is still told the times). `--through-map random`: a map of
+the same shape that no loss trained, its rows drawn by `--seed` and
+made orthonormal, no bias; the control for what a token of 256
+numbers does by itself. Both write under their own names (`_map`,
+`_randommap`) and record the singular values of the map used, its
+effective rank (exp of the entropy of the singular values' shares)
+and how many are under a hundredth of the largest. Features are
+standardised before a readout is fitted, so the scale of a map does
+not enter. Any readout of the tokens after a map is a linear readout
+of the tokens themselves.
+
+**What is run.** Lone token, pairs that end at the label, RoboTAP at
+every 12th frame, 256 px (`--anchor last --layouts alone --every 12`),
+on four: D9 at update 9,000 through its map; D9 through the random
+map; D5 at 9,000 through its map; D1 at 2,000 through its map. First
+on the first 40 videos, the videos of the readings on the way, to be
+set beside them and not scored; then on all the videos, scored. The
+tokens' own numbers are the scoring of §11 on the same weights, the
+same command without the option. D8's map was trained on the summary
+token and is not read.
+
+**Predictions, written after the readings on the way above were seen
+and before any reading through a map.** Pairs 2, 4, 6 frames, all
+videos.
+13. **After its map D9 is a speed code.** Sensitivity 0.25 or more at
+   each pair and share −0.2 to 0.2 at each pair. (Near 7 in 10.)
+14. **A map no loss trained does not do it.** D9 through the random
+   map: share within 0.15 of the tokens' own at each pair. (Near 8 in
+   10.)
+15. **Nor does a map trained without the rate term.** D5 through its
+   map: share 0.5 or more at every pair whose sensitivity is 0.25 or
+   more; not scored if no pair is. (Near 6 in 10: that map may not
+   keep the motion.)
+16. **Where D1's loss looks, the motion went.** D1 at update 2,000
+   through its map: sensitivity, mean over the three pairs, at least
+   0.10 under D9's through its map. (Near 6 in 10.)
+
+**The rule for what is said.**
+- 13, 14 and 15 hold: "the terms were met at the map. After the map
+  D9's tokens are a speed code; the tokens themselves hold that code
+  in the 256 directions the map reads, beside what is left of the
+  displacement code." Both readings are given wherever D9 is. The
+  next arm has the terms on the tokens themselves with no map
+  between; it is written here, with predictions, before it is run.
+  Not said: that the encoder's tokens are a speed code.
+- 13 fails on the share: the map is not where the change stopped.
+  The false-clock scores are read before anything is changed.
+- 13 fails on the sensitivity: the map does not keep the motion, and
+  the rate term is low in D9 because the motion is left out of what
+  it compares; said so.
+- 14 fails: a token of 256 numbers changes the share by itself, and
+  13 is not put down to the map the loss trained.
+- 15 fails: a map trained without the rate term gives the same, and
+  13 is not put down to the rate term.
+- 16: said either way, beside D1's readings on the way.
+- The singular values are reported and nothing is concluded from
+  them alone: they say how evenly a map reads its 256 rows, not which
+  directions of the tokens it leaves out.
+
+**Checks on the code before any run.** The map read from a file is
+the head's, bias included, and a file without one is refused; the
+random map has the saved one's shape, orthonormal rows, no bias, is
+set by its seed and takes nothing else from the saved one; every
+token goes through the map and the times reach the encoder under it,
+for an encoder with a clock and one without; the spectrum on three
+matrices worked by hand; the command whole on a stand-in for each
+map (what the test is fed equals the map of the encoder's tokens,
+the map and its spectrum are on record, each has its own file) and
+without the option (the tokens, their own file, no map on record);
+the false clock through the map; what is refused. 6 tests in
+`tests/rate_views/test_stage_d.py` (64 in the file). **24 planted
+faults in the new code: every one made a test fail at once.** `tests/rate_views`
+and `tests/probes`: 569 passed, 1 skipped.
+
+**Limits.** The map is a trained part, and a readout is fitted on
+labels after it: "a speed code after the map" is a statement about a
+linear function of the tokens that the loss chose, not about the
+tokens a user of the encoder is given. The first 40 videos are the
+ones the stop rule read. One seed. The readings on the way that the
+predictions were written after are of the tokens only.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)

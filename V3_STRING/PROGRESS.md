@@ -1209,6 +1209,25 @@ for an encoder without a teacher is not designed.
   term 1 is looked at again and nothing of stage D is trained before
   that. Not known: whether the larger part is shared by every token of
   a frame or belongs to each patch.
+- **Stage D trained 2026-12-20 and 21, not yet scored** (protocol
+  §11, 2026-12-21; server, commit `2e9b63e`). Readings on the way, 40
+  videos: D1 stopped by the rule at update 2,000 (sensitivity 0.73 to
+  0.55); D5 ran 9,000 and did not change; D9 ran 9,000, kept the
+  motion (0.70) and ended at a share of 0.40, 0.36, 0.33, nearly all
+  of that change before the released weights were trained; D8 stopped
+  at 3,000 (0.57). A run of 9,000 took 12.6 hours, not the 6.6 quoted
+  (8 workers decode too slowly). The scoring is running. The paper is
+  not changed until it is read.
+- **The reading after the map, built 2026-12-21, not run** (protocol
+  §11, 2026-12-21). The terms act on a linear map of the tokens
+  (1,024 to 256) and the test reads the tokens, so the rate term can
+  be met at the map with the tokens left as they were. `run pointtrack
+  --through-map saved` reads every token through the run's saved map;
+  `--through-map random` is the control; both record the map's
+  singular values. Four predictions on record (D9 after its map is a
+  speed code; a random map does not do it; D5's map does not; D1's
+  map lost the motion) and the rule for what is said. 24 planted
+  faults, all caught.
 - **The difference term scored 2026-12-19 (protocol §11a): in the
   rendered world the timed form removes F10.** From random weights,
   no teacher and no label, both seeds: `A8r` is a speed code (share

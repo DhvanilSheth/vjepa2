@@ -120,6 +120,60 @@ def with_trained_weights(model, dim, patch_size, weights):
     return encoder
 
 
+class ThroughMap(torch.nn.Module):
+    """`encoder`'s tokens, each through `linear`.  The terms of stage D act on
+    a linear map of the tokens and not on the tokens: this is the encoder as
+    its loss saw it.  Times are passed on as they come."""
+
+    def __init__(self, encoder, linear):
+        super().__init__()
+        self.encoder, self.linear = encoder, linear
+        self.takes_frame_times = bool(getattr(encoder, "takes_frame_times", False))
+
+    def forward(self, clip, **how):
+        return self.linear(self.encoder(clip, **how))
+
+
+def saved_map(weights):
+    """The linear map of a file `app/rate_views/stage_d.py` saved (its head's
+    `map`), as it was at that update."""
+    head = torch.load(weights, map_location="cpu", weights_only=True).get("head") or {}
+    if "map.weight" not in head or "map.bias" not in head:
+        raise ValueError(f"{weights} holds no linear map (`head`: `map.weight`, `map.bias`)")
+    weight = head["map.weight"]
+    linear = torch.nn.Linear(weight.shape[1], weight.shape[0])
+    linear.load_state_dict({"weight": weight, "bias": head["map.bias"]})
+    return linear
+
+
+def random_map(like, seed):
+    """A map of the shape of `like` that no loss trained: its rows are drawn
+    at random by `seed` and made orthonormal, and it adds nothing.  The
+    control for what a narrower token does by itself."""
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(int(seed))
+    drawn, _ = torch.linalg.qr(torch.randn(like.in_features, like.out_features, generator=generator))
+    linear = torch.nn.Linear(like.in_features, like.out_features)
+    with torch.no_grad():
+        linear.weight.copy_(drawn.T)
+        linear.bias.zero_()
+    return linear
+
+
+def spectrum(linear):
+    """The singular values of a map's matrix, largest first, and how evenly
+    they are spread: the effective rank is exp of the entropy of their shares
+    (the number of rows if all are equal, 1 if one carries everything)."""
+    values = torch.linalg.svdvals(linear.weight.detach().double().cpu())
+    share = values / values.sum()
+    entropy = -(share * torch.log(share.clamp_min(1e-300))).sum()
+    return {
+        "singular_values": [float(value) for value in values],
+        "effective_rank": float(torch.exp(entropy)),
+        "under_a_hundredth_of_the_largest": int((values < 0.01 * values[0]).sum()),
+    }
+
+
 def load_levjepa(folder, weights=None):
     """(encoder for the probe, {"patch_size", "tubelet_size"}) from a
     downloaded LeVJEPA folder; with `weights`, as trained by stage D (see
