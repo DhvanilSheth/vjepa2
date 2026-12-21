@@ -1720,6 +1720,391 @@ def format_still(report, fitted=CANONICAL_FRAMES):
     return "\n".join(lines)
 
 
+TOLD = ("as scored", "offset", "fitted offset")  # what is taken off a readout's answer by someone who knows the pair
+
+
+def told_at_the_readout(prediction, target, video, fold, pairs=PAIR_FRAMES, n_boot=1000, seed=0):
+    """The test again with the interval told to the READOUT and not to the
+    encoder, from the answers a run saved: no encoder and no fit.
+
+    prediction: [rows, fitted pair, tested pair] of log2 px, as `analyse`
+    returns it (NaN on a row no readout answered).  target: [rows] the label.
+    video, fold: [rows].
+
+    A displacement code read at a pair other than the readout's own is off by
+    the logarithm of the ratio of the two pairs, times how much of a change
+    the readout follows.  Someone who knows the pair can take that off after
+    the encoder, with no training.  For the readout of each pair:
+
+      as scored      nothing is taken off: the test as it was run.
+      offset         log2(pair / fitted pair) is taken off the answer, the
+                     whole of what a perfect displacement readout is off by.
+                     The slope falls by exactly 1 and the sensitivity does not
+                     change, so the share falls by 1 / sensitivity.
+      fitted offset  that logarithm times a coefficient is taken off.  The
+                     coefficient used on a fold is how far the answers of the
+                     OTHER folds' readouts move per octave of the pair, on
+                     their own held-out rows.  No label enters it: a row has
+                     one label at every pair, so the slope of the answers is
+                     the slope of the errors.  It is not taken from the fold's
+                     own rows, which would make that fold's slope 0 by
+                     arithmetic.
+
+    For each of the three: slope, sensitivity and share as in the test
+    (`_transfer`), and the error in octaves at every pair.  "own" is the error
+    at each pair of the readout fitted at that pair: a consumer that has
+    labels at the interval it meets.  Intervals are from resampling videos,
+    with the coefficients held as they are.
+
+    What the fitted offset's share can and cannot show.  Over all folds its
+    slope is near 0 whatever the answers are: exactly 0 when the folds hold
+    the same number of rows, because each fold's own slope is then taken off
+    once by the others together.  So that share is not a finding.  What is
+    measured is "left_in_fold", each fold's own slope less the coefficient it
+    was given (does one coefficient carry over to videos it was not measured
+    on), and the error at each pair (does one coefficient put every row
+    right, or only their mean)."""
+    pairs = [int(pair) for pair in pairs]
+    prediction = np.asarray(prediction, dtype=np.float64)
+    target = np.asarray(target, dtype=np.float64)
+    video, fold = np.asarray(video), np.asarray(fold)
+    if prediction.ndim != 3 or prediction.shape != (len(target), len(pairs), len(pairs)):
+        raise ValueError(
+            f"answers are [rows, fitted pair, tested pair] for the pairs {pairs}: got {prediction.shape} "
+            f"for {len(target)} labels"
+        )
+    scored = np.isfinite(prediction).all(axis=(1, 2)) & np.isfinite(target)
+    signed = prediction - target[:, None, None]
+    folds = [int(k) for k in np.unique(fold[scored])]
+    report = {
+        "rows": int(scored.sum()),
+        "videos": int(len(np.unique(video[scored]))),
+        "pairs": pairs,
+        "folds": folds,
+        "fitted": {},
+        "own": {
+            str(tested): _video_mean(np.abs(signed[scored, p, p]), video[scored], n_boot, seed)
+            for p, tested in enumerate(pairs)
+        },
+    }
+    for q, fitted in enumerate(pairs):
+        shift = np.log2(np.array(pairs, dtype=np.float64) / fitted)
+        centred = shift - shift.mean()
+        spread = float((centred**2).sum())
+
+        def moves(rows):
+            """Octaves the answer moves per octave of the pair, over these rows."""
+            return float((prediction[rows, q] * centred).sum() / (rows.sum() * spread)) if rows.any() else float("nan")
+
+        coefficient = np.full(len(target), np.nan)
+        used = {}
+        for k in folds:
+            used[k] = moves(scored & (fold != k))
+            coefficient[fold == k] = used[k]
+        taken = {
+            "as scored": np.zeros((len(target), len(pairs))),
+            "offset": np.broadcast_to(shift, (len(target), len(pairs))),
+            "fitted offset": coefficient[:, None] * shift[None, :],
+        }
+        entry = {}
+        for name in TOLD:
+            left = signed[:, q] - taken[name]
+            usable = scored & np.isfinite(left).all(axis=1)
+            entry[name] = _transfer(left, shift, prediction[:, q, q], target, video, fold, usable, n_boot, seed)
+            entry[name]["error"] = {
+                str(tested): _video_mean(np.abs(left[usable, p]), video[usable], n_boot, seed)
+                for p, tested in enumerate(pairs)
+            }
+        own = {k: moves(scored & (fold == k)) for k in folds}
+        entry["coefficient"] = {
+            "used_on_fold": {str(k): value for k, value in used.items()},
+            "of_fold": {str(k): value for k, value in own.items()},
+            "left_in_fold": {str(k): own[k] - used[k] for k in folds},
+            "all_rows": moves(scored),
+        }
+        report["fitted"][str(fitted)] = entry
+    return report
+
+
+def separation_by_readout(still, label=CANONICAL_FRAMES):
+    """From a report of `still_report`: at each pair shown, moving against
+    still for the readout fitted at the label's own interval (the one the
+    test reports) and for the readout fitted at the pair shown.
+
+    Taking a number off the answer that depends only on the pair shown, as
+    `told_at_the_readout` does, moves the answers on moving and on still rows
+    alike and changes none of these.  What someone who knows the pair can do
+    here is use a readout fitted at that pair, which needs labels at it."""
+    pairs = list(still["pairs"])
+    names = ("separation", "same_point", "ranked_above")
+    return {
+        "pairs": pairs,
+        "counts": still["counts"],
+        "videos_needed": still["videos_needed"],
+        "label_readout": {name: [still["fitted"][str(label)][name][p] for p in range(len(pairs))] for name in names},
+        "own_readout": {
+            name: [still["fitted"][str(pair)][name][p] for p, pair in enumerate(pairs)] for name in names
+        },
+    }
+
+
+JOINT = ("not told", "told")  # one readout fitted on every pair together, and the same with the pair as an input
+
+
+def ridge_with_free(x, y, free, lam):
+    """Least squares of y on x and on one more input `free`, with the penalty
+    `lam * n` on the weights of x alone: not on the coefficient of `free` and
+    not on the intercept.  x: [n, D] already scaled; y, free: [n].
+    Returns (weights [D], coefficient of `free`, intercept).
+
+    `free` is taken out of x and of y first, the penalised weights are fitted
+    on what is left, and the coefficient is then the least squares of what
+    those weights leave of y on `free`: the same minimum as solving for all
+    three together, without a matrix one larger."""
+    x, y = np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
+    free = np.asarray(free, dtype=np.float64)
+    x_mean, y_mean, free_mean = x.mean(axis=0), y.mean(), free.mean()
+    c = free - free_mean
+    spread = float(c @ c)
+    if not spread > 0:
+        raise ValueError("the free input is the same on every row: its coefficient cannot be fitted")
+    xc, yc = x - x_mean, y - y_mean
+    in_x, in_y = (c @ xc) / spread, float(c @ yc) / spread
+    xr = xc - np.outer(c, in_x)
+    weights = np.linalg.solve(xr.T @ xr + lam * len(x) * np.eye(x.shape[1]), xr.T @ (yc - c * in_y))
+    coefficient = in_y - float(in_x @ weights)
+    return weights, coefficient, float(y_mean - x_mean @ weights - coefficient * free_mean)
+
+
+def joint_answers(rows, fold, n_folds=N_FOLDS, grid=probes.RIDGE_GRID):
+    """One readout for every pair, told the pair or not: what someone does who
+    has a released encoder, labels, and knows the interval of each input.
+
+    rows: a layout "alone" as `still_answers` takes it ("still" [rows] bool,
+    or none: every row is moving).  For each fold the readouts are fitted on
+    the moving rows of the other folds with the four pairs stacked: every
+    label four times, once with the token of each pair.
+      not told   ridge of the label on the token.
+      told       the same with log2(pair / 6 frames) as one more input, whose
+                 coefficient is not penalised (`ridge_with_free`).
+    The strength is chosen on the validation fold and the readout refitted on
+    both, as in the test.  Features are scaled by the stacked rows fitted on.
+
+    Returns (answers [rows, 2, pair shown] of log2 px in 0.25 s, with the told
+    readout told the pair it is shown, and {"coefficient", "strength"} per
+    fold).
+
+    The told readout's slope against the pair is near 0 for any encoder: its
+    coefficient is fitted to leave none on the rows fitted on.  What it can
+    show is its error at each pair and how far apart it puts moving and still
+    points; the readout not told the pair shows what the tokens alone give."""
+    pairs = [pair for pair in PAIR_FRAMES if pair in rows["x"]]
+    moving = ~np.asarray(rows["still"], dtype=bool) if "still" in rows else np.ones(len(fold), dtype=bool)
+    target = np.log2(np.hypot(rows["dx"][moving], rows["dy"][moving]))
+    log_pair = np.log2(np.array(pairs, dtype=np.float64) / CANONICAL_FRAMES)
+    out = np.full((len(moving), len(JOINT), len(pairs)), np.nan, dtype=np.float32)
+    found = {"coefficient": {}, "strength": {}}
+
+    def stacked(mask):
+        x = np.concatenate([rows["x"][pair][moving][mask] for pair in pairs]).astype(np.float64)
+        return x, np.tile(target[mask], len(pairs)), np.repeat(log_pair, int(mask.sum()))
+
+    for test, validation, train in _folds(fold[moving], n_folds):
+        k = int(fold[moving][test][0])
+        here = fold == k
+        x_train, y_train, c_train = stacked(train)
+        x_val, y_val, c_val = stacked(validation)
+        scaler = probes.fit_scaler(np.concatenate([x_train, x_val]))
+        x_train, x_val = probes.scale(x_train, scaler), probes.scale(x_val, scaler)
+        best = {}
+        for lam in grid:
+            weights, bias = probes.ridge_fit(x_train, y_train, lam)
+            error = float(np.mean((x_val @ weights[:, 0] + bias[0] - y_val) ** 2))
+            if "not told" not in best or error < best["not told"][0]:
+                best["not told"] = (error, lam)
+            weights, coefficient, bias = ridge_with_free(x_train, y_train, c_train, lam)
+            error = float(np.mean((x_val @ weights + coefficient * c_val + bias - y_val) ** 2))
+            if "told" not in best or error < best["told"][0]:
+                best["told"] = (error, lam)
+        x_fit = np.concatenate([x_train, x_val])
+        y_fit, c_fit = np.concatenate([y_train, y_val]), np.concatenate([c_train, c_val])
+        del x_train, x_val
+        plain, plain_bias = probes.ridge_fit(x_fit, y_fit, best["not told"][1])
+        weights, coefficient, bias = ridge_with_free(x_fit, y_fit, c_fit, best["told"][1])
+        del x_fit
+        for p, pair in enumerate(pairs):
+            shown = probes.scale(rows["x"][pair][here], scaler)
+            out[here, 0, p] = shown @ plain[:, 0] + plain_bias[0]
+            out[here, 1, p] = shown @ weights + coefficient * log_pair[p] + bias
+        found["coefficient"][str(k)] = float(coefficient)
+        found["strength"][str(k)] = {"not told": best["not told"][1], "told": best["told"][1]}
+    return out, found
+
+
+def joint_report(rows, fold, answers, found, n_boot=1000, seed=0):
+    """`joint_answers` scored as the test scores a readout, and on still rows.
+
+    On the moving rows, for each of the two readouts: the error in octaves at
+    every pair; the slope of the signed error against log2(pair / 6 frames);
+    the sensitivity (answer against label, within folds) at the pair of the
+    label; the share, slope / sensitivity.  On the still rows, if there are
+    any: moving against still as `still_report` gives it, at every pair."""
+    pairs = [pair for pair in PAIR_FRAMES if pair in rows["x"]]
+    if answers.shape[1:] != (len(JOINT), len(pairs)):
+        raise ValueError(f"answers are [rows, not told and told, pair shown]: got {answers.shape}")
+    still = np.asarray(rows["still"], dtype=bool) if "still" in rows else np.zeros(len(fold), dtype=bool)
+    target = np.full(len(still), np.nan)  # a still row has no label to be scored against
+    target[~still] = np.log2(np.hypot(rows["dx"][~still], rows["dy"][~still]))
+    scored = ~still & np.isfinite(answers).all(axis=(1, 2))
+    shift = np.log2(np.array(pairs, dtype=np.float64) / CANONICAL_FRAMES)
+    label = pairs.index(CANONICAL_FRAMES)
+    report = {
+        "pairs": pairs,
+        "rows": int(scored.sum()),
+        "videos": int(len(np.unique(rows["video"][scored]))),
+        "coefficient_by_fold": found["coefficient"],
+        "ridge_strength_by_fold": found["strength"],
+        "readout": {},
+    }
+    for j, name in enumerate(JOINT):
+        signed = answers[:, j].astype(np.float64) - target[:, None]
+        entry = _transfer(
+            signed, shift, answers[:, j, label].astype(np.float64), target, rows["video"], fold, scored, n_boot, seed
+        )
+        entry["error"] = {
+            str(pair): _video_mean(np.abs(signed[scored, p]), rows["video"][scored], n_boot, seed)
+            for p, pair in enumerate(pairs)
+        }
+        report["readout"][name] = entry
+    if still.any():
+        # `still_report` takes a readout per pair and the first frame twice: the two readouts go in its
+        # first two places and the rest is left empty
+        padded = np.full((len(still), len(pairs), len(pairs) + 1), np.nan, dtype=np.float64)
+        padded[:, : len(JOINT), : len(pairs)] = answers
+        whole = still_report(rows, padded, pairs=pairs, n_boot=n_boot, seed=seed)
+        report["counts"] = whole["counts"]
+        report["videos_needed"] = whole["videos_needed"]
+        for j, name in enumerate(JOINT):
+            part = whole["fitted"][str(pairs[j])]
+            report["readout"][name]["moving_against_still"] = {
+                key: part[key][: len(pairs)] for key in ("separation", "same_point", "ranked_above")
+            }
+    return report
+
+
+def format_joint(report):
+    """A report of `joint_report` as text."""
+
+    def cell(entry, signed=True):
+        if not entry.get("groups") or entry["value"] != entry["value"]:
+            return "n/a"
+        form = "+.2f" if signed else ".2f"
+        return f"{entry['value']:{form}} [{entry['low']:{form}}, {entry['high']:{form}}]"
+
+    pairs = report["pairs"]
+    lines = [
+        f"one readout fitted on the pairs {', '.join(str(pair) for pair in pairs)} together: "
+        f"{report['rows']} moving rows in {report['videos']} videos; error in octaves at each pair"
+    ]
+    for name in JOINT:
+        entry = report["readout"][name]
+        share = cell(entry["share"]) if entry["readable"] else "not read: the readout follows the label too little"
+        errors = ", ".join(f"{entry['error'][str(pair)]['value']:.2f}" for pair in pairs)
+        line = (
+            f"  {name + ' the pair:':19s} share {share}  slope {cell(entry['slope'])}  sensitivity "
+            f"{cell(entry['sensitivity'])}  error {errors}"
+        )
+        if name == "told":
+            values = list(report["coefficient_by_fold"].values())
+            if values:
+                line += f"  coefficient of log2 of the pair {min(values):+.2f} to {max(values):+.2f} over folds"
+        lines.append(line)
+    if "counts" in report:
+        for name in JOINT:
+            part = report["readout"][name]["moving_against_still"]
+            lines.append(
+                f"  {name + ' the pair:':19s} separation of moving from still, octaves: "
+                + " | ".join(cell(entry) for entry in part["separation"])
+            )
+            lines.append(
+                "      moving ranked above still, share: "
+                + " | ".join(cell(entry, signed=False) for entry in part["ranked_above"])
+            )
+        c = report["counts"]
+        if min(c["videos_with_still_rows"], c["videos_with_such_points"]) < report["videos_needed"]:
+            lines.append(f"  a comparison over fewer than {report['videos_needed']} videos is given and not read")
+    return "\n".join(lines)
+
+
+def format_told(report, title="alone"):
+    """A report of `told_at_the_readout` as text."""
+
+    def cell(entry):
+        if not entry.get("groups") or entry["value"] != entry["value"]:
+            return "n/a"
+        return f"{entry['value']:+.2f} [{entry['low']:+.2f}, {entry['high']:+.2f}]"
+
+    pairs = report["pairs"]
+    lines = [
+        f"{title}: {report['rows']} rows in {report['videos']} videos; the pair told to the readout, not to the "
+        "encoder. share: speed code 0, displacement code 1; error in octaves at "
+        f"{', '.join(str(pair) for pair in pairs)} frames"
+    ]
+    for fitted in pairs:
+        entry = report["fitted"][str(fitted)]
+        lines.append(f"  fitted at {fitted} frames: sensitivity {cell(entry['as scored']['sensitivity'])}")
+        for name in TOLD:
+            found = entry[name]
+            share = cell(found["share"]) if found["readable"] else "not read: the readout follows the label too little"
+            errors = ", ".join(f"{found['error'][str(tested)]['value']:.2f}" for tested in pairs)
+            line = f"      {name:13s} share {share}  slope {cell(found['slope'])}  error {errors}"
+            if name == "fitted offset":
+                used = [value for value in entry["coefficient"]["used_on_fold"].values() if value == value]
+                left = [value for value in entry["coefficient"]["left_in_fold"].values() if value == value]
+                if used:
+                    line += (
+                        f"  coefficient {min(used):+.2f} to {max(used):+.2f} over folds,"
+                        f" left in a fold {min(left):+.2f} to {max(left):+.2f}"
+                    )
+            lines.append(line)
+    lines.append(
+        "  each pair with the readout fitted at it: error "
+        + ", ".join(f"{report['own'][str(tested)]['value']:.2f}" for tested in pairs)
+    )
+    return "\n".join(lines)
+
+
+def format_separation_by_readout(report):
+    """A report of `separation_by_readout` as text."""
+
+    def row(values, signed=True):
+        form = "+.2f" if signed else ".2f"
+        return " | ".join(
+            f"{e['value']:{form}} [{e['low']:{form}}, {e['high']:{form}}]"
+            if e.get("groups") and e["value"] == e["value"]
+            else "n/a"
+            for e in values
+        )
+
+    c = report["counts"]
+    lines = [
+        f"moving against still, by the readout: {c['still_rows']} still rows in {c['videos_with_still_rows']} videos; "
+        f"shown {' | '.join(str(pair) for pair in report['pairs'])} frames apart. "
+        "Taking off a number that depends only on the pair shown changes none of these"
+    ]
+    for key, title in (
+        ("label_readout", f"the readout fitted at {CANONICAL_FRAMES} frames"),
+        ("own_readout", "the readout fitted at the pair shown"),
+    ):
+        part = report[key]
+        lines.append(f"  {title}: separation, octaves: {row(part['separation'])}")
+        lines.append(f"      same point moving and still, octaves: {row(part['same_point'])}")
+        lines.append(f"      moving ranked above still, share: {row(part['ranked_above'], signed=False)}")
+    if min(c["videos_with_still_rows"], c["videos_with_such_points"]) < report["videos_needed"]:
+        lines.append(f"  a comparison over fewer than {report['videos_needed']} videos is given and not read")
+    return "\n".join(lines)
+
+
 def format_table(report):
     """The numbers of a report as text, one layout after the other."""
 

@@ -935,6 +935,63 @@ def run_pointtrack_rows(args):
     return reports
 
 
+def run_pointtrack_told(args):
+    """R3 with the pair told to the readout and not to the encoder
+    (pointtrack.told_at_the_readout), from the rows a `pointtrack` or a
+    `pointtrack-still` run saved.  No encoder and no fit.  A `pointtrack-still`
+    file also gives moving against still for the readout fitted at the pair
+    shown (pointtrack.separation_by_readout).  Writes `..._told.json` beside
+    each file."""
+    reports = {}
+    n_pairs = len(pointtrack.PAIR_FRAMES)
+    for path in args.rows:
+        if not path.endswith("_rows.npz"):
+            raise SystemExit(f"{path}: expected the `_rows.npz` a `pointtrack` or a `pointtrack-still` run wrote")
+        with np.load(path) as saved:
+            arrays = {name: saved[name] for name in saved.files}
+        found = {}
+        if "answers" in arrays and "still" in arrays:  # `pointtrack-still`: lone tokens, moving rows and still ones
+            moving = ~arrays["still"].astype(bool)
+            found["alone"] = pointtrack.told_at_the_readout(
+                arrays["answers"][moving][:, :, :n_pairs],
+                np.log2(np.hypot(arrays["dx"][moving], arrays["dy"][moving])),
+                arrays["video"][moving],
+                arrays["fold"][moving],
+                seed=args.seed,
+            )
+            still = pointtrack.still_report(
+                {key: arrays[key] for key in ("video", "point", "still")}, arrays["answers"], seed=args.seed
+            )
+            found["moving_against_still"] = pointtrack.separation_by_readout(still)
+        else:
+            for layout in (*pointtrack.EVERY_LAYOUT, pointtrack.MOTION):
+                if f"{layout}_prediction" in arrays:
+                    found[layout] = pointtrack.told_at_the_readout(
+                        arrays[f"{layout}_prediction"],
+                        np.log2(np.hypot(arrays[f"{layout}_dx"], arrays[f"{layout}_dy"])),
+                        arrays[f"{layout}_video"],
+                        arrays[f"{layout}_fold"],
+                        seed=args.seed,
+                    )
+        if not found:
+            raise SystemExit(f"{path}: no answers of the test's readouts in it")
+        logger.info(f"=== {os.path.basename(path)}")
+        for name, part in found.items():
+            text = (
+                pointtrack.format_separation_by_readout(part)
+                if name == "moving_against_still"
+                else pointtrack.format_told(part, name)
+            )
+            for line in text.split("\n"):
+                logger.info(line)
+        out = path[: -len("_rows.npz")] + "_told.json"
+        with open(out, "w") as f:
+            json.dump(without_nan({"rows": os.path.abspath(path), "seed": args.seed, **found}), f, indent=2, allow_nan=False)
+        logger.info(f"wrote {out}")
+        reports[path] = found
+    return reports
+
+
 def run_pointtrack_still(args):
     """Moving against still, on the lone tokens of R3: the test's readouts,
     fitted on the moving labels as in the test, also answer the labels of
@@ -994,6 +1051,10 @@ def run_pointtrack_still(args):
     if args.frame_means:
         parts = pointtrack.frame_mean_parts(rows, seed=args.seed)
         report["between_pairs_parts"] = {key: parts[key] for key in ("frame_mean", "rest", "of_the_whole")}
+    joint = None
+    if args.joint:
+        joint, found = pointtrack.joint_answers(rows, row_fold)
+        report["joint"] = pointtrack.joint_report(rows, row_fold, joint, found, seed=args.seed)
     twice = pointtrack.TWICE
     if args.anchor == "last":
         twice = "last frame twice"
@@ -1005,11 +1066,16 @@ def run_pointtrack_still(args):
     if args.frame_means:
         for line in pointtrack.format_frame_mean_parts(report["between_pairs_parts"], twice).split("\n"):
             logger.info(line)
+    if args.joint:
+        for line in pointtrack.format_joint(report["joint"]).split("\n"):
+            logger.info(line)
     if args.anchor == "last":
         stem += "_anchorlast"
     stem += "_still"
     if args.frame_means:
         stem += "_framemeans"
+    if args.joint:
+        stem += "_joint"
     if args.every > 1:
         stem += f"_every{args.every}"
     if args.max_videos:
@@ -1022,6 +1088,7 @@ def run_pointtrack_still(args):
         videos=np.array(collected["videos"]),
         fold=row_fold.astype(np.int8),
         answers=answers,  # [rows, fitted pair, each pair and then the first frame twice], log2 px
+        **({"joint_answers": joint} if joint is not None else {}),  # [rows, not told and told, pair shown], log2 px
         **{key: rows[key] for key in ("video", "point", "frame", "dx", "dy", "still")},
     )
     return report
@@ -1766,6 +1833,12 @@ def build_parser():
         action="store_true",
         help="also split the distance between pairs into the part every token of a frame shares and the rest",
     )
+    p.add_argument(
+        "--joint",
+        action="store_true",
+        help="also fit one readout on the four pairs together, not told the pair and told it (log2 of the pair as "
+        "an input that is not penalised), and score both on the moving and on the still rows",
+    )
     p.set_defaults(fn=run_pointtrack_still)
 
     p = sub.add_parser("pointtrack-figure", help="one frame of R3 for a figure: the readout's answer on every token")
@@ -1795,6 +1868,13 @@ def build_parser():
     p.add_argument("--bins", type=int, default=pointtrack.MOTION_BINS, help="parts the rows of a pair are split into")
     p.add_argument("--seed", type=int, default=0)
     p.set_defaults(fn=run_pointtrack_rows)
+
+    p = sub.add_parser(
+        "pointtrack-told", help="R3 with the pair told to the readout, not to the encoder, from saved rows: no encoder"
+    )
+    p.add_argument("rows", nargs="+", help="the `_rows.npz` files of `pointtrack` or `pointtrack-still` runs")
+    p.add_argument("--seed", type=int, default=0)
+    p.set_defaults(fn=run_pointtrack_told)
 
     p = sub.add_parser("reference", help="R3 for a perfect code of displacement and of speed: no encoder")
     p.add_argument(

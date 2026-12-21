@@ -3294,6 +3294,191 @@ tokens a user of the encoder is given. The first 40 videos are the
 ones the stop rule read. One seed. The readings on the way that the
 predictions were written after are of the tokens only.
 
+### 2026-12-21, later: the interval told to the readout and not to the encoder (objection 7), with predictions before any run
+
+**Why.** Objection 7 of the hostile review, and the first gap an
+outside review of 2026-12-21 named: someone who has the released
+encoder and knows the frame interval can correct for it after the
+encoder, with no training. The paper says this was not compared.
+Until it is, a share near 0 for `w14` against 0.8 to 1.0 for the
+released encoder does not show that training was needed.
+
+**What is compared.** Lone token, the point-track test of §11 as it
+was run, RoboTAP first. Four things a consumer of a released encoder
+can do, from the least they need to know to the most:
+
+| Name | What it does | What it needs beyond the test's one readout |
+|---|---|---|
+| offset | takes log2(pair / fitted pair) off the answer | the interval |
+| fitted offset | takes that logarithm times one coefficient off | the interval, and video at several intervals with no labels |
+| told | one readout fitted on the four pairs together with log2 of the pair as an input that is not penalised | the interval, and labels at every interval |
+| own | a readout fitted at each pair | labels at every interval |
+
+and one that is told nothing: **not told**, one readout fitted on the
+four pairs together on the tokens alone. `w14` is given the same five.
+
+- **offset.** A perfect displacement readout is off by exactly that
+  logarithm, so this is the correction with nothing fitted. The slope
+  falls by exactly 1 and the sensitivity is unchanged, so the share
+  falls by 1 / sensitivity.
+- **fitted offset.** The coefficient used on a fold is how far the
+  answers of the other folds' readouts move per octave of the pair on
+  their own held-out rows. No label enters it: a row has one label at
+  every pair, so the slope of the answers is the slope of the errors.
+- **told.** Ridge on the stacked rows (every label four times, once
+  with the token of each pair), strength chosen on the validation fold
+  as in the test, the coefficient of log2(pair / 6) and the intercept
+  free (`pointtrack.ridge_with_free`).
+- **Moving against still.** A number taken off that depends only on
+  the pair moves the answers on moving and on still points alike, so
+  the offset and the fitted offset cannot change the separation of
+  check 4 or the ranking. What someone who knows the pair can do there
+  is use the readout fitted at the pair shown, or the joint readouts;
+  those are given.
+
+**What cannot be a finding, found while building.** The fitted
+offset's slope over all folds is 0 by arithmetic when the folds hold
+the same number of rows (each fold's own slope is taken off once by
+the others together), and the told readout's coefficient is fitted to
+leave no slope on the rows it is fitted on. So "share near 0" for
+either is reported and not counted. What is measured for them: what
+one coefficient leaves in a fold it was not measured on
+(`left_in_fold`), the error in octaves at each pair, and moving
+against still.
+
+**Code.** `run pointtrack-told <_rows.npz ...>`: no encoder, no fit,
+from the answers every `pointtrack` run has saved since 2026-12-14
+(`{layout}_prediction`) and every `pointtrack-still` run (`answers`);
+gives as scored, offset, fitted offset and own for each layout in the
+file, and from a still file the separation for the readout fitted at 6
+frames and for the one fitted at the pair shown
+(`pointtrack.told_at_the_readout`, `separation_by_readout`). `run
+pointtrack-still --joint`: an encoder pass, then the two joint
+readouts on the moving and the still rows
+(`pointtrack.joint_answers`, `joint_report`); writes under its own
+name and changes nothing else in the report.
+
+**What is run.**
+- No GPU: `pointtrack-told` on the saved rows of the lone-token runs
+  on RoboTAP and DAVIS and of the still runs on RoboTAP, for Meta's
+  ViT-B, `w12`, `w9`, `w14` at epoch 90 and its seeds, Meta's ViT-L
+  and LeVJEPA's ViT-L. "As scored" must give back the scored slope,
+  sensitivity and share of each file: the check that the right file
+  was read.
+- GPU, after the two chains now running end: `pointtrack-still
+  --joint` on RoboTAP at every 12th frame for Meta's ViT-B and `w14`
+  at epoch 90, as check 4 was run. Its duration is not measured.
+
+**What is already known, and seen before these were written.** On
+RoboTAP the sensitivity at 1, 2, 4, 6 frames is 0.38, 0.49, 0.68, 0.79
+for Meta and 0.42, 0.54, 0.71, 0.80 for `w14` at epoch 90; the share
+0.91, 0.98, 0.84, 0.81 and −0.19, −0.17, −0.10, +0.10. On DAVIS the
+6-frame readout at 1 frame is off by 1.41 octaves for Meta and 0.76
+for `w14`, and the readout fitted at 1 frame by 0.84 and 0.73. On
+RoboTAP the separation shown 1 apart with the 6-frame readout is 0.56
+for Meta and 1.60 for `w14`, and from 6 apart to 1 the separation of
+the readout fitted at 1 frame changes by −0.76 for Meta and +0.15 for
+`w14`; its level was never printed. So two lines below are arithmetic
+and are checks, not predictions: with the 6-frame readout the offset
+puts Meta's share at 0.81 − 1 / 0.79 = −0.46 and `w14`'s at
+0.10 − 1 / 0.80 = −1.15.
+
+**Predictions, written before `pointtrack-told` or `--joint` was run
+on any encoder's rows.** RoboTAP, lone token, Meta's ViT-B against
+`w14` at epoch 90; errors are means over videos, in octaves.
+17. **One coefficient carries over between videos.** Meta, 6-frame
+   readout: what the coefficient leaves in a fold is within ±0.08 in
+   each of the five. (Near 8 in 10. The coefficient itself is the
+   scored slope, 0.81 × 0.79 = 0.64 over all rows, and is not a
+   prediction.)
+18. **Nothing fitted is not enough.** Meta, 6-frame readout at 1
+   frame: the error after the offset is at least 0.10 above the error
+   after the fitted offset. (Near 7 in 10.)
+19. **The fitted offset does about as well as labels at that pair.**
+   Meta, 6-frame readout at 1 frame: the error after the fitted offset
+   is within 0.15 of the error of the readout fitted at 1 frame.
+   (Near 6 in 10.)
+20. **And not as well as `w14` with nothing taken off.** At 1 frame
+   with the 6-frame readout, Meta after the fitted offset is off by at
+   least 0.05 more than `w14` as scored. (Near 6 in 10. The least
+   sure of these: on DAVIS the two own readouts are 0.11 apart.)
+21. **On still points knowing the pair helps less.** Meta, shown 1
+   apart, the readout fitted at 1 frame: separation 0.7 to 1.4
+   octaves, at least 0.2 under `w14`'s with the 6-frame readout
+   (1.60), and moving ranked above still at least 0.03 under `w14`'s
+   (0.88). (Near 6 in 10.)
+22. **Not told, the tokens decide.** The joint readout not told the
+   pair: share 0.5 or more for Meta and within ±0.3 for `w14`; at 1
+   frame Meta's error is at least 0.2 above its told readout's and
+   `w14`'s within 0.1 of its told readout's. (Near 8 in 10.)
+23. **Told, the released encoder is read at every pair.** The joint
+   readout told the pair: Meta's error at each pair within 0.10 of
+   the readout fitted at that pair; its coefficient −0.9 to −0.4 in
+   every fold and `w14`'s −0.25 to +0.25. (Near 6 in 10.)
+24. **Told, still not level on still points.** Shown 1 apart, the
+   told readout: Meta's separation at least 0.2 under `w14`'s. (Near
+   5 in 10: a readout fitted on all four pairs is free to weigh what
+   holds across them, and I do not know what that does to Meta.)
+
+**The rule for what the paper says, fixed now.**
+- The baseline goes into the point-track table as rows for Meta and
+  for `w14` whatever it shows, and "the readout baseline was not
+  compared" leaves the limitations.
+- Meta after the fitted offset, or told, is within 0.05 of `w14` as
+  scored on the error at every pair, **and** within 0.2 of `w14` on
+  the separation shown 1 apart with the best of its readouts: the
+  paper says that on this test a readout told the interval does on
+  the released encoder what training did, and the claim for `w14` is
+  cut to what is left: one readout fitted at one interval, used at
+  the others with the interval told to nobody and no labels there.
+  The abstract and the point-track paragraph are changed to say so.
+- It ties on the error and not on the separation: both are given.
+  "Told the interval, a readout on the released encoder matches `w14`
+  on points that move; it does not tell moving from still at a short
+  interval as `w14` does."
+- It ties on neither: the baseline is given as weaker, with its
+  numbers, and nothing else in the paper changes.
+- 17 fails (a fold is left with more than ±0.08): the fitted offset
+  is given per fold and is not called a correction a consumer could
+  make from other videos.
+- Not said in any case: that the released encoder "encodes time" once
+  told; that `w14` is better because its share is lower than a
+  baseline's whose share is 0 by construction.
+
+**Checks on the code before any run.** `as scored` gives back
+`analyse`'s slope, sensitivity, share, their intervals and every
+error, and `own` its diagonal; the offset takes exactly 1 off the
+slope and nothing off the sensitivity; a displacement code is put
+right by the fitted offset and overshot by the offset, a speed code is
+left alone by the first and put wrong by the second; the coefficient
+of a fold comes from the other folds pooled row by row and from no
+label, with a fold made different from the rest (its own slope left
+at −0.6 while the slope over all folds is 0); rows no readout answered
+are left out, other shapes refused, a lone fold given nothing;
+`ridge_with_free` against a direct solve of the whole system at three
+strengths; the joint readouts on a displacement and a speed code;
+that they are fitted on the moving rows of the other folds and on
+nothing of the fold answered (its labels, its tokens, the still rows'
+tokens and labels changed in turn); that the told readout is told the
+pair shown; moving against still equal to `still_report` on the same
+answers; the sensitivity read at 6 frames; both commands whole on
+stand-ins (no encoder loaded by `pointtrack-told`; `--joint` adds one
+key and one array and changes no other number or file). 14 tests in
+`tests/probes/test_pointtrack.py`. **53 planted faults: 51 made a
+test fail at once; 2 did not (the sensitivity of a joint readout read
+at the wrong pair; still rows that move a little counted as rows of
+the test) and did after a test was added for each; all 53 fail a test
+on the code as committed.** `tests/rate_views` and `tests/probes`:
+583 passed, 1 skipped.
+
+**Limits.** Every readout is linear. The interval told is the true
+one, in frames, at RoboTAP's nominal 24 a second. One coefficient
+serves every row; a correction that depends on the answer was not
+tried. The fitted offset needs the same video at several intervals,
+which a consumer can make by dropping frames, not by adding them. The
+joint readouts are from one encoder pass on one set of videos and one
+seed of the folds. Nothing here is a task.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)

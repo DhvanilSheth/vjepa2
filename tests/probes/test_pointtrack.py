@@ -3206,5 +3206,487 @@ class BetweenPairs(unittest.TestCase):
         self.assertIn(pointtrack.TWICE, pointtrack.format_between_pairs(pointtrack.between_pairs(rows)))
 
 
+# --------------------------------------------------------------------------- #
+# the pair told to the readout and not to the encoder
+# --------------------------------------------------------------------------- #
+
+
+def _answers(moves, follows=0.8, n_videos=20, per_video=40, noise=0.0, seed=0):
+    """Answers [rows, fitted pair, tested pair] of readouts that follow the
+    label by `follows` and move by `moves` octaves per octave of the pair
+    (a number, or one per fold), with the label, the video and the fold of
+    every row.  Folds hold the same number of rows."""
+    rng = np.random.default_rng(seed)
+    video = np.repeat(np.arange(n_videos), per_video)
+    fold = video % pointtrack.N_FOLDS
+    target = rng.uniform(1.0, 6.0, n_videos)[video] + rng.normal(0, 0.7, len(video))
+    per_fold = np.broadcast_to(np.asarray(moves, dtype=np.float64), (pointtrack.N_FOLDS,))
+    shift = np.log2(PAIRS[None, :] / PAIRS[:, None])  # [fitted, tested]
+    answers = 3.0 + follows * (target[:, None, None] - 3.0) + per_fold[fold][:, None, None] * shift[None]
+    return answers + noise * rng.normal(size=answers.shape), target, video, fold
+
+
+def _told(answers, target, video, fold, **kw):
+    return pointtrack.told_at_the_readout(answers, target, video, fold, n_boot=200, **kw)
+
+
+class ToldAtTheReadout(unittest.TestCase):
+    def test_as_scored_is_the_test_as_it_was_run(self):
+        rows, fold = _rows("displacement", noise=0.6)
+        report, prediction = _analyse(rows, fold)
+        target = np.log2(np.hypot(rows["dx"], rows["dy"]))
+        told = pointtrack.told_at_the_readout(prediction, target, rows["video"], fold, n_boot=300)
+        for key in ("rows", "videos", "pairs"):
+            self.assertEqual(told[key], report[key])
+        for q, fitted in enumerate(report["pairs"]):
+            mine, theirs = told["fitted"][str(fitted)]["as scored"], report["readout"][str(fitted)]
+            for name in ("slope", "sensitivity", "share"):
+                for key in ("value", "low", "high"):
+                    self.assertAlmostEqual(mine[name][key], theirs[name][key], places=4, msg=(fitted, name, key))
+            self.assertEqual(mine["readable"], theirs["readable"])
+            for tested in report["pairs"]:
+                self.assertAlmostEqual(
+                    mine["error"][str(tested)]["value"], report["error"][str(fitted)][str(tested)]["value"], places=4
+                )
+            # each pair with its own readout: the diagonal, not a row or a column of it
+            self.assertAlmostEqual(
+                told["own"][str(fitted)]["value"], report["error"][str(fitted)][str(fitted)]["value"], places=4
+            )
+        errors = [told["own"][str(pair)]["value"] for pair in report["pairs"]]
+        self.assertLess(max(errors), 0.6)
+        self.assertGreater(told["fitted"]["6"]["as scored"]["error"]["1"]["value"], 1.5)
+
+    def test_the_offset_takes_one_off_the_slope_and_nothing_off_the_sensitivity(self):
+        told = _told(*_answers(0.7, noise=0.3))
+        for fitted in ("1", "2", "4", "6"):
+            scored, offset = told["fitted"][fitted]["as scored"], told["fitted"][fitted]["offset"]
+            for key in ("value", "low", "high"):
+                self.assertAlmostEqual(offset["slope"][key], scored["slope"][key] - 1.0, places=9)
+                self.assertAlmostEqual(offset["sensitivity"][key], scored["sensitivity"][key], places=12)
+                self.assertAlmostEqual(
+                    told["fitted"][fitted]["fitted offset"]["sensitivity"][key], scored["sensitivity"][key], places=12
+                )
+            self.assertAlmostEqual(
+                offset["share"]["value"], scored["share"]["value"] - 1.0 / scored["sensitivity"]["value"], places=9
+            )
+            # at the readout's own pair nothing is taken off
+            for name in pointtrack.TOLD:
+                self.assertAlmostEqual(
+                    told["fitted"][fitted][name]["error"][fitted]["value"], scored["error"][fitted]["value"], places=12
+                )
+
+    def test_a_displacement_code_is_put_right_and_a_speed_code_is_left_as_it_was(self):
+        displacement, speed = _told(*_answers(0.8)), _told(*_answers(0.0))
+        for fitted in ("1", "2", "4", "6"):
+            d, s = displacement["fitted"][fitted], speed["fitted"][fitted]
+            self.assertAlmostEqual(d["as scored"]["share"]["value"], 1.0, places=9)
+            self.assertAlmostEqual(d["offset"]["share"]["value"], 1.0 - 1.0 / 0.8, places=9)  # too much is taken off
+            self.assertAlmostEqual(d["fitted offset"]["share"]["value"], 0.0, places=9)
+            self.assertAlmostEqual(s["as scored"]["share"]["value"], 0.0, places=9)
+            self.assertAlmostEqual(s["offset"]["share"]["value"], -1.0 / 0.8, places=9)  # put wrong by the offset
+            self.assertAlmostEqual(s["fitted offset"]["share"]["value"], 0.0, places=9)
+            for k in range(pointtrack.N_FOLDS):
+                self.assertAlmostEqual(d["coefficient"]["used_on_fold"][str(k)], 0.8, places=9)
+                self.assertAlmostEqual(s["coefficient"]["used_on_fold"][str(k)], 0.0, places=9)
+                self.assertAlmostEqual(d["coefficient"]["left_in_fold"][str(k)], 0.0, places=9)
+            for tested in ("1", "2", "4", "6"):
+                at_own = d["as scored"]["error"][fitted]["value"]
+                self.assertAlmostEqual(d["fitted offset"]["error"][tested]["value"], at_own, places=9)
+                self.assertAlmostEqual(s["as scored"]["error"][tested]["value"], at_own, places=9)
+                if tested != fitted:
+                    self.assertGreater(d["as scored"]["error"][tested]["value"], at_own + 0.02)
+                    self.assertGreater(s["offset"]["error"][tested]["value"], at_own + 0.02)
+        for fitted, tested in (("6", "1"), ("1", "6")):  # the pairs farthest apart are put wrong by the most
+            at_own = displacement["fitted"][fitted]["as scored"]["error"][fitted]["value"]
+            self.assertGreater(displacement["fitted"][fitted]["as scored"]["error"][tested]["value"], at_own + 1.0)
+            self.assertGreater(speed["fitted"][fitted]["offset"]["error"][tested]["value"], at_own + 1.5)
+        # the offset is of the logarithm of the pair over the FITTED pair: the readout of 6 frames at 1 is too low
+        self.assertAlmostEqual(displacement["fitted"]["6"]["as scored"]["slope"]["value"], 0.8, places=9)
+        at_one = displacement["fitted"]["6"]["as scored"]["error"]["1"]["value"]
+        self.assertAlmostEqual(at_one, 0.8 * np.log2(6.0), delta=0.6)
+
+    def test_the_coefficient_of_a_fold_is_from_the_other_folds_and_from_no_label(self):
+        moves = [0.2, 0.8, 0.8, 0.8, 0.8]
+        answers, target, video, fold = _answers(moves)
+        told = _told(answers, target, video, fold)
+        for fitted in ("1", "6"):
+            found = told["fitted"][fitted]["coefficient"]
+            for k in range(5):
+                self.assertAlmostEqual(found["of_fold"][str(k)], moves[k], places=9)
+            self.assertAlmostEqual(found["used_on_fold"]["0"], 0.8, places=9)  # its own 0.2 is not in it
+            for k in range(1, 5):
+                self.assertAlmostEqual(found["used_on_fold"][str(k)], (0.2 + 3 * 0.8) / 4, places=9)
+            self.assertAlmostEqual(found["left_in_fold"]["0"], 0.2 - 0.8, places=9)
+            self.assertAlmostEqual(found["left_in_fold"]["3"], 0.8 - 0.65, places=9)
+            self.assertAlmostEqual(found["all_rows"], np.mean(moves), places=9)
+            # over all folds the slope left is 0 by arithmetic, though no fold is put right: it is not a finding
+            self.assertAlmostEqual(told["fitted"][fitted]["fitted offset"]["slope"]["value"], 0.0, places=9)
+        # the rows of fold 0 are in fact left wrong by 0.6 octaves an octave
+        only = fold == 0
+        left = answers[only, 3] - 0.8 * np.log2(PAIRS / 6.0)[None, :] - target[only, None]
+        centred = np.log2(PAIRS / 6.0) - np.log2(PAIRS / 6.0).mean()
+        self.assertAlmostEqual(float((left * centred).sum() / (only.sum() * (centred**2).sum())), -0.6, places=9)
+        # no label enters the coefficient
+        other = _told(answers, target[::-1].copy(), video, fold)
+        for fitted in ("1", "6"):
+            self.assertEqual(other["fitted"][fitted]["coefficient"], told["fitted"][fitted]["coefficient"])
+        # folds of unequal size: the others are pooled row by row, not fold by fold
+        keep = (fold != 1) | (video < 10)
+        fewer = _told(answers[keep], target[keep], video[keep], fold[keep])
+        n = {k: int((fold[keep] == k).sum()) for k in range(5)}
+        pooled = sum(n[k] * moves[k] for k in range(1, 5)) / sum(n[k] for k in range(1, 5))
+        self.assertAlmostEqual(fewer["fitted"]["6"]["coefficient"]["used_on_fold"]["0"], pooled, places=9)
+        without_two = sum(n[k] * moves[k] for k in (0, 1, 3, 4)) / sum(n[k] for k in (0, 1, 3, 4))
+        self.assertAlmostEqual(fewer["fitted"]["6"]["coefficient"]["used_on_fold"]["2"], without_two, places=9)
+        self.assertNotAlmostEqual(without_two, (0.2 + 3 * 0.8) / 4, places=3)
+
+    def test_rows_no_readout_answered_are_left_out_and_other_shapes_are_refused(self):
+        answers, target, video, fold = _answers(0.5, noise=0.2)
+        whole = _told(answers, target, video, fold)
+        holed = answers.copy()
+        holed[video == 3, 2, 1] = np.nan  # one cell of a row is enough to leave the row out
+        part = _told(holed, target, video, fold)
+        keep = video != 3
+        same = _told(answers[keep], target[keep], video[keep], fold[keep])
+        self.assertEqual(part["rows"], int(keep.sum()))
+        self.assertEqual(part["videos"], whole["videos"] - 1)
+        for name in pointtrack.TOLD:
+            self.assertEqual(part["fitted"]["4"][name], same["fitted"]["4"][name])
+        self.assertEqual(part["fitted"]["4"]["coefficient"], same["fitted"]["4"]["coefficient"])
+        self.assertEqual(part["own"], same["own"])
+        with self.assertRaisesRegex(ValueError, "fitted pair, tested pair"):
+            _told(answers[:, :3], target, video, fold)
+        with self.assertRaisesRegex(ValueError, "fitted pair, tested pair"):
+            _told(answers[:, :, :3], target, video, fold)
+        with self.assertRaisesRegex(ValueError, "fitted pair, tested pair"):
+            _told(answers[:-1], target, video, fold)
+        # one fold alone has no other fold to take a coefficient from: nothing is invented
+        alone = fold == 0
+        single = _told(answers[alone], target[alone], video[alone], fold[alone])
+        self.assertEqual(single["fitted"]["6"]["fitted offset"]["slope"]["groups"], 0)
+        self.assertFalse(single["fitted"]["6"]["fitted offset"]["readable"])
+        self.assertTrue(np.isnan(single["fitted"]["6"]["coefficient"]["used_on_fold"]["0"]))
+        self.assertAlmostEqual(single["fitted"]["6"]["as scored"]["slope"]["value"], 0.5, delta=0.05)
+
+    def test_moving_against_still_is_given_for_the_readout_of_the_label_and_for_that_of_the_pair_shown(self):
+        rows, answers, moving_table, still_table, _ = _still_table()
+        still = pointtrack.still_report(rows, answers, n_boot=100)
+        found = pointtrack.separation_by_readout(still)
+        self.assertEqual(found["pairs"], [1, 2, 4, 6])
+        self.assertEqual(found["counts"], still["counts"])
+        at_label = list(pointtrack.PAIR_FRAMES).index(pointtrack.CANONICAL_FRAMES)
+        for name in ("separation", "same_point", "ranked_above"):
+            for p, pair in enumerate(pointtrack.PAIR_FRAMES):
+                self.assertEqual(found["label_readout"][name][p], still["fitted"]["6"][name][p])
+                self.assertEqual(found["own_readout"][name][p], still["fitted"][str(pair)][name][p])
+            self.assertEqual(len(found["own_readout"][name]), 4)  # the first frame twice is no pair
+            self.assertEqual(found["own_readout"][name][at_label], found["label_readout"][name][at_label])
+        # the tables differ in every cell, so a wrong cell is a wrong number
+        for p in range(3):
+            wanted = moving_table[p, p] - still_table[p, p]
+            self.assertAlmostEqual(found["own_readout"]["separation"][p]["value"], wanted, delta=0.45)
+            of_label = found["label_readout"]["separation"][p]["value"]
+            self.assertNotAlmostEqual(found["own_readout"]["separation"][p]["value"], of_label, places=2)
+        # a number taken off that depends on the readout and the pair shown, and on nothing else, changes none of it
+        shifted = answers + np.random.default_rng(1).normal(0, 2.0, answers.shape[1:]).astype(np.float32)[None]
+        again = pointtrack.separation_by_readout(pointtrack.still_report(rows, shifted, n_boot=100))
+        for key in ("label_readout", "own_readout"):
+            for name in ("separation", "same_point", "ranked_above"):
+                for a, b in zip(found[key][name], again[key][name]):
+                    self.assertAlmostEqual(a["value"], b["value"], places=4)
+
+    def test_the_text_says_what_was_taken_off_and_what_is_not_read(self):
+        told = _told(*_answers([0.2, 0.8, 0.8, 0.8, 0.8]))
+        lines = pointtrack.format_told(told, "past").split("\n")
+        self.assertEqual(len(lines), 1 + 4 * 4 + 1)
+        self.assertTrue(lines[0].startswith("past: 800 rows in 20 videos"))
+        self.assertTrue(lines[1].startswith("  fitted at 1 frames: sensitivity +0.8"))
+        self.assertEqual([line.split()[0] for line in lines[2:5]], ["as", "offset", "fitted"])
+        self.assertIn("left in a fold -0.60 to +0.15", lines[4])
+        self.assertIn("coefficient +0.65 to +0.80 over folds", lines[4])
+        self.assertNotIn("coefficient", lines[3])
+        self.assertTrue(lines[-1].startswith("  each pair with the readout fitted at it: error "))
+        self.assertEqual(len(lines[-1].split("error ")[1].split(", ")), 4)
+        # a readout that follows the label too little has no share to give
+        flat = _told(*_answers(0.5, follows=0.05, noise=0.1))
+        self.assertIn("not read", pointtrack.format_told(flat))
+        rows, answers, _, _, _ = _still_table()
+        text = pointtrack.format_separation_by_readout(
+            pointtrack.separation_by_readout(pointtrack.still_report(rows, answers, n_boot=100))
+        ).split("\n")
+        self.assertIn("shown 1 | 2 | 4 | 6 frames apart", text[0])
+        self.assertTrue(text[1].startswith("  the readout fitted at 6 frames: separation, octaves: "))
+        self.assertTrue(text[4].startswith("  the readout fitted at the pair shown: separation, octaves: "))
+        self.assertEqual(text[1].count("|"), 3)
+        self.assertEqual(len(text), 7)
+
+    def test_the_command_reads_the_files_of_both_runs_and_runs_no_encoder(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            data = _with_still_points(_moving_patch_file(n_frames=60))
+            report = Command._run(self, root, data=data, size="64")
+            Command._still(self, root)
+            test_file = str(root / "out" / "g0_pointtrack_run_latest_rows.npz")
+            still_file = str(root / "out" / "g0_pointtrack_run_latest_still_rows.npz")
+
+            def refuse(*a, **k):
+                raise AssertionError("no encoder is loaded by this command")
+
+            with mock.patch.object(run, "load_encoder", refuse):
+                found = run.main(["pointtrack-told", test_file, still_file])
+            self.assertEqual(sorted(found), sorted([test_file, still_file]))
+            self.assertEqual(sorted(found[test_file]), ["alone", "alone_motion", "clip"])
+            self.assertEqual(sorted(found[still_file]), ["alone", "moving_against_still"])
+            for layout in ("alone", "clip", "alone_motion"):
+                for fitted in ("1", "2", "4", "6"):
+                    mine = found[test_file][layout]["fitted"][fitted]["as scored"]
+                    theirs = report[layout]["readout"][fitted]
+                    self.assertAlmostEqual(mine["slope"]["value"], theirs["slope"]["value"], places=4)
+                    np.testing.assert_allclose(
+                        mine["sensitivity"]["value"], theirs["sensitivity"]["value"], atol=1e-4, equal_nan=True
+                    )
+            # the still run fits the same readouts on the same moving rows: the two files give one answer
+            for fitted in ("1", "6"):
+                a = found[test_file]["alone"]["fitted"][fitted]
+                b = found[still_file]["alone"]["fitted"][fitted]
+                for name in pointtrack.TOLD:
+                    self.assertAlmostEqual(a[name]["slope"]["value"], b[name]["slope"]["value"], places=4)
+                self.assertAlmostEqual(a["coefficient"]["all_rows"], b["coefficient"]["all_rows"], places=4)
+            self.assertEqual(found[still_file]["alone"]["rows"], found[test_file]["alone"]["rows"])
+            for path in (test_file, still_file):
+                with open(path[: -len("_rows.npz")] + "_told.json") as handle:
+                    written = json.load(handle)
+                self.assertEqual(written["rows"], os.path.abspath(path))
+                self.assertEqual(sorted(k for k in written if k not in ("rows", "seed")), sorted(found[path]))
+            with open(still_file[: -len("_rows.npz")] + "_told.json") as handle:
+                written = json.load(handle)["moving_against_still"]
+            with open(still_file[: -len("_rows.npz")] + ".json") as handle:
+                still = json.load(handle)
+            for p, pair in enumerate((1, 2, 4, 6)):
+                for key, fitted in (("label_readout", "6"), ("own_readout", str(pair))):
+                    a = written[key]["separation"][p]["value"]
+                    b = still["fitted"][fitted]["separation"][p]["value"]
+                    self.assertTrue(a == b or abs(a - b) < 1e-5, (key, pair, a, b))
+            # a still row that moves a little has a label, and is still no row of the test
+            rows, fold = _rows("displacement", noise=0.4)
+            _, prediction = _analyse(rows, fold)
+            quiet = np.arange(len(fold)) % 5 == 0
+            made = str(root / "out" / "made_still_rows.npz")
+            np.savez_compressed(
+                made,
+                fold=fold.astype(np.int8),
+                answers=np.concatenate([prediction, prediction[:, :, :1]], axis=2).astype(np.float32),
+                still=quiet,
+                dx=np.where(quiet, 0.3, rows["dx"]),
+                dy=np.where(quiet, 0.0, rows["dy"]),
+                **{key: rows[key] for key in ("video", "point", "frame")},
+            )
+            of_made = run.main(["pointtrack-told", made])[made]["alone"]
+            self.assertEqual(of_made["rows"], int((~quiet).sum()))
+            direct = pointtrack.told_at_the_readout(
+                prediction[~quiet],
+                np.log2(np.hypot(rows["dx"], rows["dy"]))[~quiet],
+                rows["video"][~quiet],
+                fold[~quiet],
+            )
+            self.assertEqual(of_made["fitted"]["6"]["as scored"]["slope"], direct["fitted"]["6"]["as scored"]["slope"])
+            with self.assertRaisesRegex(SystemExit, "_rows.npz"):
+                run.main(["pointtrack-told", still_file[: -len("_rows.npz")] + ".json"])
+            np.savez_compressed(root / "out" / "other_rows.npz", something=np.zeros(3))
+            with self.assertRaisesRegex(SystemExit, "no answers"):
+                run.main(["pointtrack-told", str(root / "out" / "other_rows.npz")])
+
+
+# --------------------------------------------------------------------------- #
+# one readout for every pair, told the pair or not
+# --------------------------------------------------------------------------- #
+
+
+def _joint(rows, fold):
+    answers, found = pointtrack.joint_answers(rows, fold)
+    return answers, found, pointtrack.joint_report(rows, fold, answers, found, n_boot=200)
+
+
+class OneReadoutForEveryPair(unittest.TestCase):
+    def test_the_free_coefficient_is_not_penalised_and_the_weights_are(self):
+        rng = np.random.default_rng(0)
+        n, d = 300, 7
+        x = rng.normal(size=(n, d))
+        free = rng.normal(size=n) + 0.5 * x[:, 0]  # not at right angles to the features
+        y = x @ rng.normal(size=d) + 0.7 * free + 2.0 + 0.3 * rng.normal(size=n)
+        for lam in (0.0, 0.3, 30.0):
+            weights, coefficient, bias = pointtrack.ridge_with_free(x, y, free, lam)
+            together = np.column_stack([x, free, np.ones(n)])
+            penalty = np.diag([lam * n] * d + [0.0, 0.0])
+            direct = np.linalg.solve(together.T @ together + penalty, together.T @ y)
+            np.testing.assert_allclose(np.concatenate([weights, [coefficient, bias]]), direct, atol=1e-9)
+        # with a penalty that leaves the features nothing, the free input still takes all it can
+        weights, coefficient, bias = pointtrack.ridge_with_free(x, y, free, 1e9)
+        self.assertLess(np.abs(weights).max(), 1e-6)
+        centred = free - free.mean()
+        self.assertAlmostEqual(coefficient, float(centred @ (y - y.mean()) / (centred @ centred)), places=5)
+        self.assertAlmostEqual(bias, float(y.mean() - coefficient * free.mean()), places=5)
+        with self.assertRaisesRegex(ValueError, "same on every row"):
+            pointtrack.ridge_with_free(x, y, np.ones(n), 0.3)
+
+    def test_told_the_pair_a_displacement_code_is_read_at_every_pair_and_a_speed_code_needs_no_telling(self):
+        rows, fold = _rows("displacement", noise=0.4)
+        answers, found, report = _joint(rows, fold)
+        self.assertEqual(answers.shape, (1200, 2, 4))
+        self.assertTrue(np.isfinite(answers).all())
+        blind, told = report["readout"]["not told"], report["readout"]["told"]
+        self.assertAlmostEqual(blind["share"]["value"], 1.0, delta=0.15)
+        self.assertGreater(blind["slope"]["value"], 0.4)
+        self.assertAlmostEqual(told["slope"]["value"], 0.0, delta=0.03)
+        self.assertGreater(told["sensitivity"]["value"], blind["sensitivity"]["value"] + 0.2)
+        for pair in ("1", "2", "4", "6"):
+            self.assertLess(told["error"][pair]["value"], 0.4)
+            self.assertGreater(blind["error"][pair]["value"], told["error"][pair]["value"] + 0.15)
+        self.assertGreater(blind["error"]["1"]["value"], 0.8)
+        # what the code is short by at a pair is added back: the coefficient is of log2(pair / 6), and negative
+        self.assertEqual(sorted(found["coefficient"]), ["0", "1", "2", "3", "4"])
+        for value in found["coefficient"].values():
+            self.assertAlmostEqual(value, -0.9, delta=0.1)
+        self.assertEqual(report["coefficient_by_fold"], found["coefficient"])
+        self.assertNotIn("counts", report)  # no still row: nothing is said of them
+        self.assertNotIn("moving_against_still", told)
+
+        rows, fold = _rows("speed", noise=0.4)
+        answers, found, report = _joint(rows, fold)
+        blind, told = report["readout"]["not told"], report["readout"]["told"]
+        for value in found["coefficient"].values():
+            self.assertAlmostEqual(value, 0.0, delta=0.03)
+        for pair in ("1", "2", "4", "6"):
+            self.assertAlmostEqual(blind["error"][pair]["value"], told["error"][pair]["value"], delta=0.01)
+            self.assertLess(blind["error"][pair]["value"], 0.4)
+        self.assertAlmostEqual(blind["share"]["value"], 0.0, delta=0.05)
+
+    def test_the_told_readout_is_told_the_pair_it_is_shown(self):
+        rows, fold = _rows("displacement")  # no noise: the token holds the displacement exactly
+        answers, found, _ = _joint(rows, fold)
+        target = np.log2(np.hypot(rows["dx"], rows["dy"]))
+        for p in range(4):
+            np.testing.assert_allclose(answers[:, 1, p], target, atol=0.05)  # right at every pair
+        # not told, the answers at two pairs differ by what the token differs by
+        gap = answers[:, 0, 3] - answers[:, 0, 0]
+        self.assertGreater(gap.min(), 0.5)
+        # the tokens of 1 and of 6 frames under each other's name: the coefficient changes sign
+        swapped = {**rows, "x": {**rows["x"], 1: rows["x"][6], 6: rows["x"][1]}}
+        again, found_again, _ = _joint(swapped, fold)
+        for k in range(5):
+            self.assertLess(found["coefficient"][str(k)], -0.5)
+            self.assertGreater(found_again["coefficient"][str(k)], 0.0)
+
+    def test_it_is_fitted_on_the_moving_rows_of_the_other_folds_alone(self):
+        rows, fold = _rows("displacement", noise=0.4)
+        still = np.random.default_rng(3).random(len(fold)) < 0.2
+        rows = {**rows, "still": still}
+        answers, found, report = _joint(rows, fold)
+        self.assertTrue(np.isfinite(answers).all())  # still rows are answered too
+        self.assertEqual(report["rows"], int((~still).sum()))
+        # what the still rows hold changes nothing on the moving ones
+        other = {pair: np.where(still[:, None], 9.0, x).astype(np.float32) for pair, x in rows["x"].items()}
+        changed, found_changed, _ = _joint({**rows, "x": other}, fold)
+        np.testing.assert_array_equal(changed[~still], answers[~still])
+        self.assertEqual(found_changed, found)
+        self.assertFalse(np.allclose(changed[still], answers[still]))
+        # nor does the label of a still row
+        relabelled, _, _ = _joint({**rows, "dx": np.where(still, 500.0, rows["dx"])}, fold)
+        np.testing.assert_array_equal(relabelled, answers)
+        # the labels of a fold do not reach the readout that answers it
+        mine = fold == 2
+        hidden, found_hidden, _ = _joint({**rows, "dx": np.where(mine, rows["dx"] * 8.0, rows["dx"])}, fold)
+        np.testing.assert_array_equal(hidden[mine], answers[mine])
+        self.assertEqual(found_hidden["coefficient"]["2"], found["coefficient"]["2"])
+        self.assertFalse(np.allclose(hidden[~mine], answers[~mine]))
+        # nor do its tokens
+        tokens = {pair: np.where(mine[:, None], x + 5.0, x).astype(np.float32) for pair, x in rows["x"].items()}
+        moved, found_moved, _ = _joint({**rows, "x": tokens}, fold)
+        self.assertEqual(found_moved["coefficient"]["2"], found["coefficient"]["2"])
+        self.assertEqual(found_moved["strength"]["2"], found["strength"]["2"])
+
+    def test_moving_against_still_is_what_the_still_report_gives_for_the_same_answers(self):
+        rows, answers, moving_table, still_table, _ = _still_table()
+        whole = pointtrack.still_report(rows, answers, n_boot=100)
+        fold = rows["video"] % pointtrack.N_FOLDS
+        table = {
+            **rows,
+            "dx": np.where(rows["still"], 0.1, 8.0),
+            "dy": np.zeros(len(fold)),
+            "x": {pair: np.zeros((len(fold), 2), dtype=np.float32) for pair in pointtrack.PAIR_FRAMES},
+        }
+        found = {"coefficient": {"0": 0.5}, "strength": {"0": {"not told": 1.0, "told": 1.0}}}
+        report = pointtrack.joint_report(table, fold, answers[:, 1:3, :4], found, n_boot=100)
+        self.assertEqual(report["counts"], whole["counts"])
+        for j, (name, fitted) in enumerate(zip(pointtrack.JOINT, ("2", "4"))):
+            part = report["readout"][name]["moving_against_still"]
+            for key in ("separation", "same_point", "ranked_above"):
+                self.assertEqual(len(part[key]), 4)
+                for p in range(4):
+                    self.assertEqual(part[key][p], whole["fitted"][fitted][key][p], msg=(name, key, p))
+            for p in range(4):
+                wanted = moving_table[j + 1, p] - still_table[j + 1, p]
+                self.assertAlmostEqual(part["separation"][p]["value"], wanted, delta=0.45)
+        self.assertEqual(report["rows"], int((~rows["still"]).sum()))
+        # how much of the label a readout follows is read at the pair of the label, 6 frames
+        rng = np.random.default_rng(5)
+        moving = ~rows["still"]
+        label = np.where(moving, rng.uniform(2.0, 5.0, len(fold)), 0.0)
+        follows = np.zeros((len(fold), 2, 4))
+        follows[:, 0, 3] = label  # the first readout follows the label at 6 frames and nowhere else
+        follows[:, 1, 0] = label  # the second at 1 frame alone
+        labelled = {**table, "dx": np.where(moving, 2.0**label, 0.1)}
+        read = pointtrack.joint_report(labelled, fold, follows, found, n_boot=100)["readout"]
+        self.assertAlmostEqual(read["not told"]["sensitivity"]["value"], 1.0, places=6)
+        self.assertAlmostEqual(read["told"]["sensitivity"]["value"], 0.0, places=6)
+        self.assertTrue(read["not told"]["readable"])
+        self.assertFalse(read["told"]["readable"])
+        with self.assertRaisesRegex(ValueError, "not told and told"):
+            pointtrack.joint_report(table, fold, answers[:, :, :4], found)
+        text = pointtrack.format_joint(report).split("\n")
+        self.assertTrue(text[0].startswith("one readout fitted on the pairs 1, 2, 4, 6 together: "))
+        self.assertTrue(text[1].startswith("  not told the pair:"))
+        self.assertTrue(text[2].startswith("  told the pair:"))
+        self.assertIn("coefficient of log2 of the pair +0.50 to +0.50 over folds", text[2])
+        self.assertNotIn("coefficient", text[1])
+        self.assertIn("separation of moving from still", text[3])
+        self.assertEqual(text[3].count("|"), 3)
+        self.assertEqual(len(text), 7)
+
+    def test_the_command_fits_it_only_when_asked_and_changes_nothing_else(self):
+        def arrays(path):
+            with np.load(path) as saved:
+                return {key: saved[key] for key in saved.files}
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            with open(root / "tapvid.pkl", "wb") as handle:
+                pickle.dump(_with_still_points(_moving_patch_file(n_frames=60)), handle)
+            plain = Command._still(self, root)
+            asked = Command._still(self, root, ["--joint"])
+            self.assertNotIn("joint", plain)
+            self.assertEqual(sorted(asked["joint"]["readout"]), ["not told", "told"])
+            with open(root / "out" / "g0_pointtrack_run_latest_still.json") as handle:
+                written = json.load(handle)
+            with open(root / "out" / "g0_pointtrack_run_latest_still_joint.json") as handle:
+                written_joint = json.load(handle)
+            self.assertEqual(sorted(set(written_joint) - set(written)), ["joint"])
+            for key in written:
+                if key != "seconds":
+                    self.assertEqual(written_joint[key], written[key], msg=key)
+            self.assertEqual(asked["joint"]["counts"], plain["counts"])
+            self.assertEqual(asked["joint"]["rows"], plain["counts"]["moving_rows"])
+            before = arrays(root / "out" / "g0_pointtrack_run_latest_still_rows.npz")
+            after = arrays(root / "out" / "g0_pointtrack_run_latest_still_joint_rows.npz")
+            self.assertEqual(sorted(set(after) - set(before)), ["joint_answers"])
+            for key in before:
+                np.testing.assert_array_equal(before[key], after[key], err_msg=key)
+            self.assertEqual(after["joint_answers"].shape, (len(after["still"]), 2, 4))
+            self.assertTrue(np.isfinite(after["joint_answers"]).all())
+            # the file of a run with the option is read by `pointtrack-told` as any other
+            found = run.main(["pointtrack-told", str(root / "out" / "g0_pointtrack_run_latest_still_joint_rows.npz")])
+            self.assertEqual(sorted(next(iter(found.values()))), ["alone", "moving_against_still"])
+
+
 if __name__ == "__main__":
     unittest.main()
