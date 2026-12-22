@@ -1294,6 +1294,10 @@ for an encoder without a teacher is not designed.
   however they come about, by dividing the clock's effect by what the same
   change of the move does. It can sharpen one limitation and touches no
   claim; no training follows from it.
+  *Changed the same night, before any output was read:* an outside review
+  showed that the readout of 1 frame alone can take a failing clock for a
+  weak answer to small moves. The verdict now asks all four readouts
+  (protocol §11, night; prediction 72 added).
 - **The mixed-frame-rate task, scored 2026-12-22: no gain is claimed,
   and by the rule no new training arm is run for this submission**
   (protocol §11a; `acrossrates.py`; five encoders on RoboTAP; a probe on

@@ -174,8 +174,9 @@ class TestByHand(unittest.TestCase):
         log_t = np.log2(np.array(clockcurve.TIMES))
         table = np.concatenate([np.zeros((1, 6)), answer[:, None] - clock[:, None] * log_t[None]])
         found = {
-            "scenes": np.arange(4), "left_out": 0, "table": {1: np.stack([table] * 4)}, "error": {1: np.full(4, 0.2)},
-            "error_of_mean": np.full(4, 1.5), "strength": {1: 0.1},
+            "scenes": np.arange(4), "left_out": 0, "table": dict.fromkeys(clockcurve.PAIRS, np.stack([table] * 4)),
+            "error": dict.fromkeys(clockcurve.PAIRS, np.full(4, 0.2)),
+            "error_of_mean": np.full(4, 1.5), "strength": dict.fromkeys(clockcurve.PAIRS, 0.1),
         }  # fmt: skip
         part = clockcurve.analyse(found, n_boot=20)["pairs"]["1"]
         self.assertAlmostEqual(part["sensitivity"]["value"], 0.5)
@@ -292,6 +293,117 @@ class TestReading(unittest.TestCase):
         self.assertTrue(clockcurve.reading(self._part(0.6, 1.0, readable=False)).startswith("not read"))
 
 
+    def test_an_interval_without_bounds_decides_nothing(self):
+        part = self._part(0.6, 1.0)
+        for value in (0.5, 1.0, 1.6):
+            part["cells"][1]["same_change"] = {"value": value, "low": float("nan"), "high": float("nan")}
+            self.assertTrue(clockcurve.reading(part).startswith("not decided"), value)
+        part["rise"] = {"value": 0.6, "low": float("nan"), "high": 0.7}
+        self.assertTrue(clockcurve.reading(part).startswith("not decided"))
+
+
+class TestVerdict(unittest.TestCase):
+    CLOCK, MOVE, OTHER, NONE = 0.5, 1.0, 1.6, 0.79  # the "same change" at 1 px, each with 0.02 to both sides
+
+    @staticmethod
+    def _pairs(*same, rises=(0.6, 0.6, 0.6, 0.6), readable=(True, True, True, True)):
+        pairs = {}
+        for k, value, rise, read in zip(clockcurve.PAIRS, same, rises, readable):
+            part = TestReading._part(rise, value, read)
+            pairs[str(k)] = {**part, "reading": clockcurve.reading(part)}
+        return pairs
+
+    def test_the_readouts_whose_moves_were_all_fitted_on(self):
+        self.assertEqual(clockcurve.DECIDING, (4, 6))
+
+    def test_every_branch(self):
+        clock, move, other, none = self.CLOCK, self.MOVE, self.OTHER, self.NONE
+        for same, start in (
+            ((move, move, move, move), "the move"),
+            ((other, none, move, move), "the move"),  # moves too small to be seen
+            ((move, move, none, move), "as found"),
+            ((move, move, move, none), "as found"),
+            ((move, move, move, other), "as found: told 1, the move: a small move is"),
+            ((clock, none, move, other), "the clock"),
+            ((move, clock, none, none), "the clock"),
+            ((move, move, clock, move), "the clock"),
+            ((move, move, move, clock), "the clock"),
+        ):
+            self.assertTrue(clockcurve.verdict(self._pairs(*same)).startswith(start), same)
+
+    def test_the_rise_is_asked_of_the_readout_of_1_frame_alone(self):
+        clock, move = self.CLOCK, self.MOVE
+        for rises in ((0.6, 0.1, 0.1, 0.1), (0.6, 0.31, 0.31, 0.31), (0.6, 0.6, 0.6, 0.1)):
+            for same, start in (((move,) * 4, "the move"), ((move, move, move, clock), "the clock")):
+                found = clockcurve.verdict(self._pairs(*same, rises=rises))
+                self.assertTrue(found.startswith(start), (rises, same))
+        for rise, start in ((0.1, "not here"), (0.31, "not decided: the interval of the rise")):
+            found = clockcurve.verdict(self._pairs(clock, clock, clock, clock, rises=(rise, 0.6, 0.6, 0.6)))
+            self.assertTrue(found.startswith(start), rise)
+
+    def test_a_readout_that_does_not_follow_the_move(self):
+        clock, move = self.CLOCK, self.MOVE
+        found = clockcurve.verdict(self._pairs(clock, clock, clock, clock, readable=(False, True, True, True)))
+        self.assertTrue(found.startswith("not read"))
+        found = clockcurve.verdict(self._pairs(move, move, move, clock, readable=(True, True, True, False)))
+        self.assertTrue(found.startswith("as found"))  # neither for the clock nor for the move
+
+    def test_codes_whose_cause_is_known(self):
+        """The last four pass for something else under one readout or another."""
+
+        def looks_still(answer):
+            def code(d, t):
+                seen = d**2 / (d**2 + 1)
+                return seen * speed(d, t) + (1 - seen) * answer
+
+            return code
+
+        def weak_clock(upto):
+            return lambda d, t: np.log2(d) - np.where(d < upto, 0.4, 1.0) * np.log2(t)
+
+        for name, code, start in (
+            ("speed", speed, "not here"),
+            ("the move alone", move, "not here"),
+            ("flat at slow speeds", lambda d, t: np.log2(d / t + 0.5), "the move"),
+            ("the same, under 0.3 px unseen", lambda d, t: np.log2(np.hypot(d, 0.3) / t + 0.4), "the move"),
+            ("small moves look still", looks_still(-3.0), "the clock"),
+            ("small moves look still, less far", looks_still(-2.0), "the clock"),
+            ("clock weak to 2 px", weak_clock(3), "the clock"),
+            ("clock weak to 1 px", weak_clock(1.5), "the clock"),
+        ):
+            with self.subTest(name):
+                self.assertTrue(report_of(code, noise=0.2)["verdict"].startswith(start))
+
+    def test_no_interval_is_given_from_the_draws_that_are_left(self):
+        """Scenes that follow a small move by 0 or by 0.3: the mean is over the
+        line and some draws are not, so the number is not given."""
+        log_d, log_t = np.log2(np.array(clockcurve.SIZES)), np.log2(np.array(clockcurve.TIMES))
+        tables = []
+        for i in range(12):
+            slow = np.minimum(log_d, 0) * (0.3 if i < 5 else 0.0) + np.maximum(log_d, 0)
+            tables.append(np.concatenate([np.zeros((1, 6)), slow[:, None] - 0.2 * log_t[None]]))
+        found = {
+            "scenes": np.arange(12), "left_out": 0, "table": dict.fromkeys(clockcurve.PAIRS, np.stack(tables)),
+            "error": dict.fromkeys(clockcurve.PAIRS, np.zeros(12)), "error_of_mean": np.zeros(12),
+            "strength": dict.fromkeys(clockcurve.PAIRS, 1.0),
+        }  # fmt: skip
+        part = clockcurve.analyse(found, n_boot=500)["pairs"]["1"]
+        small, large = part["cells"][1], part["cells"][4]
+        self.assertGreater(small["followed"]["value"], clockcurve.MIN_FOLLOWED)
+        self.assertLess(small["followed"]["low"], clockcurve.MIN_FOLLOWED)
+        self.assertTrue(np.isnan([small["same_change"][key] for key in ("value", "low", "high")]).all())
+        self.assertTrue(np.isnan(small["steps"]["1-2"]["same_change"]["value"]))
+        self.assertTrue(np.isfinite(large["same_change"]["value"]))
+        self.assertTrue(np.isfinite(large["steps"]["1-2"]["same_change"]["value"]))
+
+    def test_a_draw_that_follows_little_is_kept(self):
+        slow = np.minimum(np.log2(np.array(clockcurve.SIZES)), 0) * 0.05  # follows moves up to 1 px by 0.05
+        table = np.concatenate([np.zeros((1, 6)), slow[:, None] - 0.2 * np.log2(np.array(clockcurve.TIMES))[None]])
+        self.assertAlmostEqual(clockcurve._numbers(table, 1, clockcurve.SIZES)["same all"][1], 0.2 / 0.05)
+        table[1:] = -table[1:]  # one that goes the wrong way has no such number
+        self.assertTrue(np.isnan(clockcurve._numbers(table, 1, clockcurve.SIZES)["same all"][1]))
+
+
 class TestRendered(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -384,6 +496,8 @@ class TestCommand(unittest.TestCase):
         self.assertIn("1 px +0.40 [", text)
         self.assertIn("16 px n/a", text)
         self.assertIn("reading: the clock", text)
+        self.assertIn("  verdict: the clock", text)
+        self.assertEqual(text.count("    followed: 0.5 px "), 4)
 
 
 if __name__ == "__main__":

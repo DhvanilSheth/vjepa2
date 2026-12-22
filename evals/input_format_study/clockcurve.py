@@ -46,6 +46,9 @@ STEPS = pointtrack.MOTION_STEPS
 MIN_FOLLOWED = 0.1  # octaves per octave: a readout that follows a move by less has no "same change" to speak of
 RISE = 0.3  # the rule: half of the smaller of the two rises on real video (0.73 and 0.58)
 SAME = (0.8, 1.25)  # the rule: a "same change" in here is a clock followed as a move is
+DECIDING = tuple(  # the pairs k that are compared, at SMALL, with moves of the range fitted on alone: 4 and 6
+    k for k in PAIRS if SMALL * k / TIMES[-1] >= FITTED[0] and SMALL * k / TIMES[0] <= FITTED[1]
+)
 
 _MATCHED = ("scene", "test", "d", "direction", "object", "token")
 
@@ -184,7 +187,7 @@ def _numbers(mean, pair, sizes):
         out[f"followed {name}"] = followed
         out[f"response {name}"] = clock[..., 1:][..., at] / out["sensitivity"][..., None]
         with np.errstate(divide="ignore", invalid="ignore"):
-            out[f"same {name}"] = np.where(followed >= MIN_FOLLOWED, clock[..., 1:][..., at] / followed, np.nan)
+            out[f"same {name}"] = np.where(followed > 0, clock[..., 1:][..., at] / followed, np.nan)
         out[f"still {name}"] = clock[..., 0]
     middle = [READ.index(value) for value in MIDDLE]
     response = out["response all"]
@@ -203,12 +206,16 @@ def analyse(found, sizes=SIZES, n_boot=1000, seed=0):
                      octave of the time told, over all six times), followed
                      (the same when the move changes instead), response =
                      clock / sensitivity, same_change = clock / followed
-                     (None under MIN_FOLLOWED or where the pair was not
-                     rendered), and the last two over `STEPS`;
+                     (None where the interval of `followed` goes under
+                     MIN_FOLLOWED, a ratio over next to nothing, or where
+                     the pair was not rendered), and the last two over
+                     `STEPS`;
       still          clock on a pair that does not move, in octaves;
       rise           mean response at `MIDDLE` less that at `SMALL`;
       reading        `reading` of this readout;
-      answers        the mean answers [still and sizes, times]."""
+      answers        the mean answers [still and sizes, times];
+
+    and over the pairs `verdict`."""
     n = len(found["scenes"])
     counts = np.random.default_rng(seed).multinomial(n, np.full(n, 1.0 / n), size=n_boot) / n
     report = {"scenes": n, "scenes_left_out": found["left_out"], "pairs": {}}
@@ -220,6 +227,12 @@ def analyse(found, sizes=SIZES, n_boot=1000, seed=0):
         def entry(name, r=None, value=value, draws=draws):
             v, drawn = (value[name], draws[name]) if r is None else (value[name][r], draws[name][:, r])
             return pointtrack._interval(float(v), drawn, n)
+
+        def same_change(name, r):
+            found = entry(f"same {name}", r)
+            if entry(f"followed {name}", r)["low"] >= MIN_FOLLOWED:
+                return found
+            return {**found, "value": float("nan"), "low": float("nan"), "high": float("nan")}
 
         sensitivity = entry("sensitivity")
         part = {
@@ -233,11 +246,11 @@ def analyse(found, sizes=SIZES, n_boot=1000, seed=0):
                     "clock": entry("clock all", r),
                     "followed": entry("followed all", r),
                     "response": entry("response all", r),
-                    "same_change": entry("same all", r),
+                    "same_change": same_change("all", r),
                     "steps": {
                         f"{a}-{b}": {
                             "response": entry(f"response {a}-{b}", r),
-                            "same_change": entry(f"same {a}-{b}", r),
+                            "same_change": same_change(f"{a}-{b}", r),
                         }
                         for a, b in STEPS
                     },
@@ -250,27 +263,25 @@ def analyse(found, sizes=SIZES, n_boot=1000, seed=0):
         }
         part["reading"] = reading(part)
         report["pairs"][str(pair)] = part
+    report["verdict"] = verdict(report["pairs"])
     return report
 
 
-def reading(part):
-    """The rule of the protocol for one readout, in words.  An interval that
-    holds the line decides nothing."""
+def _side(entry, line):
+    """1 over the line, -1 under it, 0 if the interval holds it or is none."""
+    if not np.isfinite([entry["value"], entry["low"], entry["high"]]).all():
+        return 0
+    return 0 if entry["low"] <= line <= entry["high"] else (1 if entry["value"] > line else -1)
 
-    def side(entry, line):
-        return 0 if entry["low"] <= line <= entry["high"] else (1 if entry["value"] > line else -1)
 
+def _same_reading(part):
+    """What the "same change" at SMALL says under one readout, in words."""
     if not part["readable"]:
         return "not read: the readout follows the move too little"
-    rise = side(part["rise"], RISE)
-    if rise == 0:
-        return "not decided: the interval of the rise holds the line"
-    if rise < 0:
-        return "not here: the response is not weaker on small moves"
     same = next(cell for cell in part["cells"] if cell["px"] == SMALL)["same_change"]
     if not np.isfinite(same["value"]):
-        return "not decided: the readout does not follow a small move at all"
-    low, high = side(same, SAME[0]), side(same, SAME[1])
+        return "not decided: the readout hardly follows a small move"
+    low, high = _side(same, SAME[0]), _side(same, SAME[1])
     if low < 0:
         return "the clock: a small move is followed more than the time told"
     if low > 0 and high < 0:
@@ -278,6 +289,42 @@ def reading(part):
     if high > 0:
         return "the other way: the time told is followed more than a small move"
     return "not decided: the interval of the same change holds a line"
+
+
+def reading(part):
+    """One readout by itself, in words: its rise, then its "same change".  An
+    interval that holds the line decides nothing.  The rule of the protocol is
+    `verdict`, over the readouts."""
+    rise = _side(part["rise"], RISE)
+    if not part["readable"] or rise > 0:
+        return _same_reading(part)
+    if rise == 0:
+        return "not decided: the interval of the rise holds the line"
+    return "not here: the response is not weaker on small moves"
+
+
+def verdict(pairs):
+    """The rule of the protocol over the readouts of one family.
+
+    Whether the response is weaker on small moves is read where the real test
+    found it, under the readout of 1 frame, and there alone.  Whether that is
+    the clock is asked of all: a code of speed has a "same change" of 1 under each.  Two
+    things are known to raise that number and none to lower it.  Under 1 and 2
+    frames 1 px is compared with moves down to 1/6 px, and if those cannot be
+    seen the move is followed less; under 4 and 6 frames it is compared with
+    moves up to 6 px, where a clock that fails on small moves alone is
+    followed again.  So one readout under the lines is enough for the clock,
+    and the move needs every readout of `DECIDING`, whose moves were all
+    fitted on, between them."""
+    first = pairs[str(PAIRS[0])]
+    if not first["readable"] or _side(first["rise"], RISE) <= 0:
+        return first["reading"]
+    found = {k: _same_reading(pairs[str(k)]) for k in PAIRS}
+    if any(words.startswith("the clock") for words in found.values()):
+        return "the clock: a small move is followed more than the time told"
+    if all(found[k].startswith("the move") for k in DECIDING):
+        return "the move: a small move is followed as little as the time told"
+    return "as found: " + "; ".join(f"told {k}, {words}" for k, words in found.items())
 
 
 def format_report(report, title):
@@ -296,7 +343,7 @@ def format_report(report, title):
         lines.append(
             f"  fitted told {pair}: sensitivity {cell(part['sensitivity'])}, error {part['error']['value']:.2f} octaves"
         )
-        for name, key in (("response", "response"), ("same change", "same_change")):
+        for name, key in (("response", "response"), ("followed", "followed"), ("same change", "same_change")):
             lines.append(f"    {name}: " + "; ".join(f"{c['px']:g} px {cell(c[key])}" for c in part["cells"]))
         for step in part["cells"][0]["steps"]:
             told = step.replace("-", " to ")
@@ -315,4 +362,5 @@ def format_report(report, title):
         middle = " and ".join(f"{value:g}" for value in MIDDLE)
         lines.append(f"    response at {middle} px less at {SMALL:g} px: {cell(part['rise'])}")
         lines.append(f"    reading: {part['reading']}")
+    lines.append(f"  verdict: {report['verdict']}")
     return "\n".join(lines)

@@ -4113,6 +4113,70 @@ one readout by hand, real renders, the command whole; 58 planted faults, 53 caug
 were added, all 58 caught. Tried whole on an untrained tiny encoder of the
 real class; not on any trained one. Duration on the server: not measured.
 
+### 2026-12-22, night: the rule of the rendered check changed, before any output of it was read
+
+An outside review of `clockcurve.py` raised two points. Both were tried on
+the code with made-up encoders whose cause is known; no number of a trained
+encoder had been seen. **This replaces the rule above where the two differ.**
+
+**1. An interval that was too narrow.** Where the readout follows a move by
+under 0.1, "same change" has no value, and bootstrap draws that fell there
+were dropped. Those are the draws with the largest values: on made-up draws
+the upper end is 1.43 without them and 2.47 with them. Now "same change" is
+given only where the whole interval of `followed` is at 0.1 or over, and
+there no draw over 0 is dropped (dropping those under 0.1 gave 1.64 for 1.82
+on draws that just pass). (The
+review also feared an empty interval read as a verdict; `_interval` never
+returns one with a value, and `reading` now refuses it all the same.)
+
+**2. One readout cannot tell the clock from the move.** At 1 px, k = 1
+compares with moves of 1/6 to 1 px, below the 0.5 px fitted on. If those
+cannot be seen, the move is followed less, the ratio goes up, and a clock
+that fails passes for "the move". The review proposed k = 4 and 6, whose
+moves (0.67 to 4 and 1 to 6 px) were all fitted on. They fail the other way:
+the comparison reaches moves where the clock is followed again.
+
+| Made-up encoder, same change at 1 px | k = 1 | 2 | 4 | 6 | true cause |
+|---|---|---|---|---|---|
+| hardly tells slow speeds apart | 1.01 | 1.00 | 1.05 | 1.01 | the move |
+| the same, moves under 0.3 px unseen | 1.40 | 1.13 | 1.09 | 1.04 | the move |
+| small moves look partly still | 0.90 | 0.55 | 0.49 | 0.48 | the clock |
+| the same, a still pair answered less far off | 1.33 | 0.79 | 0.64 | 0.58 | the clock |
+| clock followed by 0.4 up to 2 px | 0.41 | 0.40 | 0.71 | 0.94 | the clock |
+| clock followed by 0.4 up to 1 px | 0.41 | 0.51 | 0.97 | 1.38 | the clock |
+
+Both effects raise the ratio and none known lowers it. So
+(`clockcurve.verdict`; moving pictures decide, moving objects are given
+beside them):
+- the **rise** is read under k = 1 and there alone, since the real test
+  found the weakness there; under 0.3 is "not here". (A second review found
+  the first version of this rule asking it of the other readouts too.) The
+  rest asks only for the same change at 1 px, whatever their own rise;
+- **"the clock"** if it is under 0.8 under any of the four readouts,
+  interval clear of the line;
+- **"the move"** only if it is in 0.8 to 1.25 under k = 4 and under k = 6
+  and under 0.8 nowhere; k = 1 or 2 over 1.25 does not stand against it;
+- a readout with a sensitivity under 0.25 speaks for neither;
+- anything else is given as found, readout by readout.
+
+What the paper writes for each outcome, and that both runs of `w14` must
+agree, stay as above. Predictions 65 to 71 stay as written (68 is k = 1; 69
+is now the verdict). One is added:
+72. The same change at 1 px is 0.8 to 1.25 under k = 4 and under k = 6,
+   `w14` at epoch 90. (5 in 10.)
+
+The encoder's part of the run is unchanged: a run started on the first
+version keeps its answers per scene, and the verdict can be read from them
+without a GPU. The report also prints `followed`.
+
+**Tried.** That each row above gets its true cause is a test (0.2 octaves of
+noise per token; the numbers are one draw).
+With 1 octave of noise and 20 test scenes, 20 draws each: the clock is named
+20 times in 20, "not here" 20 in 20, and the move 2 in 20 with the other 18
+undecided or given as found. No wrong cause was named; the rule is slow to
+say "the move". The run has 80 test scenes. 37 tests, 80 planted faults, all
+caught.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
