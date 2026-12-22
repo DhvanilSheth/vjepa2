@@ -4034,6 +4034,84 @@ my own and rest on no earlier run of this kind.
 is not a model of what moves LeVJEPA's still tokens: fitted on three pairs
 of gaps it misses the other three (0.197 for 0.109 at 4 against 6).
 
+### 2026-12-22, evening: is the clock followed less on small moves when the move is exact? (rendered pairs), with predictions before the run
+
+On real video `w14` answers a false clock too weakly where a point moves
+by 1 to 2 px (0.64 at 1 px on DAVIS, 0.38 on RoboTAP) and unsteady motion
+does not ask for that (§11a). An outside review proposed the same question
+on rendered motion, where the move is exact and steady and every size is
+shown on the same pictures. Two things were changed.
+
+**No clock is false here.** A rendered pair has no time of its own: D px
+told t frames is a speed of D / t. So a code of speed answers (D, t) as it
+answers (D k / t, k), whatever the shape of its answer. The review's test
+divides by how much the readout follows the move over all sizes, as the
+real test does; a readout that hardly tells a slow move from a slower one
+then looks like a weak clock. So the response is given over two divisors:
+
+| Number | The clock's effect at one size, over |
+|---|---|
+| response | the readout's sensitivity over all sizes (what the real test gives) |
+| same change | what the readout answers when the MOVE changes by as much and the time told is held; 1 for any code of speed |
+
+**What is run.** `run clockcurve` (`clockcurve.py`): still images from the
+DAVIS training videos moved by 1/16 to 64 px in half octaves and 8
+directions, fed alone, told 1 to 6 frames; 240 scenes, a third of them (other
+videos) for scoring; one ridge readout per time k = 1, 2, 4, 6, fitted on 0.5
+to 32 px. Families as before (the picture moves; an object moves). On `w14`
+at epoch 90, seed 1239 at epoch 30, and `w9`. Read at 0.5, 1, 2, 4, 8, 16 px;
+the main reading is the moving picture under the readout of k = 1, where the
+real test found 0.64 and 0.38 at 1 px. "Rise": the mean response at 4 and 8
+px less that at 1 px; on real video +0.73 and +0.58 between the end thirds.
+
+**Already on record** (two-frame rendered test, §11a, 2026-12-13 and 14).
+Averaged over 6 to 192 px/s the interval slope is −0.10 to +0.05 for `w14`
+at epoch 90 on moving pictures and 0.58 to 0.74 for `w9`. Since the clock
+here is another speed, the mean response is about 1 for the first and 0.2 to
+0.4 for the second. **Only how it splits by size is new.** The saved files
+hold no answers by size.
+
+**Predictions.**
+65. A check from the record: the mean response over the six sizes is 0.75 to
+   1.30 for both runs of `w14` and 0.10 to 0.50 for `w9`, every readout,
+   moving pictures.
+66. Sensitivity at least 0.6 at every readout of every model. (8 in 10.)
+67. The rise is there: at least 0.3 for `w14` at epoch 90. (5 in 10.)
+68. The same change at 1 px is 0.8 to 1.25 for `w14` at epoch 90: a small
+   move is followed as little as the time told. (6 in 10.)
+69. Seed 1239 gives the same reading as epoch 90. (6 in 10.)
+70. On a still pair the clock moves the answer by under 0.15 octaves per
+   octave at every readout, both runs of `w14`. (6 in 10.)
+71. The rise on moving objects has the sign of that on moving pictures,
+   epoch 90. (7 in 10.)
+
+**The rule, fixed now** (`clockcurve.reading`; moving pictures, k = 1). An
+interval that holds a line decides nothing.
+- **Rise under 0.3 in both runs of `w14`:** exact, steady motion does not
+  show the weak response. The paper says it comes with something real video
+  has and rendered motion has not, and that we do not know what.
+- **Rise over 0.3 and the same change in 0.8 to 1.25, both runs:** small
+  moves are answered weakly however they come about. The paper says the
+  weak response is the readout of slow motion and not the clock.
+- **Rise over 0.3 and the same change under 0.8, both runs:** the clock
+  itself is followed less on small moves, and the paper says so as a
+  limitation of the method.
+- **Over 1.25, the two runs differ, or not decided:** given as found, and
+  "we do not know its cause" stays.
+- A sensitivity under 0.25: that readout is not read.
+- Whatever comes, the main claims are not touched and no training follows.
+
+**Limits.** Pictures that move as a whole without blur, noise or codec; the
+level is not compared with real video (the sizes fitted on differ), only the
+shape; one linear readout per time; two runs of `w14` that share their first
+weights. A pair of 16 px told k = 6 has no same change, since 96 px was not
+rendered.
+
+**Code.** 29 tests: codes whose answer is known (speed, displacement, a
+code flat at slow speeds, a clock ignored on small moves), every number of
+one readout by hand, real renders, the command whole; 58 planted faults, 53 caught at once and 5 after two tests
+were added, all 58 caught. Tried whole on an untrained tiny encoder of the
+real class; not on any trained one. Duration on the server: not measured.
 
 ## 11a. Results
 

@@ -1286,6 +1286,14 @@ for an encoder without a teacher is not designed.
   It is now the slope over the degree, with a floor, and predictions 49
   and 50 were changed for it before any arm exists. With the new options
   off, starts, arms and readings are the same numbers as before.
+- **Is the clock followed less on small moves when the move is exact?
+  2026-12-22: built, predictions 65 to 71 written, not run** (`run
+  clockcurve`; protocol §11, evening). Still images moved by an exact
+  number of pixels, told 1 to 6 frames. It separates a clock that is not
+  followed on small moves from a readout that answers little to small moves
+  however they come about, by dividing the clock's effect by what the same
+  change of the move does. It can sharpen one limitation and touches no
+  claim; no training follows from it.
 - **The mixed-frame-rate task, scored 2026-12-22: no gain is claimed,
   and by the rule no new training arm is run for this submission**
   (protocol §11a; `acrossrates.py`; five encoders on RoboTAP; a probe on

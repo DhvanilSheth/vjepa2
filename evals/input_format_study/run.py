@@ -19,6 +19,8 @@ linear probes.  Four subcommands, one per part of the design:
                  given the time of every frame
   pointtrack R3  the same readout on real video, against point tracks that
                  people annotated (TAP-Vid-DAVIS)
+  clockcurve     the response to the time told, by how far a rendered pair
+                 moves: is a small move followed less by the clock
 
 Each takes the encoder like the tracking probe does (--released FILE,
 --run FOLDER or --levjepa FOLDER) and writes one JSON file into --out.
@@ -42,6 +44,7 @@ from app.vjepa_3.pretrained import RELEASED_2_1
 from evals.input_format_study import (
     acrossrates,
     arrow,
+    clockcurve,
     clocksign,
     formats,
     kinematics,
@@ -295,6 +298,66 @@ def run_velocity(args):
             logger.info(line)
     # a clip of another length is another test: it never replaces the 16-frame result
     write_report(args, "velocity", stem if args.frames == 16 else f"{stem}_frames{args.frames}", report)
+    return report
+
+
+def run_clockcurve(args):
+    """Is the response to the time told weaker on small moves when the move is
+    exact?  (clockcurve.py; protocol section 11, 2026-12-22.)  One still image
+    is moved by 1/16 to 64 px, the pair is fed alone, and the encoder is told
+    that 1 to 6 frames lie between the two."""
+    encoder, geometry, stem, device = load_encoder(args, args.size)
+    if geometry["tubelet_size"] != 2:
+        raise SystemExit("clockcurve feeds one token of two frames: this encoder has another tubelet")
+    features = kinematics.make_feature_fn(encoder, tracking.DTYPES[args.dtype])
+    if not features.takes_frame_times:
+        raise SystemExit("clockcurve: this encoder takes no frame times, so there is no clock to tell")
+    object_size = args.object_size or round(0.375 * args.size)
+    sources = stimuli.load_davis_sources(args.davis, split=args.split, object_long_side=object_size)
+    scenes = stimuli.make_scenes(sources, args.scenes, args.size, seed=args.seed, n_static=args.static)
+    report = {
+        "settings": {
+            "size": args.size,
+            "object_size": object_size,
+            "scenes": args.scenes,
+            "tokens_per_clip": args.tokens,
+            "static": args.static,
+            "sizes_px": list(clockcurve.SIZES),
+            "sizes_fitted_px": list(clockcurve.FITTED),
+            "frames_told": list(clockcurve.TIMES),
+            "fps": pointtrack.FPS,
+            "directions": stimuli.N_DIRECTIONS,
+            "seed": args.seed,
+            **geometry,
+        },
+        "families": {},
+    }
+    tables = {}
+    for family in args.families.split(","):
+        start = time.time()
+        rows = clockcurve.collect(
+            features,
+            sources,
+            scenes,
+            family,
+            size=args.size,
+            patch_size=geometry["patch_size"],
+            n_tokens=args.tokens,
+            n_static=args.static,
+            batch_size=args.batch_size,
+            device=device,
+            seed=args.seed,
+        )
+        logger.info(f"{family}: {len(rows['scene'])} tokens under {len(clockcurve.TIMES)} times ({time.time() - start:.0f} s)")
+        found = clockcurve.answers(rows, seed=args.seed)
+        part = clockcurve.analyse(found, seed=args.seed)
+        for line in clockcurve.format_report(part, family).split("\n"):
+            logger.info(line)
+        report["families"][family] = without_nan(part)
+        tables[f"{family}_scene"] = found["scenes"]
+        tables.update({f"{family}_told{pair}": table for pair, table in found["table"].items()})
+    path = write_report(args, "clockcurve", stem, report)
+    np.savez_compressed(path.replace(".json", "_answers.npz"), **tables)
     return report
 
 
@@ -1850,6 +1913,19 @@ def build_parser():
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--object-size", type=int, help="object's long side, px (default 0.375 x size)")
     p.set_defaults(fn=run_velocity)
+
+    p = sub.add_parser("clockcurve", help="the response to the time told, by how far a rendered pair moves")
+    common(p)
+    p.add_argument("--davis", required=True, help="DAVIS root: source of images and objects")
+    p.add_argument("--split", default="train", help="DAVIS split the sources come from")
+    p.add_argument("--families", default="pan,object")
+    p.add_argument("--scenes", type=int, default=240)
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--tokens", type=int, default=4, help="tokens kept per pair")
+    p.add_argument("--static", type=int, default=4, help="still pairs per scene")
+    p.add_argument("--batch-size", type=int, default=64)
+    p.add_argument("--object-size", type=int, help="object's long side, px (default 0.375 x size)")
+    p.set_defaults(fn=run_clockcurve)
 
     p = sub.add_parser("realvideo", help="R1 and R2 of EVAL_PROTOCOL.md")
     common(p)
