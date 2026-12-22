@@ -3479,6 +3479,69 @@ which a consumer can make by dropping frames, not by adding them. The
 joint readouts are from one encoder pass on one set of videos and one
 seed of the folds. Nothing here is a task.
 
+### 2026-12-22: the false clock on RoboTAP for `w14` (the clock was falsified on one set of videos only), with predictions before the run
+
+The paper says a lone token of `w14` follows a false clock, and says
+it of the 30 DAVIS videos only; the limitations name this. The same
+command on RoboTAP is built and was run there for stage D only. No
+code changes.
+
+**What is run.** `run pointtrack --false-clock --tapvid <RoboTAP>
+--every 12 --tag robotap`, pairs that start at the label as in every
+score of `w14`, on `w14` at epoch 90, on `w14` seed 1239 at epoch 30,
+and on the timed control `w9`. `w12` and the released encoders take
+no time. Each file is written under a name with `clockgrid` in it, in
+a folder of its own, and replaces nothing.
+
+**What is already known.** On DAVIS the clock share over all six
+times told, readouts fitted at 1, 2, 4, 6 frames: `w14` at epoch 90
+1.02, 1.21, 1.22, 1.14; seed 1239 1.03, 1.22, 1.25, 1.18; `w9` 0.22,
+0.20, 0.18, 0.16. On RoboTAP the interval share of `w14` is nearer 0
+than on DAVIS (−0.17 to +0.10 against −0.34 to −0.18 at epoch 90),
+and the interval share is the frame share less the clock share, so a
+clock share nearer 1 than on DAVIS is the likelier outcome. On
+RoboTAP the frame rate is nominal (24 a second told) and at 1 frame a
+tenth of the moving points do not move; as for every model there, the
+pairs counted are 2, 4, 6 and the pair of 1 frame is given.
+
+**Predictions, written before the run.** Clock share over all six
+times told, lone token, RoboTAP, at each of 2, 4, 6 frames.
+25. **`w14` follows its clock on RoboTAP.** Epoch 90: 0.75 to 1.25 at
+   each pair, sensitivity 0.25 or more. (Near 7 in 10.)
+26. **Less far over 1 than on DAVIS.** Epoch 90: under its DAVIS
+   value at each of the three pairs (1.21, 1.22, 1.14). (Near 6 in
+   10.)
+27. **The timed control does not.** `w9`: 0.05 to 0.35 at each pair.
+   (Near 8 in 10.)
+28. **The other seed agrees.** Seed 1239 is within 0.10 of epoch 90
+   at each pair. (Near 7 in 10; on DAVIS they are within 0.04.)
+
+**The rule for what the paper says, fixed now.**
+- The clock shares on RoboTAP go into the point-track table for
+  `w14` and `w9` whatever they are, and "we told no false clock on
+  these videos" and "the clock was falsified on the first only" leave
+  the paper.
+- 25 and 27 hold: "it follows a false clock on both sets", with both
+  ranges.
+- `w14` is at 0.5 to 0.75 at any counted pair, or above 1.25: the
+  paper says the conversion by the clock is partial (or overshoots)
+  on RoboTAP, with the numbers, and the abstract gives the RoboTAP
+  range beside the DAVIS one.
+- `w14` is under 0.5 at any counted pair: the paper says that on
+  RoboTAP a lone token does not follow its clock as on DAVIS, that
+  the low interval share there is then not shown to be the clock's
+  doing, and the abstract's sentence on the clock is cut to DAVIS.
+- 27 fails upward: said, with the gap to `w14` that is left.
+- 28 fails: both runs are given and no single range is quoted.
+- A sensitivity under 0.25 at a pair: that pair is not read.
+
+**Limits.** One set of videos whose frame rate is not known; two runs
+of `w14` and one control; linear readouts; pairs that start at the
+label, so nothing here is compared with the stage D clock shares,
+whose pairs end at it. Duration: not measured for these models (a
+RoboTAP false clock took 82 to 83 minutes for the LeVJEPA ViT-L with
+the other alignment of the pairs, which is not this job).
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -6248,6 +6311,253 @@ near 0, and did not move in the last 8,000 updates; at the end of a
 clip the same weights are at 0.68 to 0.80, nearer the baseline than
 the lone token is; "by its clock" is not said until the false clock
 is read.
+
+### The interval told to the readout, the joint readouts, scored 2026-12-22 (commit `6d44c1e`, server; one encoder pass each)
+
+`run pointtrack-still --joint` on RoboTAP at every 12th frame: Meta's
+ViT-B and `w14` at epoch 90, 39,903 moving rows in 265 videos and the
+56,705 still rows. One readout is fitted on the moving rows of the
+other folds with the four pairs together, once not told the pair and
+once told it. One output pasted; the run printed `=== JOINT DONE`.
+Measured: Meta's pass 26.6 minutes and `w14`'s 33.3, the GPU shared
+with the stage D scoring chain throughout.
+
+| | Meta, not told | Meta, told | `w14`, not told | `w14`, told |
+|---|---|---|---|---|
+| Share | 0.56 [0.54, 0.58] | 0.00 (arithmetic) | 0.07 [0.06, 0.09] | 0.00 (arithmetic) |
+| Sensitivity at the 6-frame pair | 0.52 | 0.70 | 0.65 | 0.70 |
+| Error at 1, 2, 4, 6 frames, octaves | 0.86, 0.73, 0.62, 0.64 | 0.76, 0.67, 0.53, 0.48 | 0.73, 0.64, 0.52, 0.50 | 0.72, 0.64, 0.52, 0.49 |
+| Coefficient of log2 of the pair, over folds | | −0.55 to −0.49 | | −0.16 to −0.09 |
+| Moving less still, shown 1, 2, 4, 6 apart, octaves | 0.38, 0.62, 0.91, 1.09 | 0.55, 0.92, 1.37, 1.66 | 0.69, 0.80, 0.86, 0.76 | 0.67, 0.80, 0.91, 0.90 |
+| Moving ranked above still | 0.69, 0.78, 0.86, 0.90 | 0.73, 0.84, 0.91, 0.95 | 0.76, 0.79, 0.81, 0.77 | 0.75, 0.79, 0.81, 0.80 |
+
+Intervals over videos are within 0.02 of each share and sensitivity
+and within 0.07 of each separation.
+
+**Against the predictions.**
+22. Not told, the tokens decide: **failed in one part of four.** Share
+   0.56 for Meta (0.5 or more: met) and 0.07 for `w14` (within ±0.3:
+   met); `w14`'s error at 1 frame is 0.01 above its told readout's
+   (within 0.1: met); Meta's is 0.10 above its told readout's, where
+   0.2 or more was written (0.86 against 0.76).
+23. Told, the released encoder is read at every pair: **met.** Meta's
+   error is 0.02, 0.00, 0.00, 0.05 above the readout fitted at that
+   pair (0.74, 0.67, 0.53, 0.43); its coefficient is −0.55 to −0.49
+   and `w14`'s −0.16 to −0.09.
+24. Told, still not level on still points: the wording did not say
+   which of `w14`'s readouts, and the two readings differ. Against
+   `w14`'s 6-frame readout (1.60, the number prediction 21 names):
+   **met**, Meta's told readout is at 0.55, 1.05 under. Against
+   `w14`'s own told readout (0.67 [0.61, 0.73]): **not met**, 0.12
+   under where 0.2 was written. Both are given wherever this is
+   quoted.
+
+**By the rule, now complete.** On the error at moving points Meta
+after the fitted offset is within 0.03 of `w14` as scored at every
+pair (0.82, 0.71, 0.53, 0.43 against 0.82, 0.71, 0.56, 0.41). On the
+separation shown 1 apart the best of Meta's readouts is the one
+fitted at 1 frame, 0.60 (0.56 with the 6-frame readout, 0.55 told,
+0.38 not told), against `w14`'s 1.60: not within 0.2. So the third
+line of the rule applies and both are given: "Told the interval, a
+readout on the released encoder matches `w14` on points that move; it
+does not tell moving from still at a short interval as `w14` does."
+The rows go into the paper and "the readout baseline was not
+compared" leaves the limitations. One departure from the letter of
+the rule, said here: the rows are a table of their own beside the
+point-track table and not rows of it, because that table's columns
+are shares and the baseline's share is 0 by construction.
+
+**Not predicted, and in the paper with the rest.**
+- `w14`'s lead on still points belongs to its 6-frame readout. Shown
+  1 apart its readouts separate by 1.60 (fitted at 6 frames), 0.69
+  and 0.67 (fitted on the four pairs, not told and told) and 0.46
+  (fitted at 1 frame); Meta's by 0.56, 0.38, 0.55 and 0.60. Readout
+  for readout `w14` is ahead by 1.04 with the 6-frame readout, by
+  0.31 and 0.12 with the joint ones, and behind by 0.14 with the
+  1-frame one. Shown 6 apart `w14`'s joint readouts separate by 0.76
+  and 0.90 where its 6-frame readout gives 1.86 and Meta's told
+  readout 1.66: a readout made to serve every pair on `w14` gives a
+  separation that hardly moves with the pair (0.67 to 0.91) and is
+  about half the size. Why is not known and was not tested. The
+  paper's sentence on moving against still names the readout.
+- What `w14` does that the released encoder does not, on labels at
+  every pair with nobody told the interval: one readout has an error
+  of 0.73, 0.64, 0.52, 0.50 where Meta's has 0.86, 0.73, 0.62, 0.64,
+  better by 0.09 to 0.14 at every pair, and `w14` gains nothing from
+  being told (0.01 at every pair) where Meta gains 0.06 to 0.16. Told,
+  the two are within 0.04 at every pair.
+- Meta's told readout is 0.06, 0.04, 0.03 better than `w14` as
+  scored at 1, 2, 4 frames and 0.07 worse at 6: with labels at every
+  pair and the interval told, a readout on the released encoder is a
+  little ahead of `w14`'s single 6-frame readout away from 6 frames.
+
+**Limits.** One run of `w14` (epoch 90), one seed of the folds,
+RoboTAP only; the joint readouts were not run on DAVIS, on the
+controls or on the other seeds. Linear readouts. Nothing here is a
+task.
+
+### Stage D: the rest of the scoring chain, scored 2026-12-22 (server, commit `2e9b63e`)
+
+The chain printed `=== SCORING DONE` with every one of its 23 steps
+at exit 0. Read here: D8 on RoboTAP, DAVIS tracking of the released
+model and the four arms, the false clock on RoboTAP and DAVIS (D9,
+D1, D8; D5 takes no time), still points on RoboTAP, and the
+point-track test on DAVIS. Pairs that end at the label; one seed
+each; D1 is its weights at update 2,000 and D8 at 3,000, where the
+stop rule ended them, D5 and D9 at 9,000. One output pasted. Measured,
+from the chain's own clock: D8 on RoboTAP 177 minutes with the GPU
+shared with two other jobs of ours for part of it; then, with nothing
+else of ours on the GPU, tracking 6 to 7 minutes a model, a RoboTAP
+false clock 82 to 83, a still step 22, a DAVIS step 27 to 28, a DAVIS
+false clock 29 to 30.
+
+**Lone token, sensitivity and share.** RoboTAP at 2, 4, 6 frames
+(38,147 labels, 265 videos); DAVIS at 1, 2, 4, 6 (18,189 labels, 30
+videos; intervals there are up to 0.3 wide).
+
+| | RoboTAP sensitivity | RoboTAP share | DAVIS sensitivity | DAVIS share |
+|---|---|---|---|---|
+| Released model (gate B1) | 0.59, 0.75, 0.83 | 0.98, 0.89, 0.89 | 0.50, 0.54, 0.66, 0.68 | 1.04, 1.17, 1.13, 1.08 |
+| D5, 9,000 | 0.60, 0.74, 0.82 | 1.00, 0.90, 0.89 | 0.42, 0.46, 0.52, 0.54 | 0.91, 1.09, 1.14, 1.14 |
+| D1, stopped at 2,000 | 0.44, 0.58, 0.65 | 0.49, 0.39, 0.32 | 0.30, 0.33, 0.41, 0.47 | 0.49, 0.57, 0.61, 0.57 |
+| D8, stopped at 3,000 | 0.44, 0.59, 0.66 | 0.68, 0.59, 0.54 | 0.27, 0.34, 0.41, 0.43 | 0.84, 0.94, 0.92, 0.88 |
+| D9, 9,000 | 0.56, 0.70, 0.79 | 0.38, 0.31, 0.28 | 0.42, 0.47, 0.56, 0.59 | 0.19, 0.23, 0.23, 0.23 |
+
+Upper ends of the DAVIS share intervals: D1 0.72 to 0.88, D9 0.26 to
+0.31. D8 on RoboTAP at 1 frame (not counted): 0.36 and 0.64.
+
+**The token last in a clip (`past`), share.** RoboTAP at 2, 4, 6
+(31,218 labels): released 0.92, 1.00, 1.00; D5 0.96, 1.05, 1.03; D1
+0.82, 0.89, 0.87; D8 0.91, 0.99, 0.99; D9 0.68, 0.80, 0.80. DAVIS at
+1, 2, 4, 6 (6,523 labels, 24 videos): released 0.79, 0.89, 0.96,
+1.00; D5 0.80, 1.01, 1.22, 1.38; D1 0.72, 0.82, 0.97, 0.86; D8 0.85,
+0.99, 1.01, 1.00; D9 0.45, 0.60, 0.71, 0.64. No prediction was
+written for this layout.
+
+**False clock, lone token, clock share over all times told (1 follows
+the clock, 0 ignores it), readouts fitted at 1, 2, 4, 6 frames.**
+
+| | RoboTAP | DAVIS |
+|---|---|---|
+| D1 | 0.34, 0.42, 0.47, 0.45 | 0.42, 0.43, 0.41, 0.35 |
+| D8 | 0.26, 0.25, 0.23, 0.22 | 0.17, 0.17, 0.15, 0.13 |
+| D9 | 0.56, 0.58, 0.58, 0.60 | 0.85, 0.83, 0.75, 0.72 |
+
+Intervals on RoboTAP are within 0.04; on DAVIS up to +0.2 above. With
+the feature of the first frame shown twice taken off: D1 0.12, 0.31,
+0.47, 0.38 and 0.51, 0.55, 0.50, 0.43; D8 0.02, 0.24, 0.25, 0.23 and
+0.22, 0.20, 0.16, 0.14; D9 0.48, 0.57, 0.61, 0.63 and 0.80, 0.82,
+0.75, 0.71. For scale, from the record: `w14` 0.99 to 1.31 on DAVIS,
+the timed control `w12` 0.16 to 0.22, with pairs that start at the
+label.
+
+**Moving against still, RoboTAP, readout fitted at 6 frames** (38,147
+moving rows, 55,716 still rows, 2,034 points with rows of both kinds).
+
+| | Separation shown 1, 2, 4, 6 apart, octaves | Last frame twice | Change 6 to 1 | The same inside one point | Ranked above at 1, 6 |
+|---|---|---|---|---|---|
+| Released model (gate B1) | 0.15, 0.63, 1.31, 1.73 | −0.06 | −1.57 | −1.20 | 0.54, 0.93 |
+| D5 | 0.05, 0.54, 1.22, 1.62 | −0.03 | −1.57 | −1.22 | 0.47, 0.92 |
+| D1 | 0.40, 0.65, 1.00, 1.29 | +0.01 | −0.89 | −0.74 | 0.68, 0.89 |
+| D8 | 0.45, 0.75, 1.20, 1.43 | +0.29 | −0.98 | −0.84 | 0.69, 0.89 |
+| D9 | 0.77, 1.12, 1.46, 1.66 | +0.08 | −0.88 | −0.75 | 0.80, 0.92 |
+
+**DAVIS-2017 tracking, frame mode, J&F over 61 objects:** released
+57.7; D1 57.6; D8 55.8; D9 53.5; D5 46.2.
+
+**Against the predictions.**
+2. The DAVIS half (D1's share under 0.6 at each pair): **failed by
+   the letter at one pair**, 0.61 at 4 frames (0.49, 0.57, 0.57 at
+   the others). D9, read on the same line: 0.19 to 0.23, **holds**.
+3. D1's clock share 0.4 to 1.3 at 2, 4, 6 frames, lone token,
+   RoboTAP: **met by the letter**, 0.42, 0.47, 0.45 with lower ends
+   0.40, 0.45, 0.43; with the first frame's feature taken off it is
+   0.31 and 0.38 at 2 and 6 frames. No line was written for D9: it is
+   at 0.58, 0.58, 0.60, and 0.72 to 0.83 on DAVIS.
+4. D1 loses less than half the separation the released model loses
+   from 6 apart to 1: **failed.** D1 loses 0.89 and D9 0.88 where the
+   released model loses 1.57: 0.57 and 0.56 of it, not under half.
+6. D8's share falls less than half as far from the released model's
+   as D1's: **failed.** D8 falls by 0.30, 0.30, 0.35 where D1 falls
+   by 0.49, 0.50, 0.57: 0.60 to 0.61 of it. D8 was stopped at 3,000
+   updates and D1 at 2,000, so the two are not at the same number of
+   updates.
+7. D1's tracking not more than 3 points under the released model's:
+   **met** (57.6 against 57.7), for weights stopped at 2,000 updates.
+   No line was written for D9: it is 4.2 under.
+11. In D1 both parts of the rate term fall to under half (mean over
+   the last 500 updates against updates 501 to 900, from each run's
+   `report.json`; a second output pasted): **met.** The term 0.1786
+   to 0.0103 (0.06 of it), the part of the frame means 0.0400 to
+   0.0035 (0.09), the rest 0.1386 to 0.0068 (0.05). D9, on which no
+   line was written: 0.1818 to 0.0082 (0.05); 0.0407 to 0.0031
+   (0.08); 0.1410 to 0.0051 (0.04).
+12. In D5 it does not fall under three quarters: **met**; it rises,
+   0.2435 to 0.3461 (1.42 of it), the part of the frame means 0.1296
+   to 0.1353 and the rest 0.1139 to 0.2107.
+
+**By the rules of 2026-12-18 and 2026-12-19.**
+- 1 fails for D1; 1 holds for D9; 2 holds for D9 on RoboTAP
+  (prediction 10) and on DAVIS; 5 holds. **The claim is the one
+  written for four terms**, the three and the timed difference term,
+  with D1's loss of motion and its readings on the way beside it, one
+  seed and one model said.
+- "It converts by its clock" was to be added only if 3 holds. 3 is a
+  line on D1 and holds by the letter for D1's stopped weights. For
+  D9, the run the claim is about, what is said is the number: its
+  lone token follows a false clock by 0.58 to 0.60 on RoboTAP and
+  0.72 to 0.83 on DAVIS, short of 1, and no line was written for it.
+- 6: D8 does not do as D1 (its share is 0.19 to 0.22 above D1's, its
+  intervals apart), so the claim is not made for the simpler loss. A
+  loss on the summary token moved the patch tokens' share part of the
+  way (to 0.54 to 0.68), lost as much motion as D1 (0.44 to 0.66),
+  does not follow its clock (0.22 to 0.25), and its readout tells
+  moving from still with one frame shown twice (0.29 octaves, ranked
+  0.62), so part of what it reads is the look of the patch. F8 is on
+  record as found in part.
+- 7 was a line on D1 and held. D9's tracking is reported with its
+  code: 4.2 points under the released model.
+- 11 and 12 hold, so the rule does not bar "by the rate term": the
+  term fell to a twentieth, in both its parts, in the two runs
+  trained on it, and rose in the run that was not. Said with it: the
+  term is measured after the map and ends near 0 there (0.008 to
+  0.010) while the share read through that map is still 0.18 to 0.21
+  and in the tokens 0.28 to 0.38, so the term being met is not the
+  share being 0.
+
+**Said with the claim, each a number above.**
+- The share stops at 0.28 to 0.38 on RoboTAP and 0.19 to 0.23 on
+  DAVIS, not near 0, and on the readings on the way it did not move
+  after update 1,000.
+- At the end of a clip D9 is at 0.68 to 0.80 on RoboTAP and 0.45 to
+  0.71 on DAVIS: most of the change is in the lone token.
+- Prediction 4 failed: D9 keeps 0.77 octaves between moving and still
+  shown 1 apart, where the released model keeps 0.15 and D5 0.05, and
+  it still loses 0.88 from 6 apart.
+- D9 reads less motion on DAVIS than the released model (0.59 against
+  0.68 at 6 frames) though not on RoboTAP (0.79 against 0.83).
+- Without the difference term (D1) motion was lost and the run
+  stopped at 2,000.
+
+**Not predicted.**
+- The baseline loses the most tracking: D5, 9,000 updates of the form
+  of LeVJEPA's own loss at a batch of 32 with no clock, is 11.5
+  points under the released model (46.2), and D9, the same updates
+  with the four terms, 4.2 under. D5's motion on RoboTAP is that of
+  the released model and on DAVIS it is lower (0.54 against 0.68 at 6
+  frames). So the 4.2 points cannot be put down to the four terms;
+  continuing to train this encoder on these videos at this batch
+  costs more without them. Why is not known. Nothing was run to
+  separate the batch, the videos and the length of the run.
+- D8's readout separates moving from still by 0.29 octaves when the
+  last frame is shown twice, where every other model here is within
+  0.08 of 0.
+
+**Not compared.** D9 with `w14`: the stage D scores use pairs that
+end at the label and the scores of `w14` in the paper pairs that
+start at it; `w14` has not been scored with pairs that end at the
+label. D9 is compared here with the released LeVJEPA and with D5
+only.
 
 ## 12. Order and cost
 

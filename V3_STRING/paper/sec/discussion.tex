@@ -8,14 +8,18 @@
   \item \emph{A teacher is required.} The target comes from a frozen copy
     of a released encoder and the student starts from the same weights.
     The speed code is a re-expression of motion information the teacher
-    already holds; we have not trained from random weights, nor, on
-    video, under an objective that needs no
-    teacher~\cite{kuhn2026levjepa}. In a small rendered world three
-    terms on one network give a speed code without one, from a
-    displacement code made with labels, and from random weights when a
-    term on the difference of
-    frames~\cite{karmann2026motionjepa} is added in a timed form
-    (supplement).
+    already holds; we have not trained from random weights. In a small
+    rendered world three terms on one network give a speed code without
+    a teacher, from a displacement code made with labels, and from
+    random weights when a term on the difference of
+    frames~\cite{karmann2026motionjepa} is added in a timed form. On
+    video we have one run without a teacher, from the released
+    LeVJEPA~\cite{kuhn2026levjepa} with those four terms: the interval
+    share of a lone token goes from 0.89 to 0.98 to 0.28 to 0.38 on the
+    robot videos, where the same updates without the clock stay at 0.89
+    to 1.00; it stops there, at the end of a clip it is 0.68 to 0.80,
+    tracking falls by 4.2 points, and without the difference term
+    motion is lost (supplement).
   \item \emph{On real video the conversion is partial.} From a lone token
     the whole feature moves half of the way to a fixed interval, and both
     lines we wrote in advance are missed. The reading against the teacher
@@ -34,10 +38,13 @@
     rigid translation at intervals training used.
   \item \emph{No task is shown to benefit.} Tracking compares features of
     single frames and is unchanged. We have not measured a task in which
-    the unit of time matters, nor compared with correcting a
-    displacement code after the encoder by subtracting $\log_2\delta$ at
-    the readout.
-  \item \emph{Scale.} Every model we train is one ViT-B, itself
+    the unit of time matters. On moving points a readout on the
+    released encoder that is told the interval is as accurate as ours
+    (Table~\ref{tab:told}); the gain we measure is that one readout
+    serves every interval untold, and that a readout fitted at a long
+    interval tells moving from still at a short one, and the second
+    holds for that readout only.
+  \item \emph{Scale.} Every model we train with a teacher is one ViT-B, itself
     distilled, for at most 27{,}000 updates; two released ViT-L encoders
     are read by the point-track test only. The three seeds of the method share their
     initial weights, and the controls are single runs. Rendered images,

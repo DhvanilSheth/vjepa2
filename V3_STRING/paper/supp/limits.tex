@@ -12,9 +12,8 @@ weights or without a pretrained teacher. The speed code is therefore a
 re-expression of motion information the teacher already holds; the method
 does not show that the information can be learned this way from the start.
 
-\paragraph{Without a teacher, in a rendered world only (added 2026-12-18).}
-We have tried a fixed interval with no teacher on rendered motion and not
-on video. The world: $64$\,px frames of a periodic texture moving at a
+\paragraph{Without a teacher, in a rendered world (added 2026-12-18).}
+We first tried a fixed interval with no teacher on rendered motion. The world: $64$\,px frames of a periodic texture moving at a
 steady velocity, in half of the scenes with a round object of its own
 texture and velocity; speeds log-uniform over $8$ to $96$\,px/s; frames
 drawn at any time, so gaps are log-uniform over $1/48$ to $1/4$\,s. The
@@ -83,8 +82,8 @@ difference of a later frame predicted from one moment's tokens. Which
 of the clock, the first term and a horizon in seconds that term needs
 beside it we have not separated. On video, the three terms are built for the released
 LeVJEPA encoder with a baseline, a control and an arm that adds the
-difference term, with predictions recorded; nothing has been trained, and a check we set before training
-did not pass. In that encoder, when only the earlier of two frames is
+difference term, with predictions recorded; the runs are the next
+paragraph. A check we set before training did not pass. In that encoder, when only the earlier of two frames is
 changed (2 frames before against 4), the token of a point at rest moves
 as far as the token of a moving point: 0.16 against 0.14 of the
 distance between tokens of different videos, where we had written that
@@ -98,6 +97,65 @@ $0.27$ over the six pairs of gaps): the change belongs to each patch,
 and we have not explained it. This is one rendered world of rigid motion and one small
 encoder whose starting point was made with labels; it is not evidence
 about video, and no encoder of this paper's tables was trained this way.
+
+\paragraph{Without a teacher, on video: one run (added 2026-12-22).}
+We then trained the released LeVJEPA ViT-L~\cite{kuhn2026levjepa} on
+7{,}376 videos with no teacher, no second copy of the weights and no
+stop-gradient, at a batch of 32, one seed for each of four losses. The
+released weights are held fixed for the first 900 updates. The
+terms act on a linear map of the tokens (1{,}024 to 256). \emph{Three
+terms}: the terms (1) to (3) of the rendered world. \emph{Four terms}:
+those and the timed difference term. \emph{Baseline}: prediction
+inside the clip in the form of LeVJEPA's own loss, with no clock.
+\emph{Summary}: the loss on the frame's summary token only. A run was
+to stop if the motion a linear readout finds in a lone token
+(sensitivity, on 40 robot videos) fell by 0.15. Twelve predictions and
+the rules for what we would say were recorded before any run. All
+scores below are the point-track test with pairs that end at the
+labelled frame, so they are compared with the released LeVJEPA and the
+baseline and not with the rows of Table~\ref{tab:tracks}.
+
+The three terms lost motion and were stopped after 2{,}000 updates
+(sensitivity 0.44 to 0.65 at $k = 2, 4, 6$ on RoboTAP, against 0.59 to
+0.83 for the released model); we had predicted that they would keep
+it. The summary loss was stopped after 3{,}000. The four terms and the
+baseline ran 9{,}000 updates. With four terms the interval share of a
+lone token is 0.38, 0.31, 0.28 on RoboTAP at $k = 2, 4, 6$ and 0.19 to
+0.23 on DAVIS, with sensitivity 0.56 to 0.79 and 0.42 to 0.59; the
+released model is at 0.89 to 0.98 and 1.04 to 1.17, and the baseline at
+0.89 to 1.00 and 0.91 to 1.14. The lines we had written for a code at a
+fixed interval (share $-0.3$ to $0.5$ with motion kept; the baseline at
+0.6 or more) are met by the four terms and not by the three, so by our
+rule the claim is for four terms: on real video, with no teacher from
+start to end, they turn the released displacement code most of the way
+into a code at a fixed interval, and the same updates without the clock
+and the rate term do not.
+
+What goes with that claim. It is one seed and one model. The share stops
+at 0.28 to 0.38, and on the readings taken during training it did not
+move after update 1{,}000. At the end of a clip the same weights are at
+0.68 to 0.80 on RoboTAP and 0.45 to 0.71 on DAVIS (released 0.92 to
+1.00 and 0.79 to 1.00): most of the change is in the lone token. Told a
+false clock, the answer follows it by 0.58 to 0.60 of what the clock
+asks on RoboTAP and 0.72 to 0.83 on DAVIS, short of 1 (the stopped
+three-term weights 0.42 to 0.47, the summary loss 0.22 to 0.25).
+Moving points are put 0.77 octaves above still ones when the frames
+are 1 apart, where the released model keeps 0.15 and the baseline
+0.05, but the separation still falls by 0.88 from 6 apart, 0.56 of the
+released model's fall where we had written under half. Read through
+the map the loss acts on, the share is 0.18 to 0.21; through a random
+map of that shape it is 0.32 to 0.38, as in the tokens. DAVIS tracking
+is 53.5 against 57.7 for the released model. The baseline is at 46.2,
+which we had not predicted and cannot explain: continuing to train
+this encoder on these videos at this batch costs more tracking without
+the terms than with them. The summary loss moves the share part of the
+way (0.54 to 0.68) with motion lost; we had predicted under half of
+the three terms' change and it is 0.6 of it. The rate term
+itself fell to a twentieth of its value in the two runs trained on it,
+in both its parts (the part all tokens of a frame share, and the rest),
+and rose by 0.4 of its value in the baseline, as we had predicted of
+each. It is measured after the map and ends near zero there while the
+share does not, so meeting the term is not the same as a share of 0.
 
 \paragraph{On real video the whole feature is converted by half.}
 The rendered speed test uses translations of still images, without motion
@@ -210,8 +268,22 @@ such as recognition at a frame rate other than the training one or
 prediction for control at a different step. A user who knows the interval
 can also correct for it after the encoder: for a displacement code,
 subtracting $\log_2\delta$ at the readout gives speed with no training. We
-have not compared \method{} with that baseline on any task, and the case
-for moving the correction into the encoder rests on such a comparison.
+compared \method{} with that baseline on the point-track test and on no
+task (Table~\ref{tab:told}; eight predictions written first, of which
+three failed in whole or in part and a fourth holds on one reading of
+its wording only). On points that move, the released
+encoder with $\log_2\delta$ times one coefficient taken off, the
+coefficient measured without labels, is within 0.03 octaves of
+\method{} at every interval on RoboTAP; on DAVIS \method{} is 0.10
+better at one frame, level at two and 0.06 worse at four. One readout
+used at every interval and not told it is 0.09 to 0.14 octaves better
+on \method{} than on the released encoder. On still points \method{}
+is ahead by one octave at one frame apart with the readout fitted at
+six frames, and by 0.12 to 0.31 with a readout fitted on all four
+intervals; with a readout fitted at one frame it is behind by 0.14.
+The case for moving the correction into the encoder therefore rests,
+so far, on a readout not having to be told the interval, and on one
+readout carrying from a long interval to a short one.
 
 \paragraph{Per-frame features need the frame fed twice.}
 Tracking is kept for tokens made of one frame fed twice, which is how the
@@ -224,7 +296,7 @@ footage carry timestamps that differ from the time of capture, and the
 method takes them at their word.
 
 \paragraph{Scale.}
-Every model we train is one ViT-B, itself distilled from a larger model,
+Every model we train with a teacher is one ViT-B, itself distilled from a larger model,
 for at most 27{,}000 updates; two released ViT-L encoders are read by the
 point-track test only. The results of the method at 9{,}000 updates are
 from three runs that start from the same weights and differ in the order

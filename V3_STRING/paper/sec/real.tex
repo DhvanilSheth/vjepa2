@@ -326,6 +326,82 @@ for the released model and $-0.40$ and $-0.31$ for \method{}, smaller by
 60 to 70\% and not zero. On DAVIS only 7 videos hold still points, fewer
 than the 10 we had required, and we do not read it.
 
+\paragraph{The interval told to the readout.}
+Someone who has the released encoder and knows the frame interval can
+correct for it after the encoder, with no training. We gave the released
+ViT-B such readouts on RoboTAP (Table~\ref{tab:told}), with eight
+predictions and the rule for what we would say written before any was
+run. Its readout fitted at $k = 6$ is off by 1.64 octaves at $k = 1$.
+Taking $\log_2(k/6)$ off its answer leaves 1.16. Taking off that
+logarithm times one coefficient, measured on other videos as how far the
+answer moves with the interval and so from no label, leaves 0.82, 0.71
+and 0.53 at $k = 1, 2, 4$: level with \method{}, whose readout is told
+nothing (0.82, 0.71, 0.56; 0.85 to 0.91 at $k = 1$ in its other runs).
+We had predicted that the released encoder would stay at least 0.05
+behind, and it does not. On points that move, then, a readout told the
+interval does on the released encoder what our training does. What
+training changes is what a readout needs to be told. Fitted on the four
+intervals together and not told which is shown, one readout is off by
+0.73, 0.64, 0.52, 0.50 on \method{} and by 0.86, 0.73, 0.62, 0.64 on the
+released encoder; telling it the interval gains 0.01 on the first and
+0.06 to 0.16 on the second.
+
+On still points the correction does less. Shown 1 frame apart, the best
+readout we found for the released encoder, the one fitted at $k = 1$,
+puts moving points 0.60 octaves above still ones, against the 1.60 of
+\method{} above; an offset moves both kinds alike and changes nothing.
+That 1.60 belongs to the readout fitted at $k = 6$. The readout of
+\method{} fitted at $k = 1$ separates by 0.46, less than the released
+encoder's, and its readouts fitted on all four intervals by 0.67 to
+0.69, and at 6 frames apart by 0.76 to 0.90 where the released
+encoder's told readout gives 1.66. We had not predicted this and do not
+know its cause. What \method{} adds on still points is that a readout
+fitted at a long interval can be used at a short one. On DAVIS
+\method{} as scored is 0.10 octaves better at $k = 1$ than the released
+encoder after the fitted correction, level at $k = 2$ and 0.06 worse at
+$k = 4$. The readouts are linear, those fitted on four intervals were
+run for one model of each kind on RoboTAP only, and none of this is a
+task.
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lccccc@{}}
+    \toprule
+    & \multicolumn{4}{c}{Error at $k$ frames $\downarrow$} & Moving $-$ still \\
+    \cmidrule(lr){2-5}
+    Readout & 1 & 2 & 4 & 6 & at $k = 1$ $\uparrow$ \\
+    \midrule
+    \multicolumn{6}{@{}l}{\emph{Released ViT-B}} \\
+    Fitted at $k = 6$, as scored        & 1.64 & 1.21 & .66 & .43 & .56 \\
+    \quad less $\log_2(k/6)$            & 1.16 & .79  & .53 & .43 & .56 \\
+    \quad less a fitted part of it      & .82  & .71  & .53 & .43 & .56 \\
+    Fitted on all $k$, not told $k$     & .86  & .73  & .62 & .64 & .38 \\
+    Fitted on all $k$, told $k$         & .76  & .67  & .53 & .48 & .55 \\
+    Fitted at the $k$ shown             & .74  & .67  & .53 & .43 & .60 \\
+    \midrule
+    \multicolumn{6}{@{}l}{\emph{\method{}, 27{,}000 updates}} \\
+    Fitted at $k = 6$, as scored        & .82  & .71  & .56 & .41 & 1.60 \\
+    Fitted on all $k$, not told $k$     & .73  & .64  & .52 & .50 & .69 \\
+    Fitted on all $k$, told $k$         & .72  & .64  & .52 & .49 & .67 \\
+    Fitted at the $k$ shown             & .72  & .64  & .49 & .41 & .46 \\
+    \bottomrule
+  \end{tabular}
+  \caption{The interval told to the readout and not to the encoder.
+  RoboTAP, token alone, 39{,}903 moving and 56{,}705 still labels in 265
+  videos. Error: mean absolute error of the stated motion in octaves,
+  averaged over videos. Moving $-$ still: mean answer at a video's
+  moving points less that at its still points, in octaves, two frames
+  1 apart. \emph{A fitted part}: $\log_2(k/6)$ times a coefficient
+  (0.63 to 0.64) measured on other videos with no label; in a fold it
+  was not measured on it leaves a slope of at most 0.01. \emph{Told
+  $k$}: $\log_2 k$ is an input of the readout. A readout told $k$ has
+  an interval share of 0 by construction, so shares are not compared
+  here.}
+  \label{tab:told}
+\end{table}
+
 \paragraph{Two other released encoders.}
 Is the displacement code a matter of the size of the model, or of
 training against a teacher? We put the test to the released V-JEPA~2.1
