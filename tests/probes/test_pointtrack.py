@@ -1592,6 +1592,199 @@ class References(unittest.TestCase):
             pointtrack.reference_rows(still, squares, "displacement")
 
 
+LEAN = 0.3 / np.log2(6)  # `_leaning`: octaves of the conversion per octave of the time told and of the move shown
+
+
+def _leaning(n_videos=25, per_video=80, still=0, seed=0):
+    """Labels whose motion is not steady, by a law: a point shown to move x
+    (log2 px) over j frames goes on to x + (1 + LEAN (x - 2)) log2(6 / j) over
+    6.  Told j frames, an encoder that has learned the law answers that, so
+    its response to the clock at a move x is exactly 1 + LEAN (x - 2).  With
+    `still`, that many labels more per video that do not move, whose moves
+    over fewer than 6 frames are an error of the annotation of 1 px.
+    Returns (rows of the displacement reference, fold, table)."""
+    rng = np.random.default_rng(seed)
+    n = n_videos * per_video
+    video = np.repeat(np.arange(n_videos), per_video)
+    label, angle = rng.uniform(1.0, 6.0, n), rng.uniform(-np.pi, np.pi, n)
+    shown = {}
+    for j in range(1, 7):
+        away = np.log2(6 / j)
+        shown[j] = (label - away + 2 * LEAN * away) / (1 + LEAN * away)
+    rows = {
+        "video": video.astype(np.int32),
+        "point": np.tile(np.arange(per_video), n_videos).astype(np.int32),
+        "frame": np.zeros(n, dtype=np.int32),
+        "position": np.zeros(n, dtype=np.int8),
+        "dx": 2**label * np.cos(angle),
+        "dy": 2**label * np.sin(angle),
+        "x": {
+            pair: np.stack([shown[pair], np.cos(angle), np.sin(angle)], axis=1).astype(np.float32)
+            for pair in pointtrack.PAIR_FRAMES
+        },
+    }
+    extra = np.repeat(np.arange(n_videos), still)
+    table = {
+        "video": np.concatenate([video, extra]),
+        "fold": np.concatenate([video, extra]) % 5,
+        "moving": np.concatenate([np.ones(n, dtype=bool), np.zeros(len(extra), dtype=bool)]),
+        "label": np.concatenate([label, np.full(len(extra), -2.0)]),
+        "shown": {j: np.concatenate([shown[j], np.full(len(extra), -2.0 if j == 6 else 0.0)]) for j in shown},
+    }
+    return rows, video % 5, table
+
+
+class Conversions(unittest.TestCase):
+    """The response to a false clock that real motion asks for."""
+
+    def _split(self, converted, unsupported, fold):
+        arrays, report = _saved(converted, fold)
+        split = pointtrack.by_motion(arrays, n_boot=20)
+        length = np.hypot(converted["dx"], converted["dy"])
+        return split, pointtrack.unsupported_by_part(unsupported, length, split), report
+
+    def test_on_steady_motion_every_conversion_is_exact(self):
+        videos, squares = _steady_tracks(n_videos=20, n_points=16)
+        fold = pointtrack.fold_of([name for name, _ in videos])
+        table = pointtrack.conversion_table(videos, squares, fold)
+        rows, names, _ = pointtrack.reference_rows(videos, squares, "displacement")
+        row_fold = np.array([fold[names[v]] for v in rows["video"]])
+        label = np.log2(np.hypot(rows["dx"], rows["dy"]))
+        for kind in pointtrack.CONVERSIONS:
+            converted, unsupported, _ = pointtrack.convert(rows, row_fold, table, kind)
+            self.assertEqual({pair: set(several) for pair, several in converted["x_told"].items()},
+                             {pair: set(several) for pair, several in pointtrack.told_cells().items()})
+            for pair in pointtrack.PAIR_FRAMES:
+                np.testing.assert_allclose(converted["x"][pair][:, 0], label, atol=1e-3)  # the true clock
+                np.testing.assert_array_equal(converted["x"][pair][:, 1:], rows["x"][pair][:, 1:])
+                for told, x in converted["x_told"][pair].items():
+                    np.testing.assert_allclose(x[:, 0], label - np.log2(told / pair), atol=1e-3)
+            split, share, report = self._split(converted, unsupported, row_fold)
+            self.assertLess(report["error"]["6"]["1"]["value"], 0.02)
+            for pair, entry in split["pairs"].items():
+                for part in entry["parts"]:
+                    self.assertAlmostEqual(part["response"]["all"]["value"], 1.0, delta=0.02, msg=(kind, pair))
+            if kind == "steady":
+                self.assertEqual(max(max(several) for several in share.values()), 0.0)
+
+    def test_the_law_of_the_motion_is_learned_and_comes_out_as_the_response(self):
+        rows, fold, table = _leaning()
+        converted, unsupported, _ = pointtrack.convert(rows, fold, table, "moving points")
+        for p, pair in enumerate(pointtrack.PAIR_FRAMES):
+            x = rows["x"][pair][:, 0].astype(np.float64)
+            for j in range(1, 7):
+                found = converted["x"][pair] if j == pair else converted["x_told"][pair][j]
+                asked = x + (1 + LEAN * (x - 2)) * np.log2(6 / j)
+                edge = np.log2(6 / j) if j < 6 else 0.0
+                low, high = [(end - edge + 2 * LEAN * edge) / (1 + LEAN * edge) for end in (1.0, 6.0)]
+                inside = (x > low + 0.6) & (x < high - 0.6)  # clear of the ends, where the mean leans to one side
+                np.testing.assert_allclose(found[inside, 0], asked[inside], atol=0.03, err_msg=f"{pair} told {j}")
+                self.assertFalse(unsupported[inside, p, j - 1].any())
+                beyond = (x < low - 0.4) | (x > high + 0.4)
+                self.assertTrue(unsupported[beyond, p, j - 1].all())
+        split, share, _ = self._split(converted, unsupported, fold)
+        read = 0
+        for pair, entry in split["pairs"].items():
+            for part, off in zip(entry["parts"], share[pair]):
+                if off < 0.02:
+                    read += 1
+                    asked = 1 + LEAN * (np.log2(part["median_shown_px"]) - 2)
+                    self.assertAlmostEqual(part["response"]["all"]["value"], asked, delta=0.12, msg=(pair, part))
+        self.assertGreaterEqual(read, 3)
+        # the slowest and the fastest of one pair respond differently, and a steady conversion does not show it
+        self.assertGreater(split["pairs"]["2"]["fast_less_slow"]["all"]["value"], 0.2)
+        steady, none, _ = pointtrack.convert(rows, fold, table, "steady")
+        split, _, _ = self._split(steady, none, fold)
+        for entry in split["pairs"].values():
+            self.assertAlmostEqual(entry["fast_less_slow"]["all"]["value"], 0.0, delta=0.01)
+
+    def test_a_row_is_converted_by_what_other_folds_show(self):
+        rows, fold, table = _leaning()
+        before, _, curves = pointtrack.convert(rows, fold, table, "moving points")
+        self.assertEqual(sorted(curves), [0, 1, 2, 3, 4])
+        own = table["fold"] == 2
+        changed = {**table, "label": np.where(own, table["label"] + 3.0, table["label"])}
+        after, _, _ = pointtrack.convert(rows, fold, changed, "moving points")
+        for pair in pointtrack.PAIR_FRAMES:
+            np.testing.assert_array_equal(after["x"][pair][fold == 2], before["x"][pair][fold == 2])
+            self.assertGreater(np.abs(after["x"][pair][fold != 2] - before["x"][pair][fold != 2]).max(), 0.3)
+
+    def test_still_points_teach_only_the_kind_that_reads_them(self):
+        """Labels that do not move, shown to move 1 px by an error of the
+        annotation: with them a move of 1 px over 1 frame means less."""
+        rows, fold, table = _leaning(still=40)
+        alone, _, _ = pointtrack.convert(rows, fold, _leaning()[2], "moving points")
+        moving, _, _ = pointtrack.convert(rows, fold, table, "moving points")
+        every, _, _ = pointtrack.convert(rows, fold, table, "all points")
+        np.testing.assert_array_equal(moving["x"][1], alone["x"][1])
+        near = np.abs(rows["x"][1][:, 0]) < 0.2
+        self.assertGreater(near.sum(), 20)
+        self.assertLess((every["x"][1] - moving["x"][1])[near, 0].mean(), -2.0)
+        far = rows["x"][1][:, 0] > 1.5
+        np.testing.assert_allclose(every["x"][1][far], moving["x"][1][far], atol=1e-3)
+        with self.assertRaisesRegex(ValueError, "one of"):
+            pointtrack.convert(rows, fold, table, "learned")
+        # the curve starts at the shortest move there can be
+        for floor in (0.25, 1.0):
+            _, _, curves = pointtrack.convert(rows, fold, table, "all points", floor=floor)
+            self.assertEqual({float(grid[0]) for several in curves.values() for grid, _, _ in several.values()}, {np.log2(floor)})
+
+    def test_a_curve_by_hand(self):
+        rng = np.random.default_rng(0)
+        shown, video = np.concatenate([np.full(60, 1.0), np.full(60, 3.0), np.full(49, 5.0)]), np.arange(169) % 6
+        residual = np.concatenate([rng.permutation(np.repeat([0.2, 0.6], 30)), np.full(60, -1.0), np.full(49, 9.0)])
+        label = shown + np.log2(6 / 2) + residual
+        shown = np.concatenate([shown, [np.nan]])  # a point not seen at that frame says nothing
+        grid, correction, supported = pointtrack.conversion_curve(shown, np.append(label, 50.0), np.append(video, 0), 2)
+        self.assertEqual((grid[0], grid[-1], grid[1] - grid[0]), (-2.0, 8.0, 0.125))
+        np.testing.assert_array_equal(np.flatnonzero(supported), np.flatnonzero((abs(grid - 1) <= 0.25) | (abs(grid - 3) <= 0.25)))
+        at = {float(x): float(c) for x, c in zip(grid, correction)}
+        self.assertAlmostEqual(at[1.0], 0.4)
+        self.assertAlmostEqual(at[3.0], -1.0)
+        self.assertAlmostEqual(at[-2.0], 0.4)  # before the first supported move: held
+        self.assertAlmostEqual(at[8.0], -1.0)  # after the last (49 rows at 5 are one too few): held
+        self.assertAlmostEqual(at[2.0], -0.3)  # between two: on the line that joins them
+        # enough rows, too few videos
+        with self.assertRaisesRegex(ValueError, "told 2 frames.*nothing to learn"):
+            pointtrack.conversion_curve(shown[:60], label[:60], np.arange(60) % 4, 2)
+        # rows are weighted by how near they are
+        shown, label = np.repeat([1.0, 1.25], 40), np.repeat([1.0, 2.25], 40)
+        _, correction, _ = pointtrack.conversion_curve(shown, label, np.arange(80) % 5, 6)
+        self.assertAlmostEqual(correction[np.argmin(abs(grid - 1.0))], np.exp(-0.5) / (1 + np.exp(-0.5)))
+
+    def test_the_table_holds_every_label_and_skips_frames_not_seen(self):
+        videos, squares = _steady_tracks(n_videos=3, n_points=40, slowest=0.01)
+        self.assertLess(min(np.hypot(labels["dx"], labels["dy"]).min() for _, labels in videos), 0.4)  # under the floor
+        squares = {name: value.copy() for name, value in squares.items()}
+        squares["v01"][:, 9] = np.nan
+        fold = {"v00": 0, "v01": 1, "v02": 4}
+        table = pointtrack.conversion_table(videos, squares, fold, floor=0.5)
+        self.assertEqual(len(table["label"]), sum(len(labels["frame"]) for _, labels in videos))
+        self.assertGreater((~table["moving"]).sum(), 0)
+        np.testing.assert_array_equal(np.unique(table["fold"]), [0, 1, 4])
+        start = 0
+        for v, (name, labels) in enumerate(videos):
+            here = slice(start, start + len(labels["frame"]))
+            start += len(labels["frame"])
+            self.assertTrue((table["video"][here] == v).all())
+            np.testing.assert_array_equal(table["moving"][here], labels["moving"])
+            length = np.hypot(labels["dx"], labels["dy"])
+            np.testing.assert_allclose(table["label"][here], np.log2(np.maximum(length, 0.5)))
+            for j in range(1, 7):
+                found = table["shown"][j][here]
+                missing = (name == "v01") & ((labels["frame"] == 9) | (labels["frame"] + j == 9))
+                np.testing.assert_array_equal(np.isnan(found), missing)
+                np.testing.assert_allclose(found[~missing], np.log2(np.maximum(length * j / 6, 0.5))[~missing], atol=1e-6)
+
+    def test_the_share_of_answers_without_support_by_hand(self):
+        report = {"bins": 3, "pairs": {"1": {"edges_px": [4.0, 8.0]}, "6": {"edges_px": [4.0, 8.0]}}}
+        unsupported = np.zeros((4, 4, 6), dtype=bool)
+        unsupported[0, 0, :3] = True  # a slow row at the pair of 1 frame
+        unsupported[3, 3] = True  # a fast one at the pair of 6
+        found = pointtrack.unsupported_by_part(unsupported, np.array([2.0, 3.0, 5.0, 20.0]), report)
+        self.assertEqual(found, {"1": [0.25, 0.0, 0.0], "6": [0.0, 0.0, 1.0]})
+
+
 # --------------------------------------------------------------------------- #
 # the command
 # --------------------------------------------------------------------------- #
@@ -2606,6 +2799,53 @@ class Command(unittest.TestCase):
                     self.assertEqual(part["floored"]["1"], 0.0)
                 written = json.loads((root / "out" / "g0_pointtrack_reference_check.json").read_text())
                 self.assertEqual(written["settings"]["floor_px"], 0.25)
+
+    def test_the_reference_command_with_a_clock(self):
+        """Blobs that move steadily: every conversion follows the clock
+        exactly, what was there before does not change, and the result has a
+        name of its own."""
+        data = _dot_file("xy")
+        for record in data.values():
+            record["occluded"][:, 5::16] = True
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            path = root / "tapvid.pkl"
+            with open(path, "wb") as handle:
+                pickle.dump(data, handle)
+            argv = ["reference", "--tapvid", str(path), "--out", str(root / "out")]
+            plain = run.main(argv)
+            self.assertNotIn("clock", plain)
+            tables = mock.Mock(wraps=pointtrack.conversion_table)
+            splits = mock.Mock(wraps=pointtrack.by_motion)
+            with mock.patch.object(pointtrack, "CONVERSION_ROWS", 5), mock.patch.object(pointtrack, "CONVERSION_VIDEOS", 1):
+                with mock.patch.object(pointtrack, "conversion_table", tables), mock.patch.object(pointtrack, "by_motion", splits):
+                    report = run.main(argv + ["--clock"])
+            for kind in pointtrack.REFERENCES:
+                self.assertEqual(json.dumps(report[kind], sort_keys=True), json.dumps(plain[kind], sort_keys=True))
+            # a point is not read in a frame it is hidden in
+            squares = tables.call_args.args[1]
+            for name, record in data.items():
+                np.testing.assert_array_equal(np.isnan(squares[name]).all(axis=2), record["occluded"])
+                np.testing.assert_array_equal(np.isnan(squares[name]).any(axis=2), record["occluded"])
+            self.assertEqual(splits.call_count, 3)
+            by_name = pointtrack.fold_of(sorted(data))
+            for call in splits.call_args_list:
+                arrays = call.args[0]
+                np.testing.assert_array_equal(arrays["alone_fold"], [by_name[f"dot{v}"] for v in arrays["alone_video"]])
+            for kind in pointtrack.CONVERSIONS:
+                part = report["clock"][kind]
+                self.assertLess(part["error"]["6"]["1"]["value"], 0.05)
+                self.assertEqual(set(part["by_motion"]["unsupported"]), {"1", "2", "4", "6"})
+                for entry in part["by_motion"]["pairs"].values():
+                    self.assertAlmostEqual(entry["whole"]["all"]["share"]["value"], 1.0, delta=0.05, msg=kind)
+            self.assertEqual(report["clock"]["steady"]["correction"]["0"], {})
+            self.assertEqual(set(report["clock"]["all points"]["correction"]["0"]), {"1", "2", "3", "4", "5", "6"})
+            self.assertEqual(
+                sorted(f.name for f in (root / "out").iterdir()),
+                ["g0_pointtrack_reference.json", "g0_pointtrack_reference_clock.json"],
+            )
+            written = json.loads((root / "out" / "g0_pointtrack_reference_clock.json").read_text())
+            self.assertEqual(set(written["clock"]), {"learned_from", *pointtrack.CONVERSIONS})
 
     def test_labels_at_every_nth_frame_and_a_folder_of_unpacked_videos(self):
         """`--every 3` analyses exactly the rows of the full run whose label

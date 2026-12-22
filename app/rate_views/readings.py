@@ -53,11 +53,19 @@ def _encode(model, kind, scenes, shown_frames, told_frames, device, batch=200):
     return torch.cat(out)
 
 
-def picked_rows(scenes, patch, per_scene, generator):
+def flicker_times(kind, n, shown=PAIRS):
+    """[n, K]: every time a frame is drawn at when the two frames of a moment
+    are `shown` frames apart, for `world.draw_flicker`."""
+    gaps = torch.tensor(shown, dtype=torch.float32) / FPS
+    return arms.moment_times(kind, gaps).unique().expand(n, -1)
+
+
+def picked_rows(scenes, patch, per_scene, generator, still=False):
     """(scene [rows], patch [rows], velocity [rows, 2]): up to `per_scene`
-    patches of every scene that hold moving content of one kind only."""
+    patches of every scene that hold moving content of one kind only; with
+    `still`, content that does not move."""
     velocity, kind = world.patch_labels(scenes, torch.zeros(len(scenes["radius"])), patch)
-    usable = (kind >= 0) & (velocity.norm(dim=2) > 0)
+    usable = (kind >= 0) & ((velocity.norm(dim=2) > 0) != still)
     scene, place = [], []
     for s in range(len(usable)):
         candidates = usable[s].nonzero()[:, 0]
@@ -68,14 +76,18 @@ def picked_rows(scenes, patch, per_scene, generator):
     return scene, place, velocity[scene, place]
 
 
-def collect(model, n_scenes=600, per_scene=4, device="cpu", seed=SCENES_SEED):
+def collect(model, n_scenes=600, per_scene=4, device="cpu", seed=SCENES_SEED, flicker=None):
     """The rows `pointtrack.analyse` takes, the fold of each, and the scenes'
-    tokens at 4 frames apart with what each patch holds (for `space`)."""
+    tokens at 4 frames apart with what each patch holds (for `space`).
+    flicker: (strength, memory in seconds) of `world.draw_flicker`, over the
+    same scenes and rows as without it."""
     kind, timed = model.kind, model.encoder.takes_frame_times
     generator = torch.Generator(device="cpu")
     generator.manual_seed(seed)
     scenes = world.draw_scenes(n_scenes, generator)
     scene, place, velocity = picked_rows(scenes, model.encoder.patch_size, per_scene, generator)
+    if flicker is not None:
+        scenes = world.draw_flicker(scenes, flicker_times(kind, n_scenes), *flicker, generator)
     was_training = model.training
     model.eval()
     with torch.no_grad():
@@ -129,9 +141,9 @@ def rank(features):
     return float(values.sum() ** 2 / (values**2).sum()) if values.sum() > 0 else 0.0
 
 
-def read(model, device="cpu", n_scenes=600, n_boot=500, seed=SCENES_SEED):
+def read(model, device="cpu", n_scenes=600, n_boot=500, seed=SCENES_SEED, flicker=None):
     """The whole reading of one model, as a dict of plain numbers."""
-    rows, fold, frames = collect(model, n_scenes=n_scenes, device=device, seed=seed)
+    rows, fold, frames = collect(model, n_scenes=n_scenes, device=device, seed=seed, flicker=flicker)
     report, _ = pointtrack.analyse(rows, fold, n_folds=N_FOLDS, n_boot=n_boot)
     out = {"rows": report["rows"], "scenes": report["videos"], "pairs": list(PAIRS), "readout": {}, "clock": {}}
     for pair in PAIRS:

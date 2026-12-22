@@ -3725,6 +3725,316 @@ well on the test is likely to do well here and this is not
 independent evidence; the points that both move and rest are 2,098
 of some 96,000 rows; the translation is linear.
 
+**Correction to the wording, 2026-12-22, with the run going and none of
+its results seen.** The entry says the interval is told to nobody. That
+is true of a classifier or a gallery used as it is. It is not true of the
+two ways that need no label: a threshold moved to the rate shown, and
+tokens translated from the rate shown to 6 frames, are fitted once per
+rate, so whoever uses them has to know **which rate a clip is at** and to
+have seen unlabelled video at that rate. They need not know it in
+seconds. So of Meta's four label-free ways only one, as fitted, is open
+to someone who has a clip and not its rate.
+- The predictions and the rule stand as written. The bar (the best of
+  the four) is higher than the claim needs, and it is kept.
+- What a tie means is said more exactly: if a label-free way ties, the
+  paper says that way needs the rate of each clip to be known and video
+  at that rate, and that `w14` was given the interval of each clip by its
+  own clock input. **`w14` is told the interval too: the encoder is.**
+  What is compared is where the interval has to be known, at the encoder
+  or by whoever uses its features, and not whether it is known.
+
+
+### 2026-12-22, later still: does unsteady motion explain the uneven response to the clock? (tracks alone, no encoder), with predictions before the run
+
+An outside review of the theory says that the target of a fixed 0.25 s
+is not a speed at an instant, that the move over a short pair scaled by
+its time is not the move over 0.25 s when motion is not steady, and that
+this explains (a) how far a lone token falls short and (b) why the
+response of `w14` to its clock depends on how far the point moves
+between the two frames shown (§11a, 2026-12-15, check 1: 0.64 at 1 px,
+0.96 to 1.03 at 2 px, 1.23 to 1.39 from 4 to 11 px, 0.84 at 34 px),
+which the paper says we cannot explain.
+
+**(a) is already measured** (§11a, 2026-12-14, `run reference`): on
+DAVIS the annotated move over 1 frame times 6 is off by 0.61 octaves
+under the 6-frame readout, where `w14` is off by 0.76 and the released
+model by 1.41. The review did not have it because the paper gives the
+shares of that reference and not its errors. The share of a perfect
+rescaling is −0.03 to −0.02, so unsteady motion does not make the share
+of `w14` (−0.26 at 1 frame).
+
+**(b) is tested here.** An encoder that does not exist reads the move
+between its two frames off the annotations, with no error of its own,
+and converts it to 0.25 s by the time it is told
+(`pointtrack.convert`), in three ways:
+
+| Way | The conversion |
+|---|---|
+| steady | the move times 6 / (frames told) |
+| moving points | the mean label of the rows of other folds' videos that show such a move over that many frames; moving labels only, what the readouts are fitted on |
+| all points | the same from every label, still ones too, as a training video shows an encoder both |
+
+The two learned ways are the best answer there is, given the move and
+the time, for the motion on these videos. If an encoder trained on real
+motion responds unevenly because real motion is unsteady, these respond
+unevenly in the same way. They go through the analysis `w14` went
+through: the same 18,184 labels, folds, readouts, false clocks and
+thirds.
+
+**What is read.** For each pair, the response of the fastest third less
+that of the slowest, inside folds, over all six times told. For `w14` at
+epoch 90 at the pairs of 1, 2, 4, 6 frames: +0.73, +0.41, −0.12, −0.48.
+Inside a pair the readout and its sensitivity are one, so the number
+does not depend on how much a readout shrinks its answers; between pairs
+the level of the response does, and it is not compared.
+- Some answers are taken at a move no row shows at the time told (a fast
+  point of the pair of 6 frames told 1 frame). There the correction is
+  held at that of the nearest move that is shown (50 rows of 5 videos
+  within a quarter octave), and the share of such answers is given for
+  every third. **A third with more than half is not read.** Training
+  never showed `w14` such inputs either.
+
+**Predictions, written before the run.** DAVIS, every frame.
+40. **A check, arithmetic from the record.** Steady: a response of
+   1.17, 1.10, 1.01 and 0.98 at the four pairs (the shares of the
+   displacement reference), within 0.05, and the same in every third
+   within 0.05.
+41. **Learned from moving points, the sign is wrong at the short
+   pairs.** Fastest less slowest is below 0 at all four pairs. (Near 7
+   in 10: a long move over 1 frame does not go on for 6, a short one is
+   often the start of a longer one.)
+42. **Learned from all points, a little of the rise appears.** At the
+   pair of 1 frame it is between 0 and +0.36, that is above 0 and under
+   half of `w14`'s. (Near 5 in 10.)
+43. **The fall at long moves is there.** At the pair of 6 frames, −0.50
+   to −0.10 in both learned ways. (Near 6 in 10.)
+44. **So unsteady motion does not explain the curve.** Neither learned
+   way reaches half of `w14`'s number at both the pairs of 1 and 2
+   frames (+0.37 and +0.20). (Near 6 or 7 in 10.)
+45. **Learning the conversion helps little.** The error of the 6-frame
+   readout at 1 frame, learned from moving points: 0.50 to 0.60, where
+   steady gives 0.61. (Near 6 in 10.)
+46. **The curve of `w14` is found again on videos it was not drawn
+   from.** The twelve cells on DAVIS were put in order after they were
+   seen. On RoboTAP, from the rows of the false-clock run that is
+   queued (`run pointtrack-rows`), `w14` at epoch 90: fastest less
+   slowest above 0 at the pairs of 1 and 2 frames and below 0 at 6.
+   (Near 6 in 10.) The same reference is run on RoboTAP and read by
+   the same rule; no numbers are predicted for it.
+
+**The rule, fixed now.**
+- **Explained**: one learned way has the sign of `w14` at all four pairs
+  and at least half its size at the pairs of 1, 2 and 6. The paper says
+  the uneven response is what real motion asks for, and drops "we do not
+  know its cause".
+- **Half explained**: that holds at 6 frames and not at 1 and 2 (or the
+  other way round). The paper says which end is what motion asks for and
+  that the other is not explained.
+- **Not explained**: neither. The paper says unsteady motion was tested
+  and is not the cause, with the numbers.
+- 46 fails: the paper says the curve was found on DAVIS and not on the
+  second set.
+- If the pair of 1 or of 6 frames has an end third that is not read, no
+  conclusion is drawn on that end.
+- **Whatever comes**: the error of the perfect steady conversion goes
+  beside the error of `w14` in the paper, on both sets, and is called
+  what it is: what the annotated move allows. It is not a floor for an
+  encoder, which sees the pixels and not an annotation good to a
+  fraction of one.
+
+**Code.** `run reference --clock` (no GPU, no encoder); without the
+option the command and its file are as they were. Eight tests on
+stand-ins: on steady motion every way gives a response of 1; motion made
+by a law whose response is known at every move gives that response and a
+steady conversion does not show it; a row is converted by other folds
+only; still points change only the way that reads them; the curve, the
+table and the share without support by hand; the command whole.
+37 planted faults, 35 caught at once and 2 after a test was
+added for each. Duration: not measured.
+
+**Limits.** Thirty videos; annotations, whose error over one frame is
+part of what is learned; the videos `w14` was trained on are others
+(SA-V), so "what motion asks for" is that of the test videos; the
+encoder reads a move and not a feature, so this can say that motion
+suffices to make such a curve or does not, and not what `w14` does
+inside.
+
+### 2026-12-22, last: a state split into look and motion, and a step in seconds, on rendered motion (design only), with predictions before any code
+
+Design, formulas and traps: `STATE_AND_STEP_DESIGN.md`. Built since, the
+same day: the flicker, the new start, gate W and the vector readings
+(step 1). Not built: the arms and the step test. Nothing is run but the
+three short tries named under the gates. The third showed the vector
+share as first written to be wrong; it, 49 and 50 were changed then,
+before any arm exists.
+It serves the end goal (a JEPA that can move its state forward by any
+length of time) and not the present paper, which is not changed by it.
+Revised the same day after a review, before any code and before any of it
+was pushed: the still view, the step, the spread and gate W changed, arms
+S4 and S5 and predictions 62 to 64 are new, 49, 52, 53, 54 and 61 were
+reworded or their odds moved, and the rule asks for more (design, section 11).
+
+**Why.** An outside review asked for look and motion to be split in the
+loss, and for the case where the features feed a model that steps through
+time. I first set the split aside as a new method. That was wrong: gate
+B2 and stage D (§11a) already pointed to it. On LeVJEPA still points
+change with the gap as much as moving ones, and the rate term fell to
+near 0 in D9 while the share stopped at 0.28 to 0.38.
+
+**What is compared.** In a rendered world to which a flicker without
+velocity is added, two seeds: A1 and A8 (the loss on the whole token), S1
+(split), S2 (S1 with the horizon told apart from the motion), S3 (S1
+without the still view), S4 (S1 with a two-step term), S5 (S1 with a plain
+repeated frame as the still view), and A8r and S1r from random weights. Then the
+step test on the frozen encoders.
+
+**New readings.**
+- *Vector share*, on m: a linear readout of the velocity vector fitted
+  at one gap; the slope of log2(gain) against log2(gap), **over the
+  degree** (next). The present test reads log2 of length and gives
+  sensitivity 0.000 on a perfect linear velocity code (simulated), so it
+  cannot be used on m alone. Readable: a gain and a degree of 0.25 or
+  more at the gap fitted at. No floor for the gain at the other gaps; if
+  its interval there holds 0 the share is not given. A share not given
+  counts as missed.
+  **As first written it was the slope alone, which is wrong.** The new
+  start, a displacement code by the present test (share 0.94 to 1.87),
+  gave slopes of -0.10 to -0.13. Its tokens hold the way and the
+  logarithm of the displacement apart, the way does not change with the
+  gap, and a linear readout of the move can use nothing else. Simulated:
+  such a code gives slope 0.00 and degree 0.00, so now no share; the
+  square root of a displacement gives slope 0.50, degree 0.50, share 1.
+- *Degree*: the slope of log2(mean answer along the true way) on
+  log2(mean speed) over six equal groups by speed, at the gap fitted at.
+  1 for a velocity, 0.50 for its square root (simulated).
+- *Both directions*: of the 2 × 2 map from the true velocity to the one
+  read from m, the weaker direction over the stronger. A state that holds
+  one direction only gives 0.00 here and passes the vector share, the
+  gain (0.50) and the degree (0.95) (simulated).
+- *Look swap*: the part of m's spread at moving patches that changes when
+  the scene is drawn again with the same motion and another look. Texture
+  in m gives 0.74 here and a colour R² of 0.00 (simulated).
+- *Speed of the predicted world* c, and its slope in log2 against
+  log2(gap).
+- *Skill*: 0 for a predictor with no tokens, 1 for one given the true
+  velocity.
+
+**Gates, not predictions.** W: on the new start, still patches change
+by 0.8 to 1.4 of what moving ones do, at each of the six pairs of gaps
+(LeVJEPA: 1.03 to 1.27). T:
+on the start, trained and used at 6 frames, c is 0.8 to 1.25 and skill
+0.3 or more. Settings are fixed on seed 100, which is not reported.
+
+**How the setting for W is chosen** (`python -m app.rate_views.gate`).
+Nine starts on seed 100, flicker strength 0.5: weight on holding the other
+frame's flicker 2, 4, 8, each with a memory of 0.25, 0.125 and 0.0625 s;
+and one start in the world without a flicker, for comparison. A setting
+passes if all six ratios are inside 0.8 to 1.4 **and** the start meets the
+line of prediction 47. Each start has 2,000 updates and not the 800 of the
+old one, being asked for more. Taken is the first that passes, by the smallest
+weight and then the longest memory. If none passes, W has failed. Seeds 0
+and 1 are then made with that setting and each has to pass W; if one does
+not, W has failed, and no other setting is tried.
+- **Seen before this rule was final:** three tries on seed 100 at 300
+  updates, strength 0.5, memory 0.125 s. Weight 1 gave ratios of 0.49 to
+  0.78, which does not pass; weight 4 gave 0.87 to 1.00 and, by the
+  command itself, 0.84 to 0.99, which does. So that some setting passes
+  the ratios is expected and is no finding. The last was also read for
+  prediction 47 and **misses it**: share 0.94 to 1.87, sensitivity 0.47 to
+  0.77. The number of updates was set to 2,000 after that. Whether it is
+  enough is not known.
+- W is made and not found: the start is told to hold the flicker, and
+  with enough weight any token would pass. It says that this world holds
+  the problem and nothing about released models.
+
+**Predictions.** Each holds only if it holds on both seeds. The odds are
+my own and rest on no earlier run of this kind.
+
+47. **The new start is still a displacement code.** Tokens, present test:
+    share 0.7 to 1.3 and sensitivity 0.5 or more at all four gaps. (Near
+    8 in 10.)
+48. **The failure of stage D appears here.** A1 loses 0.15 or more of the
+    start's mean sensitivity, or A8's share is 0.2 or more at two gaps or
+    more. (Near 5 in 10, the one the rest hangs on.)
+49. **S1's motion part is free of the gap.** Vector share of m within ±0.2 at
+    all four gaps, readable, and both directions 0.5 or more. And where
+    the present test can be read on m (sensitivity 0.25 or more), its
+    share is within ±0.2 too, so that no displacement is left in m
+    beside the velocity. (Near 4 in 10; it was 5 before the second half
+    was added.)
+50. **The split does better than the lump.** S1's mean share on its
+    tokens, **present test**, is under A8's by 0.1 or more in size, with
+    S1's mean sensitivity not more than 0.05 lower. (Near 5 in 10. The
+    first text had the vector share, which cannot be read on tokens that
+    hold the way and the logarithm apart, as this start's do.)
+51. **S1 keeps motion.** Mean sensitivity of its tokens, present test,
+    within 0.10 of the start's. (Near 6 in 10.)
+52. **The parts hold what they are named for.** Colour of the patch from
+    m: R² 0.2 or less; from a: 0.6 or more. Look swap: 0.3 or less of m
+    changes. Log speed from a: sensitivity under 0.25. (Near 4 in 10; the
+    look swap is the least sure.)
+53. **Still points are at zero, flicker and all.** In scenes where
+    something moves, the median size of m at still patches is under 0.3
+    of that at moving ones, at every gap. (Near 5 in 10.)
+54. **The product leans m towards a velocity.** S2's vector share of m is
+    within 0.15 of S1's, its degree is further from 1 than S1's by 0.1 or
+    more, and its error of two steps of h/2 against one of h, over the
+    size of the step, is 1.5 times S1's or more. (Near 3 in 10 for all
+    three.)
+55. **The still view does the splitting.** In S3 the colour is read from
+    m with R² higher than in S1 by 0.2 or more, and still patches fail
+    53. (Near 6 in 10.)
+56. **From random weights, S1r is readable** at all four gaps with a
+    vector share within ±0.3. (Near 5 in 10.)
+57. **The start's predicted world runs at the wrong speed.** Trained at 6
+    frames: slope of c 0.7 to 1.3. (Near 8 in 10.)
+58. **S1's does not.** Slope within ±0.2, and skill at 1 frame within
+    0.15 of its skill at 6. (Near 6 in 10.)
+59. **Told the gap, the start ties with S1 on one step.** Slope within
+    ±0.2 and skill within 0.1 of S1's at every gap. (Near 7 in 10. This
+    is against our interest and is what the readout test found.)
+60. **Not told, all gaps is not enough.** The start's skill at 1 frame is
+    0.15 or more under S1's. (Near 6 in 10.)
+61. **S1 can be stepped.** Four steps of h/4 keep 0.7 or more of the
+    skill of one step of h. (Near 3 in 10: it is trained on one step.)
+62. **A plain repeated frame is not enough.** In S5 the size of m at
+    still patches over that at moving ones is 1.5 times S1's or more.
+    (Near 7 in 10.)
+63. **Two steps in the loss help.** S4 meets the line of 61, and its kept
+    share of skill is above S1's by 0.1 or more. (Near 5 in 10.)
+64. **m is linear in speed.** S1's degree is 0.8 to 1.2 at all four gaps.
+    (Near 5 in 10: a square root is already read as a move with R² 0.90
+    through the product, so the loss leans on this only lightly.)
+
+**The rule, fixed now.**
+- **Gate W or T fails:** no arm is run or read for what that gate
+  guards. It is reported and the design goes back to review.
+- **48 fails:** the lump does not fail here, so nothing here shows that a
+  split is needed, whatever S1 does. S1 may still go to LeVJEPA, where
+  the failure is real, only after a new decision.
+- **49, 51, 52, 53 and 64 hold:** "in a rendered world the state splits
+  into look and a velocity, with no teacher and no label". With 48 and 50
+  as well: "and a loss on the whole token does not do it". S1 is then run
+  in the world whose flicker has a rate, and after that built for
+  LeVJEPA, each with its predictions first.
+- **49 holds and 64 fails:** m is free of the gap and not linear in
+  speed. It is not called a velocity.
+- **49 holds and 52 or 53 fails:** m holds more than motion. It is not
+  called a split.
+- **62 fails:** the plain repeated frame does as well, and is used, as
+  the simpler one.
+- **59 holds:** it is said, in one sentence with 58, that a user who
+  knows the gap at every step gets the same from the released kind of
+  encoder. What S1 then adds is that no one has to carry the gap along.
+- **61 and the first half of 63 fail:** nothing is said about running on
+  a stream. If only S4 can be stepped, S4 is the design from then on.
+- Nothing from here enters the present paper without a new decision.
+
+**Limits.** Steady rigid motion, one small network, two seeds. The flicker
+is not a model of what moves LeVJEPA's still tokens: fitted on three pairs
+of gaps it misses the other three (0.197 for 0.109 at 4 against 6).
+
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)

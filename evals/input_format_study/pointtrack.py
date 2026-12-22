@@ -172,6 +172,12 @@ MOTION_STEPS = ((1, 2), (2, 4), (4, 6))  # frames told between which `by_motion`
 MOTION = "alone_motion"  # analysed from "alone": the feature minus the feature of the first frame twice
 REFERENCES = ("displacement", "rescaled")  # encoders that do not exist: their feature is read off the annotations
 REFERENCE_FLOOR = 0.25  # pixels: a shorter move between two frames is taken as this long
+CONVERSIONS = ("steady", "moving points", "all points")  # how a move shown and a time told become 0.25 s (`convert`)
+CONVERSION_BAND = 0.25  # octaves: spread of the weights of the local mean in `conversion_curve`
+CONVERSION_ROWS = 50  # a move is supported at a time told if this many rows show it, within the band,
+CONVERSION_VIDEOS = 5  # from this many videos
+CONVERSION_STEP = 0.125  # octaves between the moves at which the curve is held
+CONVERSION_TOP = 8.0  # log2 px: the longest of them, the side of the square
 PLACES = (("first token", (0,)), ("middle tokens", tuple(range(1, N_TOKENS - 1))), ("last token", (N_TOKENS - 1,)))
 ORDER_GAP = 6  # frames between the two pictures of the check of which number is x
 ORDER_MOVE = 8.0  # pixels of the original frame: labels the check uses
@@ -756,6 +762,140 @@ def reference_rows(videos, squares, kind, floor=REFERENCE_FLOOR):
     rows["position"] = np.zeros(len(rows["video"]), dtype=np.int8)
     rows["x"] = {pair: np.concatenate(values).astype(np.float32) for pair, values in features.items()}
     return rows, names, {pair: count / len(rows["video"]) for pair, count in floored.items()}
+
+
+def conversion_table(videos, squares, fold, floor=REFERENCE_FLOOR):
+    """What the tracks show of how a move over j frames goes on to 6.
+
+    videos, squares: as for `reference_rows`, but a point that is not visible
+    in a frame is NaN there (a label is seen at 0, 1, 2, 4 and 6 frames; at 3
+    and 5 it may not be).  fold: {name: fold}.  Every label is a row, moving
+    or not.  Returns {"video", "fold", "moving" [rows], "label" [rows]: log2
+    of the move over 6 frames, "shown" {j: [rows]}: log2 of the move over j
+    frames, for every whole j from 1 to 6}; a move under `floor` px counts as
+    `floor` px and one that was not seen is NaN."""
+    times = list(range(1, CANONICAL_FRAMES + 1))
+    parts = {"video": [], "fold": [], "moving": [], "label": []}
+    shown = {j: [] for j in times}
+    for v, (name, labels) in enumerate(videos):
+        n = len(labels["frame"])
+        square = np.asarray(squares[name], dtype=np.float64)
+        point, frame = labels["point"], labels["frame"]
+        parts["video"].append(np.full(n, v, dtype=np.int64))
+        parts["fold"].append(np.full(n, fold[name], dtype=np.int64))
+        parts["moving"].append(np.asarray(labels["moving"], dtype=bool))
+        length = np.hypot(np.asarray(labels["dx"], dtype=np.float64), np.asarray(labels["dy"], dtype=np.float64))
+        parts["label"].append(np.log2(np.maximum(length, floor)))
+        for j in times:
+            moved = np.linalg.norm(square[point, frame + j] - square[point, frame], axis=1)
+            shown[j].append(np.log2(np.maximum(moved, floor)))  # the maximum with a NaN is NaN
+    table = {key: np.concatenate(values) for key, values in parts.items()}
+    table["shown"] = {j: np.concatenate(values) for j, values in shown.items()}
+    return table
+
+
+def conversion_curve(shown, label, video, told, floor=REFERENCE_FLOOR):
+    """How far the label lies from steady motion, by the move shown.
+
+    shown, label: [rows] log2 px, the move over `told` frames and over 6.
+    Steady motion makes the label shown + log2(6 / told).  Returns (grid,
+    correction, supported): at each move of the grid, the mean over the rows
+    near it of the label less that, weighted by a normal curve
+    `CONVERSION_BAND` wide.  A move is supported if `CONVERSION_ROWS` rows
+    from `CONVERSION_VIDEOS` videos lie within the band of it; elsewhere the
+    correction is that of the nearest supported moves (between two of them,
+    on the line that joins them), so beyond the last one the motion is taken
+    to go on as there."""
+    seen = np.isfinite(shown)
+    shown, label, video = shown[seen], label[seen], video[seen]
+    residual = label - shown - np.log2(CANONICAL_FRAMES / told)
+    grid = np.arange(np.log2(floor), CONVERSION_TOP + 1e-9, CONVERSION_STEP)
+    correction, supported = np.zeros(len(grid)), np.zeros(len(grid), dtype=bool)
+    for g, at in enumerate(grid):
+        off = shown - at
+        near = np.abs(off) <= CONVERSION_BAND
+        supported[g] = near.sum() >= CONVERSION_ROWS and len(np.unique(video[near])) >= CONVERSION_VIDEOS
+        if supported[g]:
+            weight = np.exp(-0.5 * (off / CONVERSION_BAND) ** 2)
+            correction[g] = (weight * residual).sum() / weight.sum()
+    if not supported.any():
+        raise ValueError(
+            f"told {told} frames: no move is shown by {CONVERSION_ROWS} rows of {CONVERSION_VIDEOS} videos, so there "
+            "is nothing to learn the conversion from"
+        )
+    return grid, np.interp(grid, grid[supported], correction[supported]), supported
+
+
+def convert(rows, fold, table, kind, n_folds=N_FOLDS, floor=REFERENCE_FLOOR):
+    """Rows of an encoder that does not exist and that takes a clock: its
+    feature is the move the annotations show between the token's two frames,
+    converted to 0.25 s by the frames it is TOLD lie between them.
+
+    rows: `reference_rows` of kind "displacement".  fold: [rows].  table:
+    `conversion_table` of the same videos.  kind, one of `CONVERSIONS`:
+
+      steady          the move times 6 / told: the "rescaled" reference, with
+                      a clock.  Its answer moves alike on every row.
+      moving points   the mean label of the rows that show such a move over
+                      that many frames, learned from the moving labels (what
+                      the readouts are fitted on): what real motion, which is
+                      not steady, makes of the move and the time.
+      all points      the same learned from every label, still ones too: a
+                      training video shows an encoder both.
+
+    A row is converted by what was learned from the videos of the OTHER
+    folds.  Returns (rows with "x" under the true clock and "x_told" under
+    every other time of `told_cells`, unsupported [rows, pairs, times told 1
+    to 6]: the answers taken at a move that no row shows at that time, {fold:
+    {time: the curve}})."""
+    if kind not in CONVERSIONS:
+        raise ValueError(f"conversion {kind!r}: one of {CONVERSIONS}")
+    times = list(range(1, CANONICAL_FRAMES + 1))
+    n = len(fold)
+    code = {pair: np.zeros((n, len(times))) for pair in PAIR_FRAMES}
+    unsupported = np.zeros((n, len(PAIR_FRAMES), len(times)), dtype=bool)
+    curves = {}
+    pick = table["moving"] if kind == "moving points" else np.ones(len(table["label"]), dtype=bool)
+    for k in range(n_folds):
+        test = fold == k
+        if not test.any():
+            continue
+        learn = pick & (table["fold"] != k)
+        curves[k] = {}
+        for j, told in enumerate(times):
+            if kind != "steady":
+                grid, correction, supported = conversion_curve(
+                    table["shown"][told][learn], table["label"][learn], table["video"][learn], told, floor
+                )
+                curves[k][told] = (grid, correction, supported)
+            for p, pair in enumerate(PAIR_FRAMES):
+                shown = rows["x"][pair][test, 0].astype(np.float64)
+                code[pair][test, j] = shown + np.log2(CANONICAL_FRAMES / told)
+                if kind != "steady":
+                    code[pair][test, j] += np.interp(shown, grid, correction)
+                    nearest = np.clip(np.rint((shown - grid[0]) / CONVERSION_STEP).astype(int), 0, len(grid) - 1)
+                    unsupported[test, p, j] = ~supported[nearest]
+    out = {key: value for key, value in rows.items() if key not in ("x", "x_told")}
+
+    def feature(pair, told):
+        return np.concatenate([code[pair][:, [told - 1]], rows["x"][pair][:, 1:]], axis=1).astype(np.float32)
+
+    out["x"] = {pair: feature(pair, pair) for pair in PAIR_FRAMES}
+    out["x_told"] = {pair: {told: feature(pair, told) for told in several} for pair, several in told_cells().items()}
+    return out, unsupported, curves
+
+
+def unsupported_by_part(unsupported, length, report):
+    """{pair: [share of the answers of each part of `by_motion` taken at a
+    move no row shows at the time told]}.  report: that of `by_motion`."""
+    out = {}
+    for p, pair in enumerate(PAIR_FRAMES):
+        entry = report["pairs"].get(str(pair))
+        if entry is None:
+            continue
+        part = np.searchsorted(np.log2(entry["edges_px"]), np.log2(length), side="right")
+        out[str(pair)] = [float(unsupported[part == b, p].mean()) for b in range(report["bins"])]
+    return out
 
 
 # --------------------------------------------------------------------------- #

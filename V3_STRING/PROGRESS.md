@@ -1227,6 +1227,57 @@ for an encoder without a teacher is not designed.
   frames, 0.2 asked). By the rule the map is not where the change
   stopped and the arm without a map is not built on this. The rest
   of the chain is the bullet above.
+- **An outside review of the theory, 2026-12-22, and what was done.**
+  Five points. (1) What fixes the scale of time: Proposition S3 added
+  (supplement, three sentences in the main text): a fixed-interval
+  target or agreement of two intervals leaves only a function of
+  velocity; no known duration and no composition rule is needed. (2)
+  Unsteady motion as a ceiling: already measured on 2026-12-14 (a
+  perfect rescaling is off by 0.61 octaves from 1 frame to 6 on DAVIS,
+  `w14` by 0.76), now in the supplement; whether it explains the uneven
+  response to the clock is **built, predictions 40 to 46 written, not
+  run** (`run reference --clock`, no GPU). (3) Still points: both losses
+  already ask for one feature at every interval; no term added. (4)
+  Splitting look from motion: first set aside as a new method, which was
+  wrong (gate B2 and stage D already pointed to it); **designed, see the
+  next bullet**. (5) When the encoder
+  has to know the time: only where whoever reads its features does not;
+  the wording of the mixed-frame-rate entry was corrected for this
+  before any of its results was seen (two of the released encoder's
+  label-free ways need the rate of each clip). World models: nothing
+  measured, so nothing said in the paper; a test is designed.
+- **A state split into look and motion, and a step in seconds,
+  2026-12-22: design and predictions 47 to 64 written, step 1 of 4
+  built, nothing run** (`STATE_AND_STEP_DESIGN.md`; protocol §11,
+  2026-12-22, last). It serves the end goal, a JEPA that can move its state forward
+  by any length of time, and not the present paper. Found while
+  designing: the point-track readout gives sensitivity 0.000 on a
+  perfect linear velocity code, so a reading of the velocity vector is
+  added for the motion part; the rendered world does not hold the
+  problem LeVJEPA has, so it is put in and checked by a gate before any
+  arm; merging states made at different gaps is not an advantage of a
+  speed code (displacements averaged and read with the average gap are
+  right) and is not claimed. **Revised the same day after a review**,
+  each claim checked by simulation first. Taken: a still view that cannot
+  be recognised by two equal frames, look compared across real pairs, the
+  spread defined, a two-step arm. Withdrawn: that a product of motion and
+  time proves a velocity (a "moving" number undoes it), so whether m is
+  linear in speed is measured. Not taken: detaching the spread, which
+  lets m shrink to 0. My flicker fits LeVJEPA's still points on three
+  pairs of gaps and misses the other three, so it is not called a model
+  of them and gate W reads all six. Two faults would have passed every
+  reading planned (a motion part with one direction only; texture hidden
+  in it), so two readings were added as conditions. **Step 1, built and
+  tested:** the flicker (`world.draw_flicker`), a start whose tokens hold
+  it (`start.py --flicker`), the readings of the velocity vector
+  (`vector.py`) and gate W with the command that chooses its setting
+  (`gate.py`). The flicker was changed while building: as first written it
+  would have had to be as strong as the picture. **A fault of mine found
+  by the first real start:** the vector share as I had defined it (the
+  slope alone) called that start, a displacement code, free of the gap.
+  It is now the slope over the degree, with a floor, and predictions 49
+  and 50 were changed for it before any arm exists. With the new options
+  off, starts, arms and readings are the same numbers as before.
 - **The mixed-frame-rate task, 2026-12-22: built, predictions
   written, not run** (protocol §11; `acrossrates.py`). Two uses of a
   lone token at a frame rate other than the one something was stored

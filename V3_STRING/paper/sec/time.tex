@@ -80,6 +80,14 @@ reason and not as a prediction of a number: acceleration and uncertain
 displacements do reward the scale, so how far a timed model moves under
 the unchanged loss is an empirical question (Section~\ref{sec:measure}).
 
+What fixes the scale is a loss that sets one motion beside itself at
+another interval. If a token has to match a target at a fixed interval,
+or two views of a motion at different intervals have to agree, then on
+steady motion only a function of velocity meets the loss, and a still
+point has one feature at every interval (Proposition~S3 in the
+supplement). Agreement is met by a constant too and needs a second term
+to keep motion in the feature; a frozen target that holds motion does not.
+
 \begin{figure*}[t]
   \centering
   \includegraphics[width=\linewidth]{fig/tests.pdf}

@@ -1,0 +1,395 @@
+# A state with a velocity in it, and a step in seconds (design)
+
+Written 2026-12-22 and revised the same day after a review (section 11
+says what was taken and what was not). **Nothing here is built and
+nothing has run.** Predictions and the rules for what is said:
+`EVAL_PROTOCOL.md` §11, 2026-12-22, last. It follows `TEACHER_FREE_DESIGN.md` (terms 1 to 3,
+arms A1 to A11 and D1 to D9) and uses its names.
+
+## 1. What this is for
+
+The end goal is a JEPA that runs on a stream: it holds a state of the
+scene and can move that state forward by any length of time. It needs
+
+1. **a state** z = (a, m): what is there (the *look*, a) and how it moves
+   (the *motion*, m), with m in units per second;
+2. **a step** Φ_h(a, m): the state h seconds later, for any h.
+
+What we have shown so far is that a speed can be read from a token. No
+run of ours has moved a state forward. The present paper does not depend
+on this file and is not changed by it.
+
+## 2. Why the loss we have is not enough
+
+The rate term asks the whole token to be the same at every frame gap.
+Measured on the released LeVJEPA (§11a, 2026-12-18 and 19):
+
+- Shown 4 frames apart instead of 1, the tokens of still points change
+  as much as those of moving points (0.256 against 0.248 of the distance
+  between videos). So most of what the term starts from is not motion.
+- Stage D: D9's rate term went to 0.0085 and its share stopped at 0.38,
+  0.31, 0.28. D1 lost motion (sensitivity 0.73 to 0.55) and was stopped.
+
+Both fit a term that is mostly about something else, and that can be
+lowered by making motion smaller. **That is a reading and not a proof.**
+Section 5 is built so that it can come out wrong.
+
+## 3. The state and its loss (arm S1)
+
+Two linear maps of a token, neither told any time: `a = A z` (32 numbers,
+as the map now) and `m = M z` (8 numbers).
+
+Four views of each scene, all ending on the anchor frame s but the third:
+
+| View | Frames | Told |
+|---|---|---|
+| drawn | s − Δ, s | Δ |
+| reference | s − Δ_ref, s | Δ_ref |
+| later | s + h − Δ_ref, s + h | Δ_ref |
+| **partly still** | **s − Δ with a block of it replaced by the same block of s, then disturbed; s** | **Δ** |
+
+**The partly still view** says what "no motion" is, with no label. Inside
+the block nothing has moved; outside it the scene moves as it did. The
+earlier frame is then disturbed: a faint frame of another clip is mixed
+in, at a strength drawn anew each time. All of this can be done to real
+video. It replaces a plain (s, s), which an encoder can recognise by "the
+two frames are equal everywhere" and treat as a case of its own. Its
+terms are read on patches inside the block, a patch away from its edge.
+
+| Term | Formula | Opposes |
+|---|---|---|
+| Motion agrees across gaps | ‖m(drawn) − m(reference)‖² / V | a gap left in the motion part |
+| Rest is zero | ‖m(partly still)‖² / V, inside the block | look, or a change of look, filling m |
+| Look holds no motion | ‖a(drawn) − a(reference)‖² + ‖a(drawn) − a(partly still)‖², the second inside the block | motion, or the gap, left in a |
+| **Step** | ‖Φ_h(a, m) − (a, m)(later)‖², the m part over V | motion dropped (F1); this is term 2 with the motion of the later moment added |
+| Difference | as arm A8: the pixels of s + h less those of s, embedded, predicted from (a, m·h) and, apart, from (a, h) | motion never entering (F10) |
+| Spread of m held | (√V − 1)² | m shrinking to nothing |
+| SIGReg on a and on the difference embedding | as now | collapse (F2, F3) |
+
+No teacher, no moving average, no stop-gradient, no label. The first
+three are brought in over the first updates, as the rate term is now
+(F9).
+
+**V, exactly.** The variance of m about its mean, over all scenes and
+patches of the batch together, averaged over the 8 numbers and over the
+drawn and the reference view. One number a batch.
+- **Gradients go through V.** With V in the graph the ratio does not
+  change when m is scaled, so shrinking m gains nothing. With V detached
+  the pull to shrink comes back: at equal weights the scale of m settles
+  at 0.89 when the two views disagree by a tenth of the spread, and falls
+  to 0 when they disagree by three tenths, spread term and all.
+- **The total is held, not each number.** Velocity in 2 of the 8 numbers
+  and nothing in the rest then costs nothing.
+- V does not stop m from using one direction only (one number copied
+  eight times passes). The step has to stop that, and *both directions*
+  (section 5) says whether it did.
+- V in the graph leaves one way to cheat: fill m with something that is
+  the same at every gap and is not motion. V grows and the difference
+  does not. Simulated, texture added to a velocity takes the agreement
+  term from 0.108 to 0.029. The *look swap* (section 5) shows it.
+
+**The step.**
+Φ_h(a, m) = (a, m) + [F(a, m·h) − F(a, 0)] + [G(a, h) − G(a, 0)].
+
+- F is told the product m·h and nothing else of time. It carries
+  everything that depends on motion.
+- **G never sees m, and changes only a.** It is what a look does with
+  time when nothing moves: fade, drift. Without it the only way to know h
+  is through m, and knowing h lowers the error on a still, flickering
+  patch (0.82 to 0.76 of the spread, simulated). That is a reason to put
+  a constant into m, and G takes it away.
+- At h = 0 the step changes nothing, by construction. With no motion it
+  gives G alone.
+- It gives m as well as a, because content that moves takes its motion
+  with it to the next patch. Without that it cannot be applied twice.
+
+**What the product fixes, and what it does not.** Two moments of one look
+with the same m·h get the same F, so if the step is right they have moved
+equally far. Velocity is then some function of m that doubles when m
+doubles. It need not be a *linear* one. Counter-example: m = (1 when
+moving, √speed). Then m·h holds h itself, and the network can square the
+second number, divide by the first and get speed × h. Simulated: the move
+is found from m·h with R² 0.90 for √speed alone and 0.997 with the
+"moving" number beside it. So the product **leans** towards a velocity
+and does not prove one. Whether m is linear in speed is measured
+(section 5, *degree*).
+
+**No SIGReg on m.** SIGReg asks for a Gaussian. Most patches of a video
+are at rest, so m has a heap at 0 and is not one.
+
+## 4. Traps found before building
+
+Checked by hand or on simulated codes and rendered frames, 2026-12-22.
+
+1. **Our readout cannot see a clean velocity.** The point-track test fits
+   a linear readout of the *logarithm* of length. A state linear in
+   velocity is odd in it and the logarithm is even: sensitivity 0.000 on
+   a perfect code. S1 would have been scored as holding no motion. For
+   m a second reading is added: a linear readout of the velocity
+   *vector*, fitted at one gap and used at the others. Its *gain* is the
+   mean of (predicted move along the true direction / true length); the
+   slope of log2(gain) against log2(gap) is on the scale of the share.
+   On simulated codes: speed −0.001, displacement +1.000, half-way
+   +0.501. The tokens are still read by the present test, unchanged.
+2. **The rendered world does not hold the problem.** Its still ground is
+   the same pixels in both frames, and A1 and A8 already reach a share
+   near 0 in it. A split could only look good there. Section 5.
+3. **The easy split fails.** Token less the token of the frame shown
+   twice: on LeVJEPA the repeated frame is 0.48 of the distance between
+   videos away from every real pair, for still points too. The still
+   view has to be trained, not subtracted.
+4. **Agreement alone would be met by look.** The look of s is the same in
+   every view, so m = look agrees perfectly. The still view rules that
+   out, except for look that is switched on whenever something moves.
+   That is measured: how well a patch's colour is read from m.
+5. **Prediction error is a poor score.** A sharp picture moved at one
+   sixth of the true speed has 0.98 of the error of "nothing moves", at
+   two thirds 0.74, at the true speed 0. So the first number of the step
+   test is the speed of the predicted world, not its error.
+6. **A change of look at a steady rate is an amount per second too.** For
+   a flicker that turns at a rate, knowing its change per second lowers
+   the error of the later look from 0.50 to 0.34 of the spread. The step
+   and the difference term would both pull that rate into m. It would
+   agree at every gap, so the share would not show it: still points would
+   just look as if they moved. For a flicker with no memory it gains
+   nothing (0.757 and 0.757). Section 5 uses that kind first.
+7. **Merging states is not an advantage of a speed code.** I had
+   expected it to be. Displacement states averaged, and read with the
+   average of their gaps, give the right velocity exactly. It is not
+   tested and not claimed.
+
+## 5. The rendered world with the problem put in
+
+Added to `world.py`, off unless asked for:
+
+- **A flicker with no velocity and no memory** (`world.draw_flicker`).
+  Over the whole picture lies a fine texture that is forgotten at a fixed
+  rate: what it will be depends on what it is and not on how it was
+  changing. A still patch then changes with the gap though nothing in it
+  moves, and there is no rate to learn (trap 6). It has no colour, stays
+  where it is whatever moves under it, and holds only detail finer than
+  any texture of the scene (0.26 to 0.45 cycles a pixel; a scene ends
+  below that).
+- **A start that holds look** (`start.py --flicker`). Today's start is
+  fitted to give displacement from labels only. The new one also gives,
+  by a second linear map, the picture of its own patch in the anchor
+  frame and the flicker on that patch in the **other** frame.
+- **Changed while building.** The first text had a faint second texture
+  added to each texture, and a start fitted to the pixels of both frames.
+  A moving patch's pixels change with the gap by the whole texture and a
+  still one's by the flicker alone, so still patches could only have
+  matched moving ones with a flicker as strong as the picture, which
+  hides the motion. A flicker in a band of its own can be held apart from
+  the picture, and the start is asked for the other frame's flicker only.
+
+**Gate W, before any arm.** On the new start, for **each of the six pairs
+of gaps**, still patches change by 0.8 to 1.4 of what moving ones do
+(LeVJEPA: 1.05, 1.03, 1.06, 1.21, 1.17, 1.27). The strength of the flicker
+is fixed at 0.5, where a texture has 0.8. The two knobs are the weight on
+holding the other frame's flicker and how fast it is forgotten, tried on
+seed 100 by one command (`gate.py`) and then fixed by the rule in the
+protocol. If nothing does it, the world cannot test the split; we stop
+and say so.
+- **What passing means.** The start is told to hold the flicker, so a
+  pass is made and not found: with enough weight every token is mostly
+  flicker, still and moving alike, and the ratio goes to 1. It shows that
+  the world now holds the problem, and nothing about released models. Two
+  things keep it from being empty: the start must still be a displacement
+  code (prediction 47), and the smallest weight that passes is taken.
+- Why six and not one: such a flicker, with a scale and a constant, fits
+  LeVJEPA's still points within 0.003 for 1 against 2, 4 and 6 frames.
+  On the three pairs left out it fails (4 against 6: 0.197 for a measured
+  0.109). So it is **not** a model of what LeVJEPA's tokens do, and is
+  not called one.
+
+| Arm | What | Begins from |
+|---|---|---|
+| A1, A8 | the loss we have, without and with the difference term | the new start |
+| **S1** | section 3 | the new start |
+| S2 | S1, with F told m and h apart instead of m·h | the new start |
+| S3 | S1 without the partly still view (its terms dropped) | the new start |
+| S4 | S1 and a two-step term: h cut in two at random, Φ applied twice, the same target | the new start |
+| S5 | S1 with a plain (s, s) as the still view | the new start |
+| A8r, S1r | A8 and S1 | random weights |
+
+Seeds 0 and 1: 2 starts and 18 arms. One encoder kind, a token per frame.
+
+**Read on every arm.**
+- The point-track test on the tokens, as now.
+- The vector reading on m. Its **share** is the slope of log2(gain) on
+  log2(gap) over the degree (next line). A gain or a degree under 0.25
+  **at the gap it was fitted at** is not readable. At the other gaps
+  there is no such floor for the gain: a displacement code has a gain of
+  0.13 at 1 frame, and that is the failure to be seen. A gain whose
+  interval holds 0 has no logarithm; the share is then not given and the
+  line counts as missed.
+- **Changed while building: the slope alone was wrong.** On the new
+  start, a displacement code, it gave -0.10 to -0.13, which reads as free
+  of the gap. The start holds the way and the logarithm of the
+  displacement apart; the way does not change with the gap, and is all a
+  linear readout of the move can use. Its degree is near 0, so dividing
+  by it, with a floor, refuses the reading. On the tokens the vector
+  share is given but not judged: they are compared by the point-track
+  test (prediction 50).
+- **Degree**: the same readout, at the gap fitted at, the rows in six
+  equal groups by speed: the slope of log2(mean answer along the true
+  way) on log2(mean speed). By groups, because one row's answer can be
+  under 0 and has no logarithm. 1 for a velocity, 0.50 for its square
+  root, with or without the "moving" number beside it.
+- **m at still patches that flicker**, in scenes where something moves,
+  against m at moving ones. No split is claimed without it.
+- **Both directions**: the 2 × 2 map from the true velocity to the one
+  read from m; its weaker direction over its stronger. 1 for a velocity,
+  0 if m holds one direction only. Needed because such a state passes
+  everything else: gain 0.50, degree 0.95, no slope with the gap.
+- **Look swap**: the same scene with the same motion, drawn again with
+  other textures and colours. The part of m's spread at moving patches
+  that changes: 0 for motion alone, 1 for look alone. Needed because
+  colour is one look among many: a state with texture in it reads colour
+  with R² 0.00 and changes by 0.74 here.
+- Colour from m and from a; speed from a.
+- How many directions m uses; how well a constant is read from m at
+  moving patches (1.00 with a "moving" number, 0.00 for a velocity, but
+  0.68 if m also holds speed, which is no fault: described, not judged).
+- The gain at object and at ground patches apart. With no stop-gradient
+  the two sides of the step could settle on smooth motion, and an object
+  against its ground is where that shows. A stop-gradient is not added:
+  arm A6 had one, and less motion was read and its direction mostly lost.
+
+## 6. The step test
+
+It asks a frozen encoder: *does what you hold let a small network move
+the scene forward by h seconds, at a frame gap it was not trained at?*
+
+- **The network P** is the same for every encoder. It is given the pixels
+  of the anchor frame, the encoder's tokens, and h, and gives the pixels
+  h later (flicker held still). Every encoder is given the look, so all
+  it can add is how things move. P is a measuring device, trained on
+  rendered truth, and is no part of the method.
+- **Trained at a gap of 6 frames, used at 1, 2, 4 and 6.**
+
+| Way | P is trained at | P is told the gap |
+|---|---|---|
+| one gap | 6 frames | no |
+| all gaps | 1, 2, 4, 6 | no |
+| **told** | 1, 2, 4, 6 | **yes** |
+
+The start has all three, the arms the first. **Told, on the start, is the
+baseline most likely to tie:** a user who knows the gap can correct for
+it, as the readout test found (§11a, joint readouts).
+
+Two references: P with no tokens (motion unknown) and P given the true
+velocity.
+
+**What is read.**
+1. **Speed of the predicted world.** Which factor c makes the scene,
+   rendered at c times its true velocities, closest to the predicted
+   picture. 1 is right. A displacement code read at 1 frame should run
+   at 1/6. On rendered pictures blurred by half with noise added, c is
+   given back within an eighth of an octave in every scene, for moves of
+   6, 12 and 24 px. Its slope in log2 against log2(gap) is on the scale
+   of the share.
+2. **Skill.** 0 is P with no tokens, 1 is P with the true velocity. Only
+   patches whose content was in view at s.
+3. **Several steps.** The own Φ of S1 and S4, applied 1, 2 and 4 times to
+   cover the same time; and one step of h against two of h/2. S1 is
+   trained on single steps only, so it may well fail here; S4 says
+   whether two in the loss are enough.
+
+**Gate T.** On the start, at the gap it was trained at, c is 0.8 to 1.25
+and skill 0.3 or more. If not, the test cannot see motion and is changed
+before any arm is read.
+
+## 7. Real video, after that
+
+None of these is run before the rendered world is scored. Each gets its
+own predictions first, once the settings are known.
+
+- **The step test on frozen encoders** (no encoder training): released
+  ViT-B, `w14`, released LeVJEPA, D9, and both released models told the
+  gap. Pixels are replaced by the released model's features of the single
+  frame, for the input look and for the target. Trained on the videos
+  `w14` was trained on, scored at the annotated points of RoboTAP. The
+  speed of the predicted world is read from where a point's look is found
+  in the predicted frame, which a 16-pixel patch limits; whether that is
+  fine enough is checked first on frames whose move is known.
+- **S1 again in a rendered world whose flicker turns at a rate** (trap 6),
+  before any video: real light does change predictably. If m then holds
+  the rate, m is "change per second" and not velocity, and is named so.
+- **S1 on LeVJEPA** (stage D's trainer, D9's recipe), only if S1 meets
+  its lines. It encodes 8 frames an example where A1 and D1 encode 5.
+  Open before it: V from 32 clips is noisy (standard deviation 0.38 of
+  its mean if a fifth of the patches move, 0.71 if a twentieth;
+  simulated; 0.11 in the rendered world), so it has to be gathered over
+  more clips than a batch.
+
+## 8. What it costs
+
+Measured: a pair of rendered arms took 11 to 15 minutes on the server,
+two at a time, with 5 frames encoded a scene. Twenty runs are ten pairs,
+so 1.8 to 2.5 hours **if** they took as long. S1 to S5 encode 8 frames and
+the world draws more textures, so it will be longer. By how much is not
+measured, and nor is the step test. A 20-update check gives the time
+before anything long is started.
+
+## 9. Order of work, each reviewed before the next
+
+1. The vector reading, the flicker, the new start. Gate W. **Built
+   2026-12-22 and tested (`vector.py`, `gate.py`), not run.** The
+   readings that need m (still patches, object against ground) come with
+   step 2.
+2. Arms S1 to S5 and their readings.
+3. The step test. Gate T.
+4. Predictions pushed, then the server runs.
+
+Files it will touch: `app/rate_views/` (`world.py`, `start.py`,
+`terms.py`, `toy.py`, `arms.py`, `readings.py`, `several.py`, new
+`vector.py`, `gate.py` and `step.py`) and `tests/rate_views/`. Every new option is off by default,
+and a test holds that A1 to A11 give the numbers they give today.
+
+## 10. What this cannot show
+
+- Steady, rigid motion only. A change of velocity is outside the state.
+- What comes into view cannot be predicted by any state of this kind.
+- The step test on rendered scenes gives every encoder the look. It says
+  nothing about whether an encoder's own look is good enough to run on.
+- The flicker is not what moves LeVJEPA's still tokens as far as we know
+  (gate W). The gate makes still patches change as much as moving ones,
+  which is the fact the split is for; the cause on LeVJEPA stays open.
+- Splitting content from motion and stepping a state by a velocity are
+  old ideas, and the papers on them have not been searched for this
+  design. That search comes before anything is called new.
+
+## 11. The review of 2026-12-22, point by point
+
+Each claim that arithmetic can settle was checked before the text was
+changed (simulated codes, no encoder).
+
+| Claim | Found | Done |
+|---|---|---|
+| 1. A plain (s, s) can be recognised and treated apart | right | partly still view; S5 keeps the plain one to measure the harm |
+| 1. Use a still scene with real flicker instead | not to be had on real video | a disturbance that can be made on video; the flicker stays out of it, so it is a test |
+| 1. a is compared with a made-up view only | right | a(drawn) against a(reference) added |
+| 2. The difference term pulls flicker into m | right for a flicker with a rate; the step term does it too | a flicker with no memory first, G for the rest, m at still patches read as a condition |
+| 2. This is gate B2's failure again | no: a rate agrees at every gap | named as what it is, still points that seem to move |
+| 2. Take the change left after the frame's shared shift (`change.py`) | that keeps the flicker and removes camera motion, which m has to hold | not taken |
+| 3. A "moving" number hands h to F and undoes the argument | right | the claim is withdrawn; *degree* is measured |
+| 3. Check whether h is read from m·h | it also fires on a sound state that holds speed (R² 0.43) | described; *degree* judges |
+| 4. The spread term lets m be one number copied | right | *both directions* is read and is a condition |
+| 4. It contradicts "two of the eight may do" | no: velocity turned over all 8 costs 0 | the total is held all the same, which is simpler |
+| 4. Detach V, or the ratio drives the spread up | the other way round: detached, m can shrink to 0 | V stays in the graph |
+| 4. Say what V is taken over | right, and noisy on video | said; open point for video |
+| 5. Several steps are not in the loss | right | arm S4 |
+| 5. Both sides of the step can settle on smooth motion | possible | object and ground read apart |
+| 5. log2 of a gain at or under 0 | right | rule above; the floor holds at the fitted gap only |
+| 5. Only the drawn view feeds the step | true and harmless: drawn gaps cover Δ_ref, one function gives both | unchanged, as in A1 and A8 |
+
+**Second round, the same day.** The reviewer withdrew the points on the
+gradient of V, `change.py`, h from m·h, and two of the eight. Two things
+were said to be caught by the readings already planned. Simulated, they
+are not:
+
+| Said | Found | Done |
+|---|---|---|
+| The vector readout shows at once if m falls to one direction | no: gain 0.50, degree 0.95, slope 0, all inside the lines | *both directions* added, a condition |
+| Colour read from m shows a nuisance that fills V | only if it is colour: texture gives R² 0.00 | *look swap* added, a condition |

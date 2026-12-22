@@ -1291,7 +1291,11 @@ def run_reference(args):
         )
         for line in pointtrack.format_table({"alone": part}).split("\n")[2:]:
             logger.info(line)
+    if args.clock:
+        report["clock"] = _reference_clock(args, data, videos, squares, fold)
     stem = "reference"
+    if args.clock:
+        stem += "_clock"
     if args.every > 1:
         stem += f"_every{args.every}"
     if args.max_videos:
@@ -1300,6 +1304,75 @@ def run_reference(args):
         stem += f"_{args.tag}"
     write_report(args, "pointtrack", stem, without_nan(report))
     return report
+
+
+def _reference_clock(args, data, videos, squares, fold):
+    """`reference --clock`: is the response of a trained encoder to a false
+    clock, which depends on how far the point moves, what real motion asks
+    for?  An encoder that does not exist converts the move the annotations
+    show by the time it is told, as steady motion would or as the tracks of
+    other videos teach (pointtrack.convert), and goes through the analysis of
+    a `pointtrack --false-clock` run and of `pointtrack-rows`."""
+    seen = {
+        name: np.where(np.asarray(data[name]["occluded"], dtype=bool)[..., None], np.nan, squares[name])
+        for name, _ in videos
+    }
+    table = pointtrack.conversion_table(videos, seen, fold, args.floor)
+    rows, names, _ = pointtrack.reference_rows(videos, squares, "displacement", args.floor)
+    row_fold = np.array([fold[names[v]] for v in rows["video"]])
+    length = np.hypot(rows["dx"], rows["dy"])
+    out = {
+        "learned_from": {
+            "rows": int(len(table["label"])),
+            "moving_rows": int(table["moving"].sum()),
+            "band_octaves": pointtrack.CONVERSION_BAND,
+            "rows_needed": pointtrack.CONVERSION_ROWS,
+            "videos_needed": pointtrack.CONVERSION_VIDEOS,
+        }
+    }
+    for kind in pointtrack.CONVERSIONS:
+        converted, unsupported, curves = pointtrack.convert(rows, row_fold, table, kind, floor=args.floor)
+        kept = {}
+        part, prediction = pointtrack.analyse(converted, row_fold, seed=args.seed, keep=kept)
+        arrays = {
+            **{f"alone_{key}": rows[key] for key in ("video", "dx", "dy")},
+            "alone_fold": row_fold,
+            "alone_prediction": prediction,
+            "alone_told": kept["told"],
+        }
+        split = pointtrack.by_motion(arrays, seed=args.seed)
+        split["unsupported"] = pointtrack.unsupported_by_part(unsupported, length, split)
+        out[kind] = {
+            "error": part["error"],
+            "readout": part["readout"],
+            "by_motion": split,
+            "correction": {
+                str(k): {
+                    str(told): {
+                        "log2_px": grid.tolist(),
+                        "octaves": correction.tolist(),
+                        "supported": supported.tolist(),
+                    }
+                    for told, (grid, correction, supported) in several.items()
+                }
+                for k, several in curves.items()
+            },
+        }
+        logger.info(f"a clock told to a perfect reading of the move, converted as: {kind}")
+        for fitted in pointtrack.PAIR_FRAMES:
+            errors = ", ".join(
+                f"{part['error'][str(fitted)][str(tested)]['value']:.2f}" for tested in pointtrack.PAIR_FRAMES
+            )
+            logger.info(f"  readout fitted at {fitted}: error at 1, 2, 4, 6 frames {errors} octaves")
+        for pair, entry in split["pairs"].items():
+            cells = "; ".join(
+                f"{found['median_shown_px']:.1f} px {found['response']['all']['value']:+.2f} "
+                f"[{found['response']['all']['low']:+.2f}, {found['response']['all']['high']:+.2f}]"
+                f" ({100 * share:.0f}% unsupported)"
+                for found, share in zip(entry["parts"], split["unsupported"][pair])
+            )
+            logger.info(f"  pair of {pair}, response by the move shown (slowest, middle, fastest third): {cells}")
+    return out
 
 
 def parse_test_sets(specs):
@@ -1971,6 +2044,11 @@ def build_parser():
     p.add_argument("--size", type=int, default=256)
     p.add_argument("--patch-size", type=int, default=16)
     p.add_argument("--floor", type=float, default=pointtrack.REFERENCE_FLOOR, help="px: a shorter move counts as this")
+    p.add_argument(
+        "--clock",
+        action="store_true",
+        help="also the response to a false clock of a perfect reading of the move, converted as real tracks teach",
+    )
     p.add_argument("--max-videos", type=int, help="first N videos by name (a quick check)")
     p.add_argument("--tag", help="added to the name of the file written")
     p.add_argument("--point-order", choices=("xy", "yx"), help="only used when the check on the pixels cannot tell")

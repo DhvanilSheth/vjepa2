@@ -102,6 +102,67 @@ speeds, which is in units of time. How far a timed model moves under the
 unchanged loss is therefore an empirical question
 (Section~\ref{x:sec:measure}).
 
+\begin{proposition}[What fixes the scale of time]
+\label{x:prop:fixes}
+Let a token be shown a point that moves at constant velocity $\mathbf{v}$,
+in two frames $\delta$ apart, and let its feature be $f(\mathbf{d},
+\delta)$ with $\mathbf{d} = \mathbf{v}\,\delta$, all else about the point
+held fixed. Let $\delta$ be drawn from a finite set $D$ of at least two
+intervals, independently of $\mathbf{v}$. The statements hold for almost
+every velocity drawn and every interval of $D$.
+\begin{enumerate}
+  \item[(a)] \emph{A fixed interval.} If the target is
+    $G(\mathbf{v}\,\delta^\star)$, the mean squared error is zero if and
+    only if $f(\mathbf{d}, \delta) = G(\mathbf{d}\,\delta^\star/\delta)$.
+  \item[(b)] \emph{Agreement.} If the same motion is shown at two
+    intervals $\delta_1$ and $\delta_2$ drawn independently from $D$, the
+    mean squared difference of the two features is zero if and only if
+    $f(\mathbf{d}, \delta) = h(\mathbf{d}/\delta)$ for some function $h$ of
+    velocity.
+\end{enumerate}
+\end{proposition}
+
+\noindent\textit{Proof.} (a) The input fixes $\mathbf{v} =
+\mathbf{d}/\delta$ and with it the target, so the error is zero only where
+$f$ equals the target, $G(\mathbf{v}\,\delta^\star) =
+G(\mathbf{d}\,\delta^\star/\delta)$. (b) Every pair of intervals of $D$ has
+positive probability, so a zero mean gives $f(\mathbf{v}\delta_1,
+\delta_1) = f(\mathbf{v}\delta_2, \delta_2)$ for every pair and almost
+every $\mathbf{v}$; call the common value $h(\mathbf{v})$. The other
+direction of each is substitution. \hfill$\square$
+
+\smallskip
+Five remarks. \emph{What is fixed.} The losses of
+Proposition~\ref{x:prop:scale} do not change when the times of each clip
+are multiplied by a constant of that clip's own, so they leave the
+velocity in every clip open. Both losses here close that. Agreement leaves
+one constant for all clips together ($h(c\,\cdot)$ meets it if $h$ does),
+which is the choice of a unit and is taken up by any readout. So no
+duration has to be known to the loss in advance; times have to be given
+in one unit throughout. A consistency between durations does not do the
+same: if maps satisfy $\Phi_{s+t} = \Phi_t \circ \Phi_s$, so do the maps
+$\Phi_{ct}$, for every $c$. \emph{An untimed encoder.} Its feature is a
+function of $\mathbf{d}$ alone, so (b) asks it to give
+$\mathbf{v}\delta_1$ and $\mathbf{v}\delta_2$ one feature: it can agree
+only by dropping the amount of motion. \emph{Still points.} At
+$\mathbf{d} = 0$ both losses ask for one feature at every interval, so
+neither needs a further term for points that do not move. A correction
+made after the encoder that depends on the interval alone cannot do this:
+it moves the answers at still and at moving points alike.
+\emph{Keeping motion.} A constant $h$ meets (b), so agreement needs a
+second term that keeps motion in the feature: on video our run without a
+teacher and without the term on the difference of frames lost motion
+(Section~\ref{x:sec:limits}). (a) does not need one if $G$ tells
+velocities apart, as a frozen teacher that holds motion does.
+\emph{Motion that is not steady.} Under a constant acceleration
+$\mathbf{a}$ the move over $\delta^\star$ and the move over $\delta$ times
+$\delta^\star/\delta$ differ by
+$\tfrac{1}{2}\mathbf{a}\,\delta^\star(\delta^\star - \delta)$. The target
+is then not a function of what a lone token is shown, the least error is
+above zero, and it is reached by the mean of the target given the
+displacement and the interval. Section~\ref{x:sec:real} gives its size on
+annotated tracks.
+
 \section{Canonical-interval targets (extended)}
 \label{x:sec:canonical}
 
