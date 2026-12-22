@@ -14,6 +14,11 @@ Writes <folder>/<kind>-<arm>-seed<seed>/report.json (settings, the loss
 through training, the reading at a few points of the run and at its end) and
 model.pt.  No teacher, no moving average, no labels: the only network is
 the one being trained.
+
+With --flicker the scenes flicker, in training and where the arm is read, the
+folder's name says so (`folder_name`), and what the parts of the state hold
+is read too (`state.py`).  The arms S1 to S5 (`split.py`) have a state in two
+parts and are read the same way with a flicker or without.
 """
 
 import argparse
@@ -25,7 +30,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from app.rate_views import arms, readings, world
+from app.rate_views import arms, readings, split, state, world
 
 
 def pick_device(name):
@@ -70,11 +75,15 @@ def begin_from(encoder, path):
 def train(args, log=print):
     device = pick_device(args.device)
     torch.manual_seed(args.seed)
-    setting = arms.ARMS[args.arm]
-    model = arms.Model(
-        args.kind, setting["timed"], dim=args.dim, depth=args.depth, width=args.width,
-        difference=setting.get("difference"),
-    )  # fmt: skip
+    in_parts = args.arm in split.ARMS
+    if in_parts:
+        model = split.Model(args.arm, dim=args.dim, depth=args.depth, width=args.width)
+    else:
+        setting = arms.ARMS[args.arm]
+        model = arms.Model(
+            args.kind, setting["timed"], dim=args.dim, depth=args.depth, width=args.width,
+            difference=setting.get("difference"),
+        )  # fmt: skip
     if args.start:
         begin_from(model.encoder, args.start)
     model.to(device).train()
@@ -86,15 +95,24 @@ def train(args, log=print):
     history, along, started = [], [], time.time()
     window = {}
     if args.start:
-        short = readings.headline(readings.read(model, device, n_scenes=300, n_boot=50))
+        short = readings.headline(readings.read(model, device, n_scenes=300, n_boot=50, flicker=args.flicker))
         along.append({"update": 0, **short})
         log(f"  at the start: {format_headline(short)}")
     for step in range(args.steps):
         for group in optimiser.param_groups:
             group["lr"] = learning_rate(step, args.steps, args.lr, warmup)
         scenes = world.draw_scenes(args.batch, generator)
-        gap, told, later_at = arms.draw(args.arm, args.kind, args.batch, generator)
-        total, parts = arms.step_loss(model, args.arm, scenes, gap, told, later_at, step, ramp_steps, device, step)
+        if in_parts:
+            drawn = split.draw(args.batch, generator)
+            if args.flicker:
+                scenes = world.draw_flicker(scenes, split.times_shown(drawn), *args.flicker, generator)
+            total, parts = split.step_loss(model, scenes, drawn, step, ramp_steps, device, step)
+        else:
+            gap, told, later_at = arms.draw(args.arm, args.kind, args.batch, generator)
+            if args.flicker:
+                shown = arms.times_shown(args.kind, gap, later_at)
+                scenes = world.draw_flicker(scenes, shown, *args.flicker, generator)
+            total, parts = arms.step_loss(model, args.arm, scenes, gap, told, later_at, step, ramp_steps, device, step)
         if not math.isfinite(parts["total"]):
             raise FloatingPointError(f"the loss is not finite at update {step}: {parts}")
         optimiser.zero_grad(set_to_none=True)
@@ -106,15 +124,18 @@ def train(args, log=print):
         if (step + 1) % args.log_every == 0:
             mean = {key: value / args.log_every for key, value in window.items()}
             history.append({"update": step + 1, **mean})
-            log(
-                f"update {step + 1:5d}  rate {mean['rate']:.4f}  prediction {mean['prediction']:.4f}  "
-                f"across {mean['across']:.4f}  within {mean['within']:.4f}  "
-                + (f"difference {mean['difference']:.4f}  " if "difference" in mean else "")
-                + f"{time.time() - started:.0f} s"
-            )
+            if in_parts:
+                numbers = "".join(f"{key} {value:.4f}  " for key, value in mean.items())
+            else:
+                numbers = (
+                    f"rate {mean['rate']:.4f}  prediction {mean['prediction']:.4f}  "
+                    f"across {mean['across']:.4f}  within {mean['within']:.4f}  "
+                    + (f"difference {mean['difference']:.4f}  " if "difference" in mean else "")
+                )
+            log(f"update {step + 1:5d}  {numbers}{time.time() - started:.0f} s")
             window = {}
         if step + 1 in read_at:
-            short = readings.headline(readings.read(model, device, n_scenes=300, n_boot=50))
+            short = readings.headline(readings.read(model, device, n_scenes=300, n_boot=50, flicker=args.flicker))
             along.append({"update": step + 1, **short})
             log(f"  at update {step + 1}: {format_headline(short)}")
     return model, history, along, time.time() - started
@@ -131,10 +152,16 @@ def format_headline(short):
     )
 
 
+def folder_name(kind, arm, seed, flicker=None):
+    """The folder of a run: as it always was without a flicker."""
+    world_of = "" if flicker is None else f"-flicker{flicker[0]:g}-memory{1000 * flicker[1]:g}ms"
+    return f"{kind}-{arm}{world_of}-seed{seed}"
+
+
 def main(argv=None, log=None):
     log = log or (lambda line: print(line, flush=True))
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--arm", required=True, choices=sorted(arms.ARMS))
+    parser.add_argument("--arm", required=True, choices=sorted(arms.ARMS) + sorted(split.ARMS))
     parser.add_argument("--kind", default="frame", choices=("frame", "pair"))
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--steps", type=int, default=2500)
@@ -147,20 +174,28 @@ def main(argv=None, log=None):
     parser.add_argument("--device", default="auto")
     parser.add_argument("--log-every", type=int, default=100)
     parser.add_argument("--start", default=None, help="encoder.pt from start.py to begin from; else random weights")
+    parser.add_argument(
+        "--flicker", type=float, nargs=2, metavar=("STRENGTH", "MEMORY"), default=None,
+        help="scenes flicker with this spread, forgotten over this many seconds",
+    )  # fmt: skip
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
+    in_parts = args.arm in split.ARMS
+    if in_parts and args.kind != "frame":
+        parser.error(f"{args.arm} is built for a token per frame only")
+    purpose = (split if in_parts else arms).PURPOSE[args.arm]
 
-    log(f"arm {args.arm} ({arms.PURPOSE[args.arm]}), tokens of a {args.kind}, seed {args.seed}")
+    log(f"arm {args.arm} ({purpose}), tokens of a {args.kind}, seed {args.seed}")
     model, history, along, seconds = train(args, log)
-    reading = readings.read(model, pick_device(args.device))
+    reading = readings.read(model, pick_device(args.device), flicker=args.flicker)
     short = readings.headline(reading)
     log(f"end: {format_headline(short)}")
-    folder = Path(args.out) / f"{args.kind}-{args.arm}-seed{args.seed}"
+    folder = Path(args.out) / folder_name(args.kind, args.arm, args.seed, args.flicker)
     folder.mkdir(parents=True, exist_ok=True)
     report = {
         "arm": args.arm,
-        "purpose": arms.PURPOSE[args.arm],
-        "setting": arms.ARMS[args.arm],
+        "purpose": purpose,
+        "setting": (split if in_parts else arms).ARMS[args.arm],
         "arguments": vars(args),
         "constants": {
             "reference_gap_s": arms.REFERENCE_GAP,
@@ -177,6 +212,12 @@ def main(argv=None, log=None):
         "headline": short,
         "reading": reading,
     }
+    if in_parts or args.flicker:
+        report["state"] = state.read(model, args.flicker, pick_device(args.device))
+        report["state_headline"] = state.headline(report["state"])
+        if in_parts:
+            report["constants"].update(motion=split.MOTION, block_px=split.BLOCK, faint=split.FAINT)
+            log(f"  {state.format_headline(report['state_headline'])}")
     (folder / "report.json").write_text(json.dumps(without_nan(report), indent=1))
     torch.save(model.state_dict(), folder / "model.pt")
     log(f"written to {folder}")

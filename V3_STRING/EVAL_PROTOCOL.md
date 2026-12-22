@@ -3863,7 +3863,8 @@ inside.
 
 Design, formulas and traps: `STATE_AND_STEP_DESIGN.md`. Built since, the
 same day: the flicker, the new start, gate W and the vector readings
-(step 1). Not built: the arms and the step test. Nothing is run but the
+(step 1), and the arms with the readings of m and a (step 2). Not built:
+the step test. Nothing is run but gate W (§11a) and
 three short tries named under the gates. The third showed the vector
 share as first written to be wrong; it, 49 and 50 were changed then,
 before any arm exists.
@@ -3971,8 +3972,10 @@ my own and rest on no earlier run of this kind.
     within 0.10 of the start's. (Near 6 in 10.)
 52. **The parts hold what they are named for.** Colour of the patch from
     m: R² 0.2 or less; from a: 0.6 or more. Look swap: 0.3 or less of m
-    changes. Log speed from a: sensitivity under 0.25. (Near 4 in 10; the
-    look swap is the least sure.)
+    changes. Log speed from a: sensitivity under 0.25. And the velocity
+    vector from a: gain under 0.25 at every gap, read where it is fitted.
+    (Near 3 in 10; it was 4 before the last was added, 2026-12-22, before
+    any arm had run. The look swap is the least sure.)
 53. **Still points are at zero, flicker and all.** In scenes where
     something moves, the median size of m at still patches is under 0.3
     of that at moving ones, at every gap. (Near 5 in 10.)
@@ -4029,6 +4032,33 @@ my own and rest on no earlier run of this kind.
 - **61 and the first half of 63 fail:** nothing is said about running on
   a stream. If only S4 can be stepped, S4 is the design from then on.
 - Nothing from here enters the present paper without a new decision.
+
+**Settled when the arms were built, before any of them has run.** The
+predictions and the rule stand as written, but for 52, which asks for more.
+Reasons and measurements: design, section 3 and the third round of
+section 11.
+- **One term more in S1, S2 and S4:** m of the partly still view agrees
+  with m of the drawn view outside the block, over V. Without it an encoder
+  that only knows an edited frame can give m = 0 all over it and pay
+  nothing. S3 and S5 do not have it, S3 for want of a still view and S5 for
+  want of an outside. **So S5 differs from S1 in this term as well as in
+  the view**, and 62 compares the two ways of showing rest as a whole.
+- **The still part is the block in half of the scenes and all but the block
+  in the others.** Otherwise a rule of place meets the term above.
+- **G is linear in a**, so that a velocity hidden in a is of no use to it.
+- **S4 has the step and the two-step term at a half each**, so that it steps
+  as much as S1.
+- **52 asks that no velocity is read from a** as a vector. The logarithm,
+  which it asked for alone, gives 0 on a velocity held as such.
+- "Mean" in 54 is over h = 1/8, 1/4, 1/2 and 1 s, from the state at 4 frames;
+  the error is the root mean square distance, a and m each over its own
+  spread and with an equal say, over that of the step of h.
+- A span with a gap that gives no number is not given and its line is
+  missed. Where the present test can be read on m at no gap, the second
+  half of 49 has nothing to ask and is met.
+- Tried on seed 100 only: 20 updates of S4 and 4 of S1 from random weights,
+  and 4 of S1 and of S4 from a start of 5 updates, to see that they run.
+  Nothing can be read from them.
 
 **Limits.** Steady rigid motion, one small network, two seeds. The flicker
 is not a model of what moves LeVJEPA's still tokens: fitted on three pairs

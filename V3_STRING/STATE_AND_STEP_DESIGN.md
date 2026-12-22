@@ -1,8 +1,8 @@
 # A state with a velocity in it, and a step in seconds (design)
 
 Written 2026-12-22 and revised the same day after a review (section 11
-says what was taken and what was not). **Nothing here is built and
-nothing has run.** Predictions and the rules for what is said:
+says what was taken and what was not). **Steps 1 and 2 of section
+9 are built, gate W has passed, and no arm has run.** Predictions and the rules for what is said:
 `EVAL_PROTOCOL.md` §11, 2026-12-22, last. It follows `TEACHER_FREE_DESIGN.md` (terms 1 to 3,
 arms A1 to A11 and D1 to D9) and uses its names.
 
@@ -55,6 +55,8 @@ in, at a strength drawn anew each time. All of this can be done to real
 video. It replaces a plain (s, s), which an encoder can recognise by "the
 two frames are equal everywhere" and treat as a case of its own. Its
 terms are read on patches inside the block, a patch away from its edge.
+In half of the scenes it is turned round: all but the block is held still
+and the block moves ("Settled while building", below).
 
 | Term | Formula | Opposes |
 |---|---|---|
@@ -94,7 +96,8 @@ drawn and the reference view. One number a batch.
 - F is told the product m·h and nothing else of time. It carries
   everything that depends on motion.
 - **G never sees m, and changes only a.** It is what a look does with
-  time when nothing moves: fade, drift. Without it the only way to know h
+  time when nothing moves: fade, drift. It is linear in a, one patch at a
+  time ("Settled while building"). Without it the only way to know h
   is through m, and knowing h lowers the error on a still, flickering
   patch (0.82 to 0.76 of the spread, simulated). That is a reason to put
   a constant into m, and G takes it away.
@@ -116,6 +119,67 @@ and does not prove one. Whether m is linear in speed is measured
 
 **No SIGReg on m.** SIGReg asks for a Gaussian. Most patches of a video
 are at rest, so m has a heap at 0 and is not one.
+
+**Settled while building (2026-12-22, before any arm has run).** In
+`app/rate_views/split.py`.
+
+- **A term was added: motion agrees outside the block.**
+  ‖m(partly still) − m(drawn)‖² / V, on patches a patch or more outside the
+  block, brought in with the first three. Without it an encoder that knows
+  an edited frame when it sees one, by the rim of the block or the faint
+  second picture, can give m = 0 all over it and pay nothing: the term
+  inside the block is then 0 and says nothing about rest. This is the same
+  escape the partly still view was made to close for (s, s). Both views
+  show the same scene over the same gap there, so it asks for nothing new.
+  S3 has no still view and S5 nothing outside a block, so neither has it.
+- **The still part is the block in half of the scenes and all but the block
+  in the others** (after a review of the code). With the block always the
+  still part, 28 of the 64 patches, the rim of the picture, are never read
+  as still and the middle hardly ever as moving. The rule "in an edited
+  frame: 0 in the middle, m at the rim" then met both terms: the best rule
+  of place misses 8% of what the term on rest reads. Turned round in half,
+  it misses 100%, and every patch is read both ways alike, in 5 to 28% of
+  the scenes.
+- **G is linear in a** (after the same review): a matrix and an offset that
+  h alone sets, the same for every patch, and so is its twin in the
+  difference term. Both begin at 0, nothing fading. As first built both
+  were networks like F. They are told
+  h outright, so a velocity hidden in a could be used there, past the
+  product m·h. Measured, with a the look of a patch and its true velocity
+  beside it or not, no m, the error of the later look (1.367 if nothing
+  changes; 500 updates, one seed):
+
+  | G | look alone | velocity beside it |
+  |---|---|---|
+  | a network over the picture (as first built) | 0.880 | 0.711 |
+  | a network for one patch (the review's proposal) | 0.883 | 0.760 |
+  | **linear, one patch** | 0.885 | **0.885** |
+
+  One patch alone can still use a speed to tell that what it held has gone.
+  Linear, it cannot, and it fades a look as well as the network did.
+  What stays open: a could hold how its look is changing (velocity times
+  the slope of the picture), which a linear G can use. The term that
+  compares a with the still view is what stands against that.
+- 1e-6 is added to V, whose square root has no gradient at 0.
+- The block has sides of 32 to 48 of the 64 pixels, drawn apart and at any
+  pixel, so every block has at least one patch that is a patch away from
+  its rim. The other scene's frame is mixed in at a share of 0 to 0.3.
+- S5 shows (s, s), with nothing mixed in, and its terms are read on the
+  same patches as S1's. It differs from S1 in the view and in the term
+  above, which it cannot have.
+- F and its twin in the difference term are two small networks of the kind
+  the arms have. G is told log2(1 + h / (1/16 s)),
+  which is 0 at h = 0, because S4 takes steps of any length down to 0.
+  In S2, F is told h on that same scale, and m as it is.
+- Every ‖·‖² is a mean over the numbers and not a sum, so the 32 numbers of
+  a weigh as much as the 8 of m.
+- S4 has the step term and the two-step term at a half each, so stepping
+  weighs what it does in S1 and only how it steps differs.
+- Every other term has weight 1 but SIGReg, which has the weight of A1 to A11.
+  SIGReg is on a of the drawn, reference and later views, not of the still.
+- S1 to S5 of one seed are shown the same scenes, flicker, gaps, horizons
+  and blocks, whether they use them or not. A1 and A8 share theirs with
+  each other and not with these: they draw other things in another order.
 
 ## 4. Traps found before building
 
@@ -247,7 +311,10 @@ Seeds 0 and 1: 2 starts and 18 arms. One encoder kind, a token per frame.
   that changes: 0 for motion alone, 1 for look alone. Needed because
   colour is one look among many: a state with texture in it reads colour
   with R² 0.00 and changes by 0.74 here.
-- Colour from m and from a; speed from a.
+- Colour from m and from a; speed from a, and **the velocity vector from
+  a** (added after the review of the code). The first is read as a
+  logarithm and gives 0 on a velocity held as such (trap 1), which is the
+  form in which a would most likely hold one.
 - How many directions m uses; how well a constant is read from m at
   moving patches (1.00 with a "moving" number, 0.00 for a velocity, but
   0.68 if m also holds speed, which is no fault: described, not judged).
@@ -340,13 +407,16 @@ before anything long is started.
    0.0625 s, strength 0.5, by little (protocol §11a).** The
    readings that need m (still patches, object against ground) come with
    step 2.
-2. Arms S1 to S5 and their readings.
+2. Arms S1 to S5 and their readings. **Built 2026-12-22 and tested, not
+   run** (`split.py`; `state.py` for what m and a hold; `train.py
+   --flicker`; `several.py --set split`, which begins only from starts
+   that pass gate W and the line of prediction 47).
 3. The step test. Gate T.
 4. Predictions pushed, then the server runs.
 
 Files it will touch: `app/rate_views/` (`world.py`, `start.py`,
-`terms.py`, `toy.py`, `arms.py`, `readings.py`, `several.py`, new
-`vector.py`, `gate.py` and `step.py`) and `tests/rate_views/`. Every new option is off by default,
+`arms.py`, `train.py`, `readings.py`, `several.py`, new
+`vector.py`, `gate.py`, `split.py`, `state.py` and `step.py`) and `tests/rate_views/`. Every new option is off by default,
 and a test holds that A1 to A11 give the numbers they give today.
 
 ## 10. What this cannot show
@@ -395,3 +465,19 @@ are not:
 |---|---|---|
 | The vector readout shows at once if m falls to one direction | no: gain 0.50, degree 0.95, slope 0, all inside the lines | *both directions* added, a condition |
 | Colour read from m shows a nuisance that fills V | only if it is colour: texture gives R² 0.00 | *look swap* added, a condition |
+
+**Third round, on the code of step 2, the same day and before any arm has
+run.** Each point was measured or read in the code first.
+
+| Said | Found | Done |
+|---|---|---|
+| Still and moving patches of the edited view hardly share a place, so the added term can be met by a rule of place | right: 28 patches never still, 16 of 64 read both ways in 1% of scenes or more | turned round in half of the scenes |
+| G and its twin let a carry a velocity past m·h | right (table in section 3) | both made linear in a |
+| G was not in this design | no: section 3, with its reason | – |
+| Make G patch-local, or drop it | patch-local leaves 0.12 of the 0.17; dropping it brings back the reason for a constant in m | linear instead |
+| The flicker's rate is drawn per scene, so G cannot learn it | no: one memory for all scenes, 0.0625 s | – |
+| The speed read from a misses a velocity held as such | right, my own trap 1 again | the velocity vector is read from a, and 52 asks for it |
+| V can be 0 | right: no gradient there | 1e-6 added, not a floor by clamping, which would cut the pull back up |
+| Two steps against one: a weighs four times m | right | each part over its own spread, equal say, and given apart |
+| Take `readable` for the present test on m | it also asks that the interval of the sensitivity is above 0, so it would excuse a gap that the prediction (0.25 or more) asks about | not taken |
+| S4: half the weight on each step term | right, or S4 differs in two things | done |

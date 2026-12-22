@@ -143,6 +143,12 @@ def later_times(kind, at):
     return at[:, None] if kind == "frame" else torch.stack([at, at], dim=1)
 
 
+def times_shown(kind, gap, later_at):
+    """[n, K] every time a frame of one update is drawn at, for `world.draw_flicker`."""
+    reference = torch.full_like(gap, REFERENCE_GAP)
+    return torch.cat([moment_times(kind, gap), moment_times(kind, reference), later_times(kind, later_at)], dim=1)
+
+
 def draw(arm, kind, n, generator):
     """For `n` scenes: the gap drawn, the number the predictor is told, and
     the time of the later frame."""

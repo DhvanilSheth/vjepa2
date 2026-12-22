@@ -26,9 +26,16 @@ SETS
   attribution the two other combinations from random weights (protocol 11,
               2026-12-19): the design with the published form (A10) and
               the baseline with the term over its own horizon (A11).
+  split       a state in two parts (protocol 11, 2026-12-22, last), in the
+              world that flickers with the setting gate W chose: from its
+              starts A1, A8 and S1 to S5, from random weights A8 and S1.
+              A start is used only if it passes gate W and the line of
+              prediction 47.  `--starts` names the folder `gate.py` wrote
+              them to; without it they are made.
 
 After the table, the same runs pair by pair: sensitivity and share of the
-readout fitted at each pair of frames.
+readout fitted at each pair of frames; and for the split set what the parts
+of each state hold.
 """
 
 import argparse
@@ -51,30 +58,56 @@ SETS = {
         "starts": [],
         "runs": [("frame", arm, seed, False) for arm in ("A10", "A11") for seed in SEEDS],
     },
+    "split": {
+        "starts": [("frame", seed) for seed in SEEDS],
+        "runs": [("frame", arm, seed, True) for arm in ("A1", "A8", "S1", "S2", "S3", "S4", "S5") for seed in SEEDS]
+        + [("frame", arm, seed, False) for arm in ("A8", "S1") for seed in SEEDS],
+        # chosen by gate W on seed 100 and passed by seeds 0 and 1 (protocol 11a, 2026-12-22)
+        "world": {"flicker": (0.5, 0.0625), "hold": 2.0, "steps": 2000},
+    },
 }
 START_LINE = "share 0.8 to 1.3 and sensitivity 0.5 or more"
+SPLIT_LINE = "gate W, share 0.7 to 1.3 and sensitivity 0.5 or more"
 
 
-def start_folder(out, kind, seed):
-    return Path(out) / f"{kind}-start-seed{seed}"
+def _flicker_name(world):
+    strength, memory = world["flicker"]
+    return f"flicker{strength:g}-memory{1000 * memory:g}ms"
 
 
-def run_folder(out, kind, arm, seed, started):
-    return (Path(out) if started else Path(out) / "random") / f"{kind}-{arm}-seed{seed}"
+def start_folder(out, kind, seed, world=None):
+    """The folder `start.py` writes (`gate.folder_name`)."""
+    made_in = "" if world is None else f"{_flicker_name(world)}-hold{world['hold']:g}-"
+    return Path(out) / f"{kind}-start-{made_in}seed{seed}"
+
+
+def run_folder(out, kind, arm, seed, started, world=None):
+    """The folder `train.py` writes (`train.folder_name`)."""
+    made_in = "" if world is None else f"{_flicker_name(world)}-"
+    return (Path(out) if started else Path(out) / "random") / f"{kind}-{arm}-{made_in}seed{seed}"
 
 
 def name_of(kind, arm, seed, started):
     return f"{kind}-{arm}-seed{seed}" + ("" if started else "-random")
 
 
-def start_command(out, kind, seed):
-    return [sys.executable, "-m", "app.rate_views.start", "--kind", kind, "--seed", str(seed), "--out", str(out)]
+def _flicker_flag(world):
+    return [] if world is None else ["--flicker", *(str(number) for number in world["flicker"])]
 
 
-def run_command(out, kind, arm, seed, started):
+def start_command(out, kind, seed, world=None):
+    command = [sys.executable, "-m", "app.rate_views.start", "--kind", kind, "--seed", str(seed), "--out", str(out)]
+    if world is None:
+        return command
+    return command + ["--steps", str(world["steps"]), *_flicker_flag(world), "--hold", str(world["hold"])]
+
+
+def run_command(out, kind, arm, seed, started, world=None, starts=None):
     command = [sys.executable, "-m", "app.rate_views.train", "--arm", arm, "--kind", kind, "--seed", str(seed)]
+    command += _flicker_flag(world)
     if started:
-        return command + ["--start", str(start_folder(out, kind, seed) / "encoder.pt"), "--out", str(out)]
+        begin = start_folder(starts or out, kind, seed, world) / "encoder.pt"
+        return command + ["--start", str(begin), "--out", str(out)]
     return command + ["--out", str(Path(out) / "random")]
 
 
@@ -113,6 +146,23 @@ def meets_start_line(short):
     return bool(0.8 <= low and high <= 1.3 and least >= 0.5)
 
 
+def meets_split_line(report):
+    """Gate W and the line of prediction 47, of a start read with both."""
+    from app.rate_views import gate  # it imports this module
+
+    return "gate" in report and gate.passes(report["gate"]["pairs"]) and gate.is_displacement_code(report["headline"])
+
+
+def parts_of(name, report):
+    """What the parts of a state hold, one line; an arm without parts says so."""
+    from app.rate_views import state
+
+    if report is None:
+        return f"{name:<24} no report"
+    short = report.get("state_headline")
+    return f"{name:<24} " + ("a state in one part" if short is None else state.format_headline(short))
+
+
 def in_a_process(command, log_path):
     with open(log_path, "w") as log:
         return subprocess.run(command, stdout=log, stderr=subprocess.STDOUT).returncode
@@ -139,10 +189,15 @@ def main(argv=None, go=in_a_process, log=print):
     parser.add_argument("--set", required=True, choices=sorted(SETS), dest="which")
     parser.add_argument("--out", required=True)
     parser.add_argument("--at-once", type=int, default=2, help="runs going at one time")
+    parser.add_argument("--starts", default=None, help="the folder that holds the starts, if not --out (split set)")
     args = parser.parse_args(argv)
     if args.at_once < 1:
         parser.error("--at-once is 1 or more")
     chosen, out = SETS[args.which], Path(args.out)
+    world = chosen.get("world")
+    if args.starts is not None and world is None:
+        parser.error("--starts is for the split set")
+    starts = Path(args.starts or out)
     (out / "logs").mkdir(parents=True, exist_ok=True)
 
     def one(name, folder, command):
@@ -156,36 +211,44 @@ def main(argv=None, go=in_a_process, log=print):
 
     def start(item):
         kind, seed = item
-        return one(f"{kind}-start-seed{seed}", start_folder(out, kind, seed), start_command(out, kind, seed))
+        folder = start_folder(starts, kind, seed, world)
+        return one(f"{kind}-start-seed{seed}", folder, start_command(starts, kind, seed, world))
 
     with ThreadPoolExecutor(args.at_once) as pool:
         codes = list(pool.map(start, chosen["starts"]))
     usable = {}
     for kind, seed in chosen["starts"]:
-        short = headline_of(start_folder(out, kind, seed))
-        usable[(kind, seed)] = short is not None and meets_start_line(short)
-        log(row(f"{kind}-start-seed{seed}", short) + f"   meets its line ({START_LINE}): {usable[(kind, seed)]}")
+        report = report_of(start_folder(starts, kind, seed, world))
+        short = None if report is None else report["headline"]
+        met = report is not None and (meets_start_line(short) if world is None else meets_split_line(report))
+        usable[(kind, seed)] = met
+        line = START_LINE if world is None else SPLIT_LINE
+        log(row(f"{kind}-start-seed{seed}", short) + f"   meets its line ({line}): {met}")
 
     def arm(item):
         kind, name, seed, started = item
         if started and not usable.get((kind, seed), False):
             log(f"{name_of(*item)}: not run, its start is missing or missed its line")
             return None
-        return one(name_of(*item), run_folder(out, *item), run_command(out, *item))
+        return one(name_of(*item), run_folder(out, *item, world), run_command(out, *item, world, starts))
 
     with ThreadPoolExecutor(args.at_once) as pool:
         codes += [code for code in pool.map(arm, chosen["runs"]) if code is not None]
 
     log(f"\n=== the {args.which} set, as read at the end of each run")
     for kind, seed in chosen["starts"]:
-        log(row(f"{kind}-start-seed{seed}", headline_of(start_folder(out, kind, seed))))
+        log(row(f"{kind}-start-seed{seed}", headline_of(start_folder(starts, kind, seed, world))))
     for item in chosen["runs"]:
-        log(row(name_of(*item), headline_of(run_folder(out, *item))))
+        log(row(name_of(*item), headline_of(run_folder(out, *item, world))))
     log("\n=== pair by pair, frames apart: sensitivity / share")
     for kind, seed in chosen["starts"]:
-        log(by_pair(f"{kind}-start-seed{seed}", report_of(start_folder(out, kind, seed))))
+        log(by_pair(f"{kind}-start-seed{seed}", report_of(start_folder(starts, kind, seed, world))))
     for item in chosen["runs"]:
-        log(by_pair(name_of(*item), report_of(run_folder(out, *item))))
+        log(by_pair(name_of(*item), report_of(run_folder(out, *item, world))))
+    if world is not None:
+        log("\n=== what the parts of each state hold")
+        for item in chosen["runs"]:
+            log(parts_of(name_of(*item), report_of(run_folder(out, *item, world))))
     failed = sum(code != 0 for code in codes)
     log(f"=== {args.which.upper()} SET DONE: {len(codes)} run or found, {failed} with an exit code other than 0")
     return failed

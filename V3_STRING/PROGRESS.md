@@ -1253,11 +1253,20 @@ for an encoder without a teacher is not designed.
   label-free ways need the rate of each clip). World models: nothing
   measured, so nothing said in the paper; a test is designed.
 - **A state split into look and motion, and a step in seconds,
-  2026-12-22: design and predictions 47 to 64 written, step 1 of 4
-  built, gate W passed** on seeds 100, 0 and 1 (hold 2, memory 0.0625 s,
+  2026-12-22: design and predictions 47 to 64 written, steps 1 and 2 of 4
+  built, gate W passed, no arm run** on seeds 100, 0 and 1 (hold 2, memory 0.0625 s,
   strength 0.5, the only setting of nine that passes both lines), by
   little: lowest ratio 0.81 for 0.8 asked, highest share 1.28 for 1.3
-  allowed. Prediction 47 met. Step 2, the arms, is next and not built
+  allowed. Prediction 47 met. Step 2 is the arms S1 to S5 (`split.py`),
+  what their two parts hold (`state.py`) and one command for the 18 runs
+  (`several.py --set split`). One term was added while building: motion
+  has to agree outside the still block, or an encoder that only knows an
+  edited frame would pass for one that knows rest. **A review of the code,
+  2026-12-22, before any arm ran**, found that a rule of place still met
+  that term (it missed 8% of what is read; now 100%), and that a velocity
+  hidden in the look could be used past the motion part; both closed, the
+  second by a linear fading term and not by the patch-local network
+  proposed, which left most of it open
   (`STATE_AND_STEP_DESIGN.md`; protocol §11,
   2026-12-22, last, and §11a). It serves the end goal, a JEPA that can move its state forward
   by any length of time, and not the present paper. Found while
