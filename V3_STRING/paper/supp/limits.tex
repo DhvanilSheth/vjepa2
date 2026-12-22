@@ -191,9 +191,12 @@ intervals resample videos and do not fit the readouts again;
 its linear readout follows 0.35 to 0.62 of the label, so it is read as a
 ratio and not as a slope; the lines we wrote for it could not be judged;
 and the conversion it shows is not exact: told false times, the answer
-moves by 0.99 to 1.31 of what the clock asks, unevenly over the times
-and by an amount that depends on the frames shown, for a reason we do
-not know.
+moves by 0.99 to 1.31 of what the clock asks on DAVIS and by 0.78 to 1.03
+and 0.93 to 1.10 in two runs on the robot videos, unevenly over the times
+and by an amount that depends on the frames shown. Unsteady motion does
+not explain why the answer moves too little where a point moves by 1 to 2
+pixels, and explains in part at most why it does so where a point moves far
+(Section~\ref{x:sec:real}).
 
 \paragraph{A token alone is a short clip.}
 Our measure of rescaling feeds the student two frames, and it was trained
@@ -263,9 +266,15 @@ of DAVIS-2016 itself.
 
 \paragraph{No task is shown to benefit.}
 Tracking by label propagation compares features of single frames and is
-unchanged. We have not measured a task in which the unit of time matters,
-such as recognition at a frame rate other than the training one or
-prediction for control at a different step. A user who knows the interval
+unchanged. We have not measured recognition at a frame rate other than
+the training one or prediction for control at a different step. What we
+have is a probe of two uses on the point tracks of our own test
+(Table~\ref{x:tab:uses}): on moving against still points no gain is found,
+on retrieval \method{} leads by 0.40 octaves, and by 0.03 once the reader
+of the released encoder is told the interval, and by the rule we wrote we
+claim none. A model that
+does well on the test is likely to do well on that retrieval, so it is
+not independent evidence. A user who knows the interval
 can also correct for it after the encoder: for a displacement code,
 subtracting $\log_2\delta$ at the readout gives speed with no training. We
 compared \method{} with that baseline on the point-track test and on no
@@ -281,9 +290,11 @@ on \method{} than on the released encoder. On still points \method{}
 is ahead by one octave at one frame apart with the readout fitted at
 six frames, and by 0.12 to 0.31 with a readout fitted on all four
 intervals; with a readout fitted at one frame it is behind by 0.14.
-The case for moving the correction into the encoder therefore rests,
-so far, on a readout not having to be told the interval, and on one
-readout carrying from a long interval to a short one.
+All of these are fitted on moving points only, and a classifier fitted
+on both kinds carries from six frames to one as well on the released
+encoder. The case for moving the correction into the encoder therefore
+rests, so far, on a readout of how far a point moves not having to be
+told the interval.
 
 \paragraph{Per-frame features need the frame fed twice.}
 Tracking is kept for tokens made of one frame fed twice, which is how the

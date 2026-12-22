@@ -7086,6 +7086,201 @@ start at it; `w14` has not been scored with pairs that end at the
 label. D9 is compared here with the released LeVJEPA and with D5
 only.
 
+### The false clock on RoboTAP, scored 2026-12-22 (server; `w14` at epoch 90, seed 1239, `w9`; no error in the log)
+
+Design, predictions 25 to 28 and the rule: §11. Lone token, 39,903 rows in
+265 videos, clock share over all six times told, each pair with its own
+readout. The pairs counted are 2, 4 and 6 frames.
+
+| Model | 1 (given, not counted) | 2 | 4 | 6 |
+|---|---|---|---|---|
+| `w14` epoch 90 | 0.69 [0.66, 0.74] | 1.03 [1.00, 1.08] | 1.02 [1.00, 1.05] | 0.78 [0.76, 0.80] |
+| `w14` seed 1239 | 0.69 [0.66, 0.74] | 1.06 [1.02, 1.10] | 1.10 [1.08, 1.13] | 0.93 [0.91, 0.95] |
+| `w9` | 0.23 [0.22, 0.24] | 0.19 [0.19, 0.20] | 0.16 [0.16, 0.17] | 0.15 [0.15, 0.16] |
+
+- **25 met**: 1.03, 1.02, 0.78, sensitivity 0.54, 0.71, 0.80. The last is
+  near the lower line of 0.75.
+- **26 met**: under the DAVIS values (1.21, 1.22, 1.14) at each pair.
+- **27 met**: 0.15 to 0.19.
+- **28 failed**: at 6 frames the two runs are 0.15 apart (0.78 and 0.93)
+  where 0.10 was written; 0.03 and 0.08 at the others.
+
+**By the rule:** "it follows a false clock on both sets"; both runs are
+given and no single range is quoted; the shares go into the point-track
+table; the two sentences that say no false clock was told here leave the
+paper. The interval share is the frame share less the clock share, as it
+has to be (epoch 90 at 6 frames: 0.88 less 0.78 is 0.10).
+
+**The mean over the six times hides a response that is far from even.** At
+the pair of 6 frames, epoch 90, the three thirds respond by 0.23 to 0.69
+between 1 and 2 frames told and by 1.52 to 1.94 between 4 and 6. A share
+near 1 there is a mean of too little and too much.
+
+**Prediction 46 met** (`run pointtrack-rows` on the same rows). Fastest
+third less slowest, response over all six times:
+
+| | 1 | 2 | 4 | 6 |
+|---|---|---|---|---|
+| `w14` epoch 90, RoboTAP | +0.58 [+0.54, +0.62] | +0.50 [+0.44, +0.54] | −0.01 [−0.05, +0.04] | −0.42 [−0.44, −0.40] |
+| `w14` seed 1239, RoboTAP | +0.56 | +0.50 | +0.05 | −0.35 |
+| `w9`, RoboTAP | +0.02 | +0.04 | +0.03 | −0.00 |
+| `w14` epoch 90, DAVIS (before) | +0.73 | +0.41 | −0.12 | −0.48 |
+
+Epoch 90, the twelve thirds by the move they show, px between the two
+frames and response: 0.9: 0.38; 1.9: 0.71; 2.3: 0.71; 3.7: 0.95; 4.1:
+0.97; 4.6: 1.18; 5.6: 0.97; 8.2: 1.21; 9.1: 1.19; 13.7: 0.83; 16.5: 0.94;
+24.7: 0.54. The shape of DAVIS (up to some 10 px, then down) is found on
+videos it was not drawn from; its level is lower and thirds near each
+other differ by some 0.2, where on DAVIS they agreed to 0.08. Whether
+real motion asks for this shape: predictions 40 to 45, scored next.
+
+### Does unsteady motion explain the uneven response, scored 2026-12-22 (server, commit `81671a7`, `run reference --clock`, no GPU, both sets at exit 0)
+
+Design, predictions 40 to 45 and the rule: §11. An encoder that does not
+exist reads the annotated move and converts it by the time told. Fastest
+third less slowest, response over all six times, inside folds (read from
+the saved files):
+
+| | 1 | 2 | 4 | 6 |
+|---|---|---|---|---|
+| DAVIS, `w14` epoch 90 | +0.73 | +0.41 | −0.12 | −0.48 |
+| steady | 0.000 | 0.000 | 0.000 | 0.000 |
+| learned from moving points | −0.191 [−0.217, −0.156] | −0.142 [−0.159, −0.120] | −0.185 [−0.197, −0.172] | −0.210 [−0.215, −0.204] |
+| learned from all points | −0.127 [−0.136, −0.114] | −0.140 [−0.156, −0.119] | −0.182 [−0.193, −0.168] | −0.208 [−0.213, −0.202] |
+| RoboTAP, `w14` epoch 90 | +0.58 | +0.50 | −0.01 | −0.42 |
+| steady | 0.000 | 0.000 | 0.000 | 0.000 |
+| learned from moving points | −0.242 [−0.280, −0.206] | −0.420 [−0.458, −0.387] | −0.637 [−0.654, −0.621] | −0.669 [−0.680, −0.658] |
+| learned from all points | +0.111 [+0.088, +0.132] | −0.085 [−0.108, −0.064] | −0.338 [−0.353, −0.324] | −0.516 [−0.530, −0.503] |
+
+No end third has more than half of its answers at a move no row shows (at
+most 31%, the slowest of the pair of 1 frame on DAVIS; 26% for the fastest
+of 6), so every end is read.
+
+Error in octaves of the 6-frame readout at 1, 2, 4, 6 frames (at 6 the
+reference is the label itself):
+
+| | DAVIS | RoboTAP |
+|---|---|---|
+| steady | 0.61, 0.52, 0.29, 0.00 | 0.93, 0.76, 0.43, 0.00 |
+| learned from moving points | 0.56, 0.48, 0.28, 0.00 | 0.71, 0.58, 0.33, 0.00 |
+| learned from all points | 0.61, 0.50, 0.29, 0.00 | 1.25, 0.88, 0.44, 0.00 |
+| `w14` epoch 90 (on record) | 0.76, 0.78, 0.73, 0.60 | 0.82, 0.71, 0.56, 0.41 |
+| Released ViT-B (on record) | 1.41, 1.07, 0.72, 0.63 | 1.64, 1.21, 0.66, 0.43 |
+
+**Predictions (DAVIS): five met, one failed.**
+- 40 met (1.19 to 1.20, 1.12 to 1.13, 1.03, 1.00).
+- 41 met (below 0 at all four pairs).
+- **42 failed**: −0.13 at the pair of 1 frame, where 0 to +0.36 was
+  written.
+- 43 met (−0.21 both ways).
+- 44 met (neither way is above 0 at 1 or 2 frames).
+- 45 met (0.56).
+
+**By the rule, one verdict a set.**
+- **DAVIS: not explained.** At 6 frames the sign is right and the size is
+  0.44 of `w14`'s where half was asked; at 1 and 2 the sign is wrong.
+- **RoboTAP: half explained**, the end at 6 frames (−0.52 and −0.67
+  against −0.42). At 1 frame the best way gives 0.19 of `w14`'s number and
+  at 2 the sign is wrong.
+- On both sets the rise at the short pairs is not what motion asks for.
+  The slowest third shown 1 frame apart answers by 0.64 (DAVIS) and 0.38
+  (RoboTAP) where the learned ways ask for 1.30 to 1.55 and 0.79 to 2.21.
+- The end at 6 frames is not claimed as the cause either: at the pair of 4
+  frames on RoboTAP motion asks for −0.34 to −0.64 and `w14` gives −0.01.
+
+**After the numbers, not predicted.** On RoboTAP `w14` shown 1 frame is
+nearer the label than the annotated move converted as if steady (0.82
+against 0.93) and 0.11 behind the conversion learned from other tracks. It
+is not a floor or a ceiling for an encoder, which sees the pixels: with
+readouts fitted at 1 frame, LeVJEPA's ViT-L is off by 0.70 there and the
+learned conversion by 0.71.
+
+**Why the response is weak at 1 to 2 px is not known.** That such moves are
+too small to be seen is a guess the record speaks against: from a lone pair
+of rendered frames the released encoder tells moving from still with an AUC
+of at least 0.96 from 0.5 px, and the size of the move is read to 0.46 to
+0.62 octaves from 1 px (part D). That was the released encoder, not `w14`,
+and rendered images, not video. Nor does saturation at large moves fit the
+far end: with the frames held fixed, the fastest third of the pair of 6
+frames on DAVIS responds by 0.32 between 1 and 2 frames told and by 2.46
+between 4 and 6. A code that had stopped reading the move would be weak at
+both.
+
+### The mixed-frame-rate task, scored 2026-12-22 (server, commit `ea700b0`; five encoders, no error in the log)
+
+Design, predictions 29 to 39 and the rule: §11. RoboTAP, 39,903 moving and
+56,705 still rows in 265 videos, 2,098 points with both. **A probe on the
+test's own point tracks and not a benchmark of a downstream task.**
+
+**Retrieval**, motion part, gallery shown 6 frames apart, error in octaves.
+Answering with the mean label is off by 0.98.
+
+| Encoder | shown 1 | 2 | 4 | 6 | Share | At 1, fitted offset taken off | At 1, gallery at 1 |
+|---|---|---|---|---|---|---|---|
+| Released ViT-B | 1.26 | 0.95 | 0.66 | 0.58 | 0.77 | 0.89 | 0.85 |
+| `w12` (no time) | 1.34 | 0.99 | 0.66 | 0.55 | 0.77 | 0.89 | 0.83 |
+| `w9` (time, no fixed target) | 1.23 | 0.92 | 0.64 | 0.57 | 0.73 | 0.87 | 0.82 |
+| `w14` epoch 90 | 0.86 | 0.74 | 0.63 | 0.56 | 0.23 | 0.83 | 0.77 |
+| `w14` seed 1239 | 0.85 | 0.74 | 0.63 | 0.57 | 0.21 | 0.83 | 0.77 |
+
+**Moving or still**, shown 1 frame apart. Balanced accuracy with no label
+at the rate shown: as fitted at 6; threshold moved; tokens translated;
+both.
+
+| Encoder | Ranked, in a video | Ranked, in one point | As fitted | Moved | Translated | Both | Labels at the pair, in one point |
+|---|---|---|---|---|---|---|---|
+| Released ViT-B | 0.97 | 0.84 [0.82, 0.86] | 0.89 [0.88, 0.90] | 0.92 | 0.93 | 0.93 [0.92, 0.94] | 0.85 |
+| `w12` | 0.97 | 0.86 | 0.92 [0.91, 0.93] | 0.93 | 0.93 | 0.93 | 0.86 |
+| `w9` | 0.97 | 0.86 | 0.92 [0.91, 0.93] | 0.93 | 0.93 | 0.93 | 0.86 |
+| `w14` epoch 90 | 0.96 | 0.84 [0.81, 0.86] | 0.92 [0.91, 0.93] | 0.92 | 0.93 | 0.93 | 0.85 |
+| `w14` seed 1239 | 0.97 | 0.85 | 0.92 [0.92, 0.93] | 0.92 | 0.93 | 0.93 | 0.86 |
+
+One frame shown twice gives 0.87 to 0.89 in a video and 0.62 to 0.66 in one
+point.
+
+**Predictions: six met, five failed.**
+- 29 met (0.58 and 0.56 against 0.98; sensitivity 0.60 and 0.63).
+- 30 met (whole token at 6 against 6: 0.69 and 0.68).
+- 31 met (0.77 and 0.23).
+- 32 met (0.86 against 1.26).
+- 33 met (0.89 against 0.86).
+- **34 failed**: 0.84 against 0.84 inside one point, 0.96 against 0.97 in a
+  video, where 0.05 and 0.03 in favour of `w14` were written.
+- **35 failed**: 0.92 against 0.89, where 0.05 was written.
+- **36 failed**: the released encoder reaches 0.93 with no label, above
+  `w14` as fitted.
+- 37 met (within 0.01 at each pair).
+- **38 failed upward inside one point**: 0.62 for both, where 0.45 to 0.60
+  was written. The measure is not free of what one frame shows.
+- **39 failed**: both fall by 0.11 from 6 frames to 1, to two decimals.
+
+**By the rule.**
+- (ii) holds: the retrieval. (i) does not, **not even against the released
+  encoder as fitted**, on which the ranking inside one point is level. So
+  **no gain is said in the main text**, on either use; both go into the
+  supplement as a table; and the paper says no gain was found on moving
+  or still.
+- **No new training arm (the missing controls and seeds) is run for this
+  submission**, and the paper is written as a test and a partial method.
+- The number for one frame goes beside every ranking.
+
+**Two readings of my own, after the numbers.**
+- The 0.03 by which `w14` calls better at its own threshold is not the
+  clock's doing: `w12`, which gets no time, and `w9` have it too.
+- The use did not test the unit of time. Whether something moves at all is
+  whether its displacement is 0, and a displacement code holds that. The
+  released encoder's 6-frame classifier is at 0.84 inside one point shown
+  1 apart and one fitted there with labels at 0.85, so there was nothing
+  to gain for any encoder.
+
+**What it corrects in the paper.** Check 4 and the readout baseline had
+`w14` ahead on still points (1.60 octaves against 0.60 shown 1 apart;
+ranking 0.88 against 0.75). Those readouts were fitted on moving points
+only. Fitted on both kinds, the released encoder ranks 0.97. The lead
+belongs to readouts of speed that never saw a still point and not to what
+the token holds. The abstract, the introduction, the results and the
+limitations give it as something training adds; that is changed.
+
 ## 12. Order and cost
 
 | Step | GPU time | Needs |

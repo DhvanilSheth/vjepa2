@@ -161,33 +161,33 @@ perfect rescaling, scores $-0.03$ to $-0.02$.
   \centering
   \footnotesize
   \setlength{\tabcolsep}{5pt}
-  \begin{tabular}{@{}lccccc@{}}
+  \begin{tabular}{@{}lcccccc@{}}
     \toprule
-    & \multicolumn{3}{c}{TAP-Vid-DAVIS (30 videos)} & \multicolumn{2}{c}{RoboTAP (265 videos)} \\
-    \cmidrule(lr){2-4}\cmidrule(l){5-6}
-    & \multicolumn{2}{c}{Interval share $\downarrow$} & Clock share $\uparrow$ & \multicolumn{2}{c}{Interval share $\downarrow$} \\
-    \cmidrule(lr){2-3}\cmidrule(lr){4-4}\cmidrule(l){5-6}
-    Model & token alone & last in a clip & token alone & token alone & last in a clip \\
+    & \multicolumn{3}{c}{TAP-Vid-DAVIS (30 videos)} & \multicolumn{3}{c}{RoboTAP (265 videos)} \\
+    \cmidrule(lr){2-4}\cmidrule(l){5-7}
+    & \multicolumn{2}{c}{Interval share $\downarrow$} & Clock share $\uparrow$ & \multicolumn{2}{c}{Interval share $\downarrow$} & Clock share $\uparrow$ \\
+    \cmidrule(lr){2-3}\cmidrule(lr){4-4}\cmidrule(lr){5-6}\cmidrule(l){7-7}
+    Model & token alone & last in a clip & token alone & token alone & last in a clip & token alone \\
     \midrule
-    Displacement shown (reference)    & .98 to 1.17 & -- & -- & 1.01 to 1.14 & -- \\
-    Perfect rescaling (reference)     & $-$.03 to $-$.02 & -- & -- & .04 to .05 & -- \\
+    Displacement shown (reference)    & .98 to 1.17 & -- & -- & 1.01 to 1.14 & -- & -- \\
+    Perfect rescaling (reference)     & $-$.03 to $-$.02 & -- & -- & .04 to .05 & -- & -- \\
     \midrule
-    Released ViT-B                    & .84 to 1.03 & .69 to .90 & -- & .81 to .98 & .85 to 1.02 \\
-    Released ViT-L                    & .81 to .93  & .69 to .79 & -- & .82 to .98 & .83 to .98 \\
-    LeVJEPA ViT-L (no teacher)        & .99 to 1.15 & 1.00 to 1.17 & -- & .91 to 1.05 & .94 to 1.10 \\
-    Canonical targets, no time        & .75 to .86  & .37 to .62 & -- & .74 to .90 & .76 to .91 \\
-    Varied intervals, time            & .72 to .85  & .12 to .52 & .16 to .22 & .67 to .77 & .55 to .62 \\
+    Released ViT-B                    & .84 to 1.03 & .69 to .90 & -- & .81 to .98 & .85 to 1.02 & -- \\
+    Released ViT-L                    & .81 to .93  & .69 to .79 & -- & .82 to .98 & .83 to .98 & -- \\
+    LeVJEPA ViT-L (no teacher)        & .99 to 1.15 & 1.00 to 1.17 & -- & .91 to 1.05 & .94 to 1.10 & -- \\
+    Canonical targets, no time        & .75 to .86  & .37 to .62 & -- & .74 to .90 & .76 to .91 & -- \\
+    Varied intervals, time            & .72 to .85  & .12 to .52 & .16 to .22 & .67 to .77 & .55 to .62 & .15 to .19 \\
     \midrule
-    \method{}, 9{,}000 (three seeds)  & $-$.41 to $-$.15 & $-$.45 to $-$.14 & .99 to 1.31 & $-$.25 to $-$.01 & $-$.18 to $-$.01 \\
-    \method{}, 27{,}000               & $-$.34 to $-$.18 & $-$.50 to $-$.16 & 1.02 to 1.22 & $-$.17 to .10 & $-$.20 to .02 \\
-    \quad + reversed clips            & $-$.22 to $-$.20 & $-$.46 to $-$.12 & .96 to 1.19 & $-$.15 to .08 & $-$.19 to .04 \\
+    \method{}, 9{,}000 (three seeds)  & $-$.41 to $-$.15 & $-$.45 to $-$.14 & .99 to 1.31 & $-$.25 to $-$.01 & $-$.18 to $-$.01 & .93 to 1.10$^\dagger$ \\
+    \method{}, 27{,}000               & $-$.34 to $-$.18 & $-$.50 to $-$.16 & 1.02 to 1.22 & $-$.17 to .10 & $-$.20 to .02 & .78 to 1.03 \\
+    \quad + reversed clips            & $-$.22 to $-$.20 & $-$.46 to $-$.12 & .96 to 1.19 & $-$.15 to .08 & $-$.19 to .04 & -- \\
     \bottomrule
   \end{tabular}
   \caption{Human point tracks, no teacher. A readout of how far a point
   moves in $0.25$\,s is fitted at one frame interval and used at the
   others. Interval share: 1 for a displacement code, 0 for a code of
   motion per fixed time. Clock share: 1 if the answer follows a false
-  clock in full. Ranges are over the fitted intervals (and seeds): all
+  clock in full; $^\dagger$one of the three seeds. Ranges are over the fitted intervals (and seeds): all
   four on DAVIS, and $k = 2, 4, 6$ on RoboTAP, where at $k = 1$ the
   displacement reference is itself at 1.35. \emph{Token alone}: 18{,}184
   labels on DAVIS, 39{,}903 on RoboTAP. \emph{Last in a clip}: the token
@@ -259,8 +259,30 @@ response to the clock lies near one curve: 0.64 at 1 pixel, 0.96 to 1.03
 at 2 pixels, 1.23 to 1.39 from 4 to 11 pixels and 0.84 at 34 pixels, and
 thirds of different intervals that show the same displacement agree to
 within 0.08. We made this ordering after the run, having predicted a
-dependence of one sign, and we do not know its cause. A clock that
+dependence of one sign. A clock that
 contradicts the frames is also an input training never gave.
+
+On the robot videos below, with four predictions written first, the clock
+share at $k = 2, 4, 6$ is 1.03, 1.02 and 0.78 after 27{,}000 updates and
+1.06, 1.10 and 0.93 in a run of 9{,}000, against 0.19, 0.16 and 0.15 for
+the timed control. The two runs differ by more than the 0.10 we had
+written at $k = 6$, so we quote no single range; at $k = 1$, not counted
+there, both are at 0.69. The displacement orders the response as on DAVIS:
+it rises to about 10 pixels and falls beyond, as we had predicted this
+time, at a lower level (0.38 at 1 pixel, 1.2 at 8 to 9, 0.54 at 25).
+
+Real motion is not steady, so a perfect conversion of a short move might
+itself respond unevenly. We gave the false clock to the annotated move,
+with no encoder, converted by the time told as the tracks of other videos
+teach, with predictions and a rule written first. At $k = 1, 2$ its fastest
+third responds by $-0.19$ to $-0.13$ less the slowest on DAVIS and by
+$-0.42$ to $+0.11$ on the robot videos, where \method{} is at $+0.41$ to
+$+0.73$: the weak response to moves of 1 to 2 pixels is not what motion
+asks for, and we do not know its cause. At $k = 6$ it falls by 0.21 where
+\method{} falls by 0.48 on DAVIS, under the half we had asked for, and by
+0.52 to 0.67 against 0.42 on the robot videos. By the rule unsteady motion
+does not explain the curve on the first set and explains its far end on the
+second.
 
 \paragraph{In a clip.}
 In the clip of the first test this readout cannot be read: its tokens are
@@ -300,8 +322,7 @@ of a clip the released model is at 0.85 to 1.02 and \method{} at $-0.20$
 to $+0.04$. \method{} lies nearer the perfect rescaling here than on
 DAVIS ($-0.20$ to $+0.05$ of the way between the two references, against
 $-0.26$ to $-0.16$). Of the controls only the timed one falls in a clip
-(0.55 to 0.62, against 0.76 to 0.91 for the untimed one). We told no
-false clock on these videos.
+(0.55 to 0.62, against 0.76 to 0.91 for the untimed one).
 
 \paragraph{Moving against still.}
 One use of such a code is a map of what moves that does not depend on
@@ -359,15 +380,33 @@ encoder's, and its readouts fitted on all four intervals by 0.67 to
 0.69, and at 6 frames apart by 0.76 to 0.90 where the released
 encoder's told readout gives 1.66. We had not predicted this. Those
 readouts state moving points rightly and put still points about one
-octave higher than the 6-frame readout does, at every interval; all are
+octave higher than the 6-frame readout does, at every interval. All are
 fitted on moving points only, so where a still point lands is not
-something the fit asks for. What \method{} adds on still points is that a readout
-fitted at a long interval can be used at a short one. On DAVIS
+something the fit asks for, and the next paragraph shows that the lead
+of \method{} goes when it is asked. On DAVIS
 \method{} as scored is 0.10 octaves better at $k = 1$ than the released
 encoder after the fitted correction, level at $k = 2$ and 0.06 worse at
 $k = 4$. The readouts are linear, those fitted on four intervals were
 run for one model of each kind on RoboTAP only, and none of this is a
 task.
+
+\paragraph{Two uses across intervals: no gain claimed.}
+Is it worth anything that nothing has to be told? We fitted or stored
+something at $k = 6$ and used it at a shorter interval in two ways, on the
+robot videos, with eleven predictions and a rule written first: we would
+claim a gain only if \method{} led in both. Five predictions failed, and
+the rule is not met. A linear classifier of moving against still points,
+fitted on both kinds and used at $k = 1$, ranks a moving point above a
+still one of its video in 0.97 of the pairs on the released encoder and
+0.96 on \method{}, and inside one point in 0.84 on both (one frame alone
+gives 0.87 and 0.62). Its balanced accuracy at its own threshold is 0.89
+and 0.92, but 0.92 on both controls too, one of which has no time, and
+0.93 on the released encoder with no label once its tokens are mapped
+linearly from one interval to the other. Whether a point moves at all is a
+question a displacement code answers. The lead of \method{} on still
+points above is therefore one of readouts that never saw a still point,
+and not of what its tokens hold. The other use, retrieval by nearest
+neighbours, is in the supplement.
 
 \begin{table}[t]
   \centering
@@ -378,6 +417,10 @@ task.
     & \multicolumn{4}{c}{Error at $k$ frames $\downarrow$} & Moving $-$ still \\
     \cmidrule(lr){2-5}
     Readout & 1 & 2 & 4 & 6 & at $k = 1$ $\uparrow$ \\
+    \midrule
+    \multicolumn{6}{@{}l}{\emph{Annotated move, no encoder}} \\
+    Times $6/k$, as if steady           & .93  & .76  & .43 & .00 & -- \\
+    As the tracks of other videos teach & .71  & .58  & .33 & .00 & -- \\
     \midrule
     \multicolumn{6}{@{}l}{\emph{Released ViT-B}} \\
     Fitted at $k = 6$, as scored        & 1.64 & 1.21 & .66 & .43 & .56 \\
@@ -399,7 +442,10 @@ task.
   videos. Error: mean absolute error of the stated motion in octaves,
   averaged over videos. Moving $-$ still: mean answer at a video's
   moving points less that at its still points, in octaves, two frames
-  1 apart. \emph{A fitted part}: $\log_2(k/6)$ times a coefficient
+  1 apart. \emph{Annotated move}: the move between the two frames shown,
+  converted to $0.25$\,s and read by a readout fitted at $k = 6$, where it
+  is the label itself; what the annotation allows, and not a floor for an
+  encoder, which sees the pixels. \emph{A fitted part}: $\log_2(k/6)$ times a coefficient
   (0.63 to 0.64) measured on other videos with no label; in a fold it
   was not measured on it leaves a slope of at most 0.01. \emph{Told
   $k$}: $\log_2 k$ is an input of the readout. A readout told $k$ has

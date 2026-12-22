@@ -25,25 +25,25 @@
     lines we wrote in advance are missed. The reading against the teacher
     shares its reference with the training target. The point-track test
     does not; it uses a linear readout on two sets of videos (30 from
-    DAVIS, and 265 of robots whose frame rate is not known), the clock
-    was falsified on the first only, the conversion it shows is not
-    exact, for a reason we do not know, and at the end of a clip the
-    timed control falls between the released model and ours. Moving
-    points are told from still ones on the robot videos only, and
-    within the same points a third of the dependence on the interval
-    remains.
+    DAVIS, and 265 of robots whose frame rate is not known), the
+    conversion it shows is not exact, which unsteady motion explains in
+    part at most, and
+    at the end of a clip the timed control falls between the released
+    model and ours. Moving points are told from still ones on the robot
+    videos only, and within the same points a third of the dependence
+    on the interval remains.
   \item \emph{Range and sign.} Training drew pairs up to $0.25$\,s and
     increasing clocks. The effect stops under a decreasing clock unless
     reversed clips are trained, which one run shows. The rendered test is
     rigid translation at intervals training used.
   \item \emph{No task is shown to benefit.} Tracking compares features of
-    single frames and is unchanged. We have not measured a task in which
-    the unit of time matters. On moving points a readout on the
+    single frames and is unchanged. On moving points a readout on the
     released encoder that is told the interval is as accurate as ours
-    (Table~\ref{tab:told}); the gain we measure is that one readout
-    serves every interval untold, and that a readout fitted at a long
-    interval tells moving from still at a short one, and the second
-    holds for that readout only.
+    (Table~\ref{tab:told}); what we measure is that one readout serves
+    every interval untold. In two uses of a token across intervals, a
+    probe on the point tracks of our own test and not a downstream
+    benchmark, we do not find a gain on both and claim none
+    (Section~\ref{sec:real}, supplement).
   \item \emph{Scale.} Every model we train with a teacher is one ViT-B, itself
     distilled, for at most 27{,}000 updates; two released ViT-L encoders
     are read by the point-track test only. The three seeds of the method share their
@@ -65,12 +65,12 @@ into a speed code on rendered translations in a short fine-tuning run,
 keeps per-frame features to within a point of tracking, and fails without
 time as predicted. On two sets of real videos the amount of motion read
 from a token against human point tracks no longer follows the frame
-interval, where it does for the released model and both controls, and on
-the set where we falsified the clock it follows the clock. The whole
+interval, where it does for the released model and both controls, and it
+follows a false clock. The whole
 feature, read against the teacher, is converted by
 half from a lone token, and the other half comes from neighbouring
 frames placed by their times. The open questions are why the conversion
-by the clock depends on the displacement shown, whether the rest of the
+by the clock is weak on small displacements, whether the rest of the
 feature can be converted from a lone token, whether the same holds when
 training from random weights, and which tasks gain from an encoder whose
 features are in units of time.

@@ -47,12 +47,12 @@ its clip. Read against human point tracks, with no teacher, the amount of
 motion a token states no longer shifts with the frame interval ($-0.41$
 to $-0.15$ of the shift of a displacement code, against 0.72 to 1.03 for
 the released encoder and two controls) and follows a false clock (0.99 to
-1.31); it does not shift on 265 robot videos either ($-0.25$ to $0.10$,
-against 0.67 to 0.98). A readout on the released encoder that is told the
-interval is as accurate on moving points (within 0.03 octaves); it
-separates moving from still points less at a short interval (0.60
-against 1.60 octaves). The method fine-tunes a released encoder; training from random
-weights remains open.
+1.31 of what it asks). On 265 robot videos it does not shift either
+($-0.25$ to $0.10$, against 0.67 to 0.98), and follows the clock by 0.78
+to 1.03 in one run and 0.93 to 1.10 in another. A readout on the released
+encoder that is told the interval is as accurate on moving points (within
+0.03 octaves), and we show no task that gains. The method fine-tunes a
+released encoder; training from random weights remains open.
 \end{abstract}
 
 \input{sec/intro}

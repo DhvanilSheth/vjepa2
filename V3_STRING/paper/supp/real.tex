@@ -576,8 +576,9 @@ training did not give, and the split above is a difference of two such
 responses. A lone token has no neighbour, so its rotary position carries
 no time: the clock reaches it only through the added embedding, whose
 input for the spacing between tokens is then zero, a value training never
-paired with a real interval. And we do not know why the response depends
-on the displacement shown.
+paired with a real interval. And the response depends on the displacement
+shown, which unsteady motion explains in part at most (below, after the
+second set of videos).
 
 Three limits. The share of \method{} is below zero where a perfect
 rescaling gives $-0.02$: its readout answers a longer move the closer the
@@ -690,7 +691,141 @@ between the released model and \method{} in a clip, and here only the
 timed one does. These predictions were written to our file before the
 run was started, but the file was not pushed to the public repository
 until the results were in, so for this run the order rests on our own
-account. The false clock was not told on these videos.
+account.
+
+\paragraph{The false clock on the second set (added 2026-12-22).}
+We tell the lone tokens of the robot videos every time from 1 to 6 frames,
+as on DAVIS. The clock shares at $k = 1, 2, 4, 6$ are 0.69, 1.03, 1.02 and
+0.78 for \method{} after 27{,}000 updates (at $k = 6$ the interval is
+$[0.76, 0.80]$), 0.69, 1.06, 1.10 and 0.93 for one of its runs of 9{,}000,
+and 0.23, 0.19, 0.16 and 0.15 for the timed control; $k = 1$ is given and
+not counted, as above. Of four predictions, written and pushed before the
+run, three held (0.75 to 1.25 for \method{}, under its DAVIS value at each
+interval, 0.05 to 0.35 for the control) and one failed: the two runs are
+0.15 apart at $k = 6$ where we wrote 0.10. A share near 1 is again a mean
+of too little and too much: at $k = 6$ the thirds by displacement respond
+by 0.23 to 0.69 between 1 and 2 frames told and by 1.52 to 1.94 between 4
+and 6, after 27{,}000 updates. The fastest third less the slowest is
+$+0.58$, $+0.50$, $-0.01$ and $-0.42$ at $k = 1, 2, 4, 6$, and $+0.56$,
+$+0.50$, $+0.05$ and $-0.35$ in the other run; we had predicted the signs
+at $k = 1, 2, 6$ from DAVIS. By the displacement shown the twelve thirds
+are at 0.38 at 1 pixel, 0.71 at 2, 0.95 to 1.18 at 4 to 6, 1.19 to 1.21 at
+8 to 9, 0.83 to 0.94 at 14 to 17 and 0.54 at 25: the shape of DAVIS at a
+lower level, with thirds that show nearly the same displacement up to 0.21
+apart, where they were within 0.08 there.
+
+\paragraph{Does unsteady motion explain the response (added 2026-12-22).}
+A move over $1/24$\,s, scaled by its time, is not the move over $1/4$\,s
+when motion is not steady, so an encoder that had learned real motion might
+respond to its clock by an amount that depends on the move. We build the
+encoder that does this without error: it reads the annotated move between
+the two frames shown and converts it by the time told, as if motion were
+steady, or by the mean label of the tracks of other videos that show such a
+move over that many frames, learned from moving points only or from all. It
+goes through the same labels, folds, readouts, false clock and thirds. The
+prediction and the rule were written and pushed before the run: explained,
+if one learned way has the sign of \method{} at every $k$ and half its size
+at $k = 1, 2, 6$; half explained, if that holds at one end only. The
+fastest third less the slowest, over all six times:
+
+\begin{center}
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    & $k = 1$ & 2 & 4 & 6 \\
+    \midrule
+    DAVIS, \method{}, 27{,}000 & $+.73$ & $+.41$ & $-.12$ & $-.48$ \\
+    \quad learned, moving points & $-.19$ & $-.14$ & $-.18$ & $-.21$ \\
+    \quad learned, all points & $-.13$ & $-.14$ & $-.18$ & $-.21$ \\
+    Robots, \method{}, 27{,}000 & $+.58$ & $+.50$ & $-.01$ & $-.42$ \\
+    \quad learned, moving points & $-.24$ & $-.42$ & $-.64$ & $-.67$ \\
+    \quad learned, all points & $+.11$ & $-.08$ & $-.34$ & $-.52$ \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+\noindent The steady conversion gives 0 everywhere, and the intervals of the
+learned ones are within 0.04. So the curve is not explained on DAVIS, where
+the fall at $k = 6$ is 0.44 of that of \method{} and the sign at $k = 1, 2$
+is the other one, and is half explained on the robot videos, at $k = 6$. On
+neither set does real motion ask for the weak response to small moves: for
+the slowest third at $k = 1$ the learned conversions respond by 1.30 to
+1.55 and 0.79 to 2.21 on the two sets, and \method{} by 0.64 and 0.38. Nor
+is the far end settled, since at $k = 4$ on the robot videos motion asks for
+a fall that \method{} does not have. Of six predictions for DAVIS five held;
+we had expected a small rise at $k = 1$ in the conversion learned from all
+points. Up to 31\% of the answers of a third are taken at a move no track
+shows at the time told, where the nearest one is used.
+
+The same reference says how much of an error the annotated move leaves. With
+the readout fitted at $k = 6$ the steady conversion is off by 0.61, 0.52 and
+0.29 octaves at $k = 1, 2, 4$ on DAVIS and by 0.93, 0.76 and 0.43 on the
+robot videos, and the one learned from moving points by 0.56, 0.48, 0.28 and
+0.71, 0.58, 0.33. \method{} is at 0.76, 0.78, 0.73 and 0.82, 0.71, 0.56, and
+the released model at 1.41, 1.07, 0.72 and 1.64, 1.21, 0.66. None of these is
+a floor for an encoder, which sees the pixels: with readouts fitted at $k =
+1$, LeVJEPA is off by 0.70 there on the robot videos and the learned
+conversion by 0.71.
+
+\begin{table*}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lccccccccccc@{}}
+    \toprule
+    & \multicolumn{7}{c}{Retrieval from a gallery at $k = 6$: error, octaves $\downarrow$} & \multicolumn{4}{c}{Moving or still, fitted at $k = 6$, used at $k = 1$ $\uparrow$} \\
+    \cmidrule(lr){2-8}\cmidrule(l){9-12}
+    & \multicolumn{4}{c}{Shown at $k$, nothing told} & & \multicolumn{2}{c}{At $k = 1$} & \multicolumn{2}{c}{Ranked} & \multicolumn{2}{c}{Balanced accuracy} \\
+    \cmidrule(lr){2-5}\cmidrule(lr){7-8}\cmidrule(lr){9-10}\cmidrule(l){11-12}
+    Model & 1 & 2 & 4 & 6 & Share & told $k$ & gallery at 1 & in a video & in a point & as fitted & no label \\
+    \midrule
+    Released ViT-B            & 1.26 & .95 & .66 & .58 & .77 & .89 & .85 & .97 & .84 & .89 & .93 \\
+    Canonical targets, no time & 1.34 & .99 & .66 & .55 & .77 & .89 & .83 & .97 & .86 & .92 & .93 \\
+    Varied intervals, time    & 1.23 & .92 & .64 & .57 & .73 & .87 & .82 & .97 & .86 & .92 & .93 \\
+    \method{}, 27{,}000       & .86 & .74 & .63 & .56 & .23 & .83 & .77 & .96 & .84 & .92 & .93 \\
+    \method{}, 9{,}000 (one seed) & .85 & .74 & .63 & .57 & .21 & .83 & .77 & .97 & .85 & .92 & .93 \\
+    \midrule
+    One frame shown twice     & \multicolumn{7}{c}{} & .87 to .89 & .62 to .66 & & \\
+    \bottomrule
+  \end{tabular}
+  \caption{Two uses of a lone token at an interval other than the one
+  something was stored or fitted at. A probe on the point tracks of the
+  test (RoboTAP, 39{,}903 moving and 56{,}705 still labels, 265 videos), not
+  a benchmark of a task. \emph{Retrieval}: a moving label is answered by
+  the mean label of its 10 nearest tokens in other videos (cosine, the
+  token less that of its first frame shown twice); answering with the mean
+  label is off by 0.98. \emph{Share}: as in Table~\ref{tab:tracks}; an
+  answer cannot leave the labels of the gallery, so a perfect displacement
+  code reads less than 1. \emph{Told $k$}: $\log_2(k/6)$ times a
+  coefficient measured on other videos is taken off. \emph{In a point}:
+  within the 2{,}098 points that both move and rest. \emph{No label}: the
+  best of the threshold as fitted, moved so that as many are called moving
+  as at $k = 6$, and both again on tokens mapped linearly from $k = 1$ to
+  $k = 6$; all but the first need the interval of a clip to be known.}
+  \label{x:tab:uses}
+\end{table*}
+
+\paragraph{Two uses across intervals (added 2026-12-22).}
+Table~\ref{x:tab:uses} asks whether it is worth anything that nothing has to
+be told. Eleven predictions and the rule were written and pushed before any
+run: a gain is claimed only if \method{}, as fitted, leads the best way the
+released encoder has with no label on moving against still points, by 0.03
+on balanced accuracy and on the ranking inside one point, and is not behind
+on retrieval. The first half is not met, not even against the released
+encoder as fitted, whose ranking inside one point is the same. Six
+predictions held and five failed, four of these because \method{} does not
+lead where we wrote it would; the fifth is that one frame alone ranks 0.62 inside one point
+where we wrote at most 0.60, so that measure is not free of the look. The
+better threshold of \method{} (0.92 against 0.89) is shared by the two
+controls. With labels at the interval shown, the released encoder ranks
+0.85 inside one point at $k = 1$, and 0.84 with the classifier fitted at
+$k = 6$: there was next to nothing for any encoder to gain, since whether a
+point moves at all does not depend on the unit of time. On retrieval
+\method{} is off by 0.86 octaves at $k = 1$ where the released encoder is
+off by 1.26, more than the 0.98 of the mean label, and as the controls are;
+told the interval the released encoder is at 0.89, and with a gallery at
+$k = 1$ at 0.85.
 
 \paragraph{Frames that went through a video codec.}
 The training videos are H.264 files and the test frames are images. To

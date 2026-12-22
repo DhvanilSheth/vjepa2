@@ -1235,8 +1235,14 @@ for an encoder without a teacher is not designed.
   Unsteady motion as a ceiling: already measured on 2026-12-14 (a
   perfect rescaling is off by 0.61 octaves from 1 frame to 6 on DAVIS,
   `w14` by 0.76), now in the supplement; whether it explains the uneven
-  response to the clock is **built, predictions 40 to 46 written, not
-  run** (`run reference --clock`, no GPU). (3) Still points: both losses
+  response to the clock: **scored 2026-12-22, not on DAVIS and half on
+  RoboTAP** (protocol §11a; 40, 41, 43 to 46 met, 42 failed). A perfect
+  reading of the annotated move, converted as real tracks teach, does not
+  give the rise at 1 and 2 frames on either set (fastest less slowest
+  −0.19 to −0.13 on DAVIS and −0.42 to +0.11 on RoboTAP, against +0.41 to
+  +0.73 for `w14`); at 6 frames it gives 0.44 of the fall on DAVIS, under
+  the half asked, and all of it on RoboTAP. Why the response is weak on
+  moves of 1 to 2 px is not known. (3) Still points: both losses
   already ask for one feature at every interval; no term added. (4)
   Splitting look from motion: first set aside as a new method, which was
   wrong (gate B2 and stage D already pointed to it); **designed, see the
@@ -1248,7 +1254,9 @@ for an encoder without a teacher is not designed.
   measured, so nothing said in the paper; a test is designed.
 - **A state split into look and motion, and a step in seconds,
   2026-12-22: design and predictions 47 to 64 written, step 1 of 4
-  built, nothing run** (`STATE_AND_STEP_DESIGN.md`; protocol §11,
+  built, gate W running** (at 19:06 on 2026-12-22 two of its ten starts
+  had ended, both at exit 0; no reading yet;
+  `STATE_AND_STEP_DESIGN.md`; protocol §11,
   2026-12-22, last). It serves the end goal, a JEPA that can move its state forward
   by any length of time, and not the present paper. Found while
   designing: the point-track readout gives sensitivity 0.000 on a
@@ -1278,32 +1286,35 @@ for an encoder without a teacher is not designed.
   It is now the slope over the degree, with a floor, and predictions 49
   and 50 were changed for it before any arm exists. With the new options
   off, starts, arms and readings are the same numbers as before.
-- **The mixed-frame-rate task, 2026-12-22: built, predictions
-  written, not run** (protocol §11; `acrossrates.py`). Two uses of a
-  lone token at a frame rate other than the one something was stored
-  or fitted at, with the interval told to nobody, on the test's own
-  point tracks (the server holds no labelled video set): retrieval of
-  a moving row's speed from its nearest tokens shown at another pair,
-  scored as the test's readouts are; and a moving-or-still classifier
-  fitted at 6 frames and used at the others, against four things a
-  consumer of the released encoder could do (the threshold moved with
-  no label, the tokens translated with no label, the pair told,
-  labels at the rate). Predictions 29 to 39 and the rule: a gain is
-  said only if `w14` beats the released encoder's best label-free way
-  on the classifier and is not behind on the retrieval; **no new
-  training arm is launched before this is read.** It is a probe and
-  the paper may not call it a downstream benchmark.
+- **The mixed-frame-rate task, scored 2026-12-22: no gain is claimed,
+  and by the rule no new training arm is run for this submission**
+  (protocol §11a; `acrossrates.py`; five encoders on RoboTAP; a probe on
+  the test's own point tracks, not a downstream benchmark). Six of
+  eleven predictions met (29 to 33, 37), five failed (34, 35, 36, 38,
+  39). *Moving or still*, a classifier fitted at 6 frames and used at 1:
+  inside one point 0.84 for the released encoder and 0.84 for `w14`;
+  balanced accuracy 0.89 and 0.92, but 0.92 for both controls too, and
+  0.93 for the released encoder with no label once its tokens are
+  translated. *Retrieval* across intervals: `w14` is off by 0.86 octaves
+  shown 1 apart from a gallery at 6, the released encoder by 1.26, and
+  by 0.89 once told the interval. The rule asked for both. **It corrects
+  the paper:** `w14`'s lead on still points (1.60 octaves against 0.60)
+  belongs to readouts fitted on moving points only; a classifier fitted
+  on both kinds ranks 0.97 on the released encoder.
 - **Where each readout puts moving and still points, read 2026-12-22**
   (protocol §11a; no prediction). `w14`'s readouts fitted on all four
   intervals state moving points rightly and put still points 0.8 to
   1.1 octaves above where its 6-frame readout puts them, at every
   interval: the smaller separation is still points raised. Those
   readouts are fitted on moving rows only.
-- **The false clock on RoboTAP for `w14`, 2026-12-22: predictions
-  written, not run.** The clock was falsified on DAVIS only, which
-  the limitations name. The same command on RoboTAP for `w14` at
-  epoch 90, seed 1239 and the timed control `w9`; predictions 25 to
-  28 and the rule for the paper are in protocol §11. No code changed.
+- **The false clock on RoboTAP, scored 2026-12-22: `w14` follows it on
+  the second set too** (protocol §11a). Clock share at 2, 4, 6 frames:
+  epoch 90 1.03, 1.02, 0.78; seed 1239 1.06, 1.10, 0.93; the timed
+  control 0.19, 0.16, 0.15; at 1 frame, given and not counted, 0.69,
+  0.69, 0.23. Predictions 25, 26, 27 met, 28 failed (the runs are 0.15
+  apart at 6 frames), so both runs are given and no single range.
+  Prediction 46 met: how far the point moves orders the response as on
+  DAVIS (fastest less slowest +0.58, +0.50, −0.01, −0.42).
 - **Stage D, the rest of the scores, 2026-12-22** (protocol §11a;
   the chain ended with all 23 steps at exit 0). **By the rules the
   claim is the one for four terms** (D9: the three and the timed
