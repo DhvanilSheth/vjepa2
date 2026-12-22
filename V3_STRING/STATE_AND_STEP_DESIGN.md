@@ -335,7 +335,9 @@ before anything long is started.
 ## 9. Order of work, each reviewed before the next
 
 1. The vector reading, the flicker, the new start. Gate W. **Built
-   2026-12-22 and tested (`vector.py`, `gate.py`), not run.** The
+   2026-12-22 and tested (`vector.py`, `gate.py`); gate W
+   read the same day and passed on seeds 100, 0 and 1 with hold 2, memory
+   0.0625 s, strength 0.5, by little (protocol §11a).** The
    readings that need m (still patches, object against ground) come with
    step 2.
 2. Arms S1 to S5 and their readings.

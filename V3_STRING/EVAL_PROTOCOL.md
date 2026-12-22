@@ -7423,6 +7423,58 @@ belongs to readouts of speed that never saw a still point and not to what
 the token holds. The abstract, the introduction, the results and the
 limitations give it as something training adds; that is changed.
 
+### Gate W of the split state, read 2026-12-22 (server, commit `81671a7`; 12 starts, all at exit 0)
+
+What is asked: does the rendered world hold the problem the split is for,
+still patches whose tokens change with the gap as much as moving ones'
+(design, section 5; the rule in §11, 2026-12-22, last). Still over moving at
+the six pairs of gaps; share and sensitivity of the start by the present
+test, lowest and highest over the four gaps.
+
+| Start | 1-2 | 1-4 | 1-6 | 2-4 | 2-6 | 4-6 | share | sensitivity | W | line of 47 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| no flicker, seed 100 | 0.12 | 0.13 | 0.14 | 0.21 | 0.21 | 0.26 | 0.97 to 1.13 | 0.86 to 0.98 | no | yes |
+| hold 2, 250 ms | 0.70 | 0.70 | 0.73 | 0.78 | 0.82 | 0.85 | 0.99 to 1.30 | 0.76 to 0.93 | no | no |
+| hold 2, 125 ms | 0.81 | 0.77 | 0.78 | 0.86 | 0.86 | 0.91 | 0.99 to 1.30 | 0.76 to 0.92 | no | yes |
+| **hold 2, 62.5 ms** | 0.89 | 0.83 | 0.81 | 0.91 | 0.90 | 0.96 | 0.98 to 1.27 | 0.76 to 0.92 | **yes** | **yes** |
+| hold 4, 250 ms | 0.77 | 0.80 | 0.83 | 0.83 | 0.87 | 0.86 | 1.01 to 1.52 | 0.65 to 0.89 | no | no |
+| hold 4, 125 ms | 0.85 | 0.85 | 0.86 | 0.88 | 0.90 | 0.91 | 0.99 to 1.47 | 0.68 to 0.89 | yes | no |
+| hold 4, 62.5 ms | 0.92 | 0.89 | 0.89 | 0.93 | 0.93 | 0.95 | 0.97 to 1.45 | 0.68 to 0.88 | yes | no |
+| hold 8, 250 ms | 0.73 | 0.78 | 0.82 | 0.81 | 0.85 | 0.83 | 0.99 to 2.06 | 0.44 to 0.84 | no | no |
+| hold 8, 125 ms | 0.83 | 0.84 | 0.86 | 0.87 | 0.89 | 0.89 | 0.97 to 1.87 | 0.49 to 0.86 | yes | no |
+| hold 8, 62.5 ms | 0.90 | 0.88 | 0.88 | 0.92 | 0.91 | 0.94 | 0.94 to 1.74 | 0.48 to 0.84 | yes | no |
+| **seed 0**, the setting chosen | 0.88 | 0.83 | 0.82 | 0.90 | 0.88 | 0.93 | 0.99 to 1.28 | 0.76 to 0.91 | **yes** | **yes** |
+| **seed 1**, the setting chosen | 0.89 | 0.84 | 0.82 | 0.91 | 0.90 | 0.96 | 0.98 to 1.27 | 0.76 to 0.93 | **yes** | **yes** |
+| LeVJEPA, real video | 1.05 | 1.03 | 1.06 | 1.21 | 1.17 | 1.27 | | | | |
+
+**By the rule** the setting is hold 2, memory 0.0625 s, strength 0.5: the
+only one of the nine that passes both. Seeds 0 and 1 pass with it. **Gate W
+holds, and prediction 47 is met** on both seeds.
+
+- **It holds by little.** The lowest ratio is 0.81 to 0.82 on all three
+  seeds where 0.8 was asked, the highest share 1.27 to 1.28 where 1.3 was
+  allowed. The three seeds agree within 0.03 at every pair, so the pass is
+  not a draw of the seed, but it is near both lines.
+- **Still patches change less than moving ones here** (0.81 to 0.96) and
+  more on LeVJEPA (1.03 to 1.27). The world holds most of the problem and
+  not its full size.
+- W is made and not found. It says nothing about a released model.
+- Without a flicker the ratios are 0.12 to 0.26: a split tried in the old
+  world could not have failed, as feared.
+- **Seen on the starts, and bearing on prediction 52.** The colour of the
+  patch is read from the tokens with R² 0.24 on both seeds, the flicker of
+  the other frame with 0.70 and 0.71. 52 asks 0.6 for the colour from the
+  look part. The arms train the encoder on, so it can rise, but this start
+  does not hold it. 52 stays as written; its odds are lower than the 4 in
+  10 given.
+- No vector share is given on seeds 0 and 1 (the two whose logs were
+  read): the degree is under 0.25 at every gap, as expected of a code that holds the way and the logarithm of
+  the displacement apart.
+- Measured: 376 to 448 s a start with a flicker, two at once; training alone
+  451 s for seeds 0 and 1, with the rendered check on the same GPU.
+
+Next: step 2 of the design (arms S1 to S5 and their readings). No arm exists.
+
 ## 12. Order and cost
 
 | Step | GPU time | Needs |
