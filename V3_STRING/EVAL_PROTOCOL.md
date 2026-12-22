@@ -3542,6 +3542,189 @@ whose pairs end at it. Duration: not measured for these models (a
 RoboTAP false clock took 82 to 83 minutes for the LeVJEPA ViT-L with
 the other alignment of the pairs, which is not this job).
 
+### 2026-12-22, later: the mixed-frame-rate task (objection 7, its second half: no task gains), with predictions before any run
+
+What the readout baseline left for `w14` is that nothing has to be
+told or fitted at a new frame rate. This asks whether that is worth
+anything in two uses of a token at a rate other than the one
+something was stored or fitted at, with the interval told to nobody.
+The server holds no labelled video set but the point tracks (DAVIS,
+RoboTAP, SA-V without labels), so both uses are on the test's own
+point tracks: **a probe, not a benchmark of a downstream task**, and
+the paper may not call it one.
+
+**Design.** Rows: those of `pointtrack-still` on RoboTAP at every
+12th frame, moving labels and still ones, the lone token of each pair
+(1, 2, 4, 6 frames) and of the first frame shown twice; folds by
+video as in the test.
+
+*Retrieval across pairs* (`acrossrates.retrieval`). Nothing is
+fitted. A moving row shown at one pair is answered by the mean label
+of its 10 nearest tokens (cosine, scaled by the gallery) among the
+moving rows of the other folds' videos shown at another pair. The
+answers have the shape of the test's own, so they are scored by
+`told_at_the_readout` unchanged: as retrieved; with log2 of the ratio
+of the pairs taken off; with that times a coefficient measured on
+other videos from no label; and with the gallery at the pair shown.
+Two kinds of feature: the token, and the token less the token of its
+first frame shown twice.
+
+*Moving or still* (`acrossrates.moving_or_still`). A linear
+classifier (ridge on 0 and 1, strength chosen on a validation fold)
+is fitted on the moving and the still rows of the other folds. Five
+ways of having one:
+
+| Way | What it needs at the rate shown |
+|---|---|
+| fitted at 6 frames, used as it is | nothing |
+| the same, threshold moved so that the same share of the rows fitted on is called moving | unlabelled video at both rates |
+| the same on tokens passed through a linear map from the pair shown to 6 frames (and with the threshold moved) | unlabelled video at both rates |
+| fitted on the four pairs, not told the pair; told it | labels at every rate (and the interval) |
+| fitted at the pair shown; or fitted at 6 with the threshold chosen again | labels at that rate |
+
+Measures, a mean over videos each: moving ranked above still inside a
+video (no threshold); the same inside one point that both moves and
+rests, where the look of the patch cannot help; balanced accuracy at
+the threshold. The threshold of a classifier is the one that best
+separates the two kinds on the rows it was fitted on. The classifier
+fitted at 6 frames also scores the first frame shown twice: what it
+reads from one frame.
+
+**Why these baselines.** Each is something a consumer of the
+released encoder could do, and the two that need no label (the
+threshold moved, the tokens translated) are the ones `w14` has to
+beat for anything to be said: they need only what `w14` needed,
+video at both rates.
+
+**Code.** `evals/input_format_study/acrossrates.py`; `run
+pointtrack-still --save-tokens` writes the tokens (float32) beside
+the rows and changes no number; `run pointtrack-tasks <tokens>` runs
+both uses with no encoder and writes `..._tasks.json` and
+`..._tasks_rows.npz`.
+
+**Found while building, before any encoder's tokens were read.**
+- A retrieved answer cannot leave the labels the gallery holds, so a
+  perfect displacement code on hand-made rows reads a share of 0.74,
+  not 1. The retrieval share understates a displacement code.
+- The first threshold rule (halfway between the two kinds' mean
+  scores) was replaced by the best-separating one, which is fairer to
+  every classifier; and the threshold moved with no label was added
+  after the hand-made rows showed that a translated token can keep
+  the order of the scores and lose the threshold (balanced accuracy
+  0.50 with the ranking unchanged).
+
+**What is run.** An encoder pass with `--save-tokens` for Meta's
+ViT-B, `w14` at epoch 90, `w14` seed 1239, and the controls `w12` and
+`w9`; then `pointtrack-tasks` on the five files, no GPU. Durations:
+not measured.
+
+**Predictions, written before any run.** RoboTAP; Meta is the
+released ViT-B and `w14` is epoch 90. Retrieval: the gallery 6 frames
+apart and the motion part unless said. Classifier: shown 1 frame
+apart unless said.
+29. **The retrieval reads motion.** Gallery and row both 6 apart: the
+   error is at least 0.15 octaves under that of answering with the
+   mean label, and the sensitivity 0.25 or more, for both encoders.
+   (Near 6 in 10: I do not know how much of the nearness of two
+   tokens is their look.)
+30. **Less so from the whole token.** For both encoders the error of
+   the token at 6 against 6 is above that of the motion part. (Near 7
+   in 10.)
+31. **The retrieval tells the two codes apart.** Share: Meta 0.4 or
+   more; `w14` −0.3 to 0.35 and at least 0.3 under Meta. (Near 6 in
+   10.)
+32. **Nothing told, `w14` is retrieved better across rates.** Shown 1
+   apart: `w14`'s error is at least 0.10 octaves under Meta's. (Near
+   6 in 10.)
+33. **Told, they tie.** Meta after the fitted offset is within 0.10
+   of `w14` as retrieved, or better. (Near 5 in 10; on the readout it
+   tied.)
+34. **The classifier fitted at 6 frames ranks better on `w14`.**
+   Inside one point `w14` is at least 0.05 above Meta, and inside a
+   video at least 0.03. (Near 6 in 10; the readout fitted on moving
+   points alone ranked 0.88 against 0.75 inside a video.)
+35. **And calls better at its own threshold.** Balanced accuracy:
+   `w14` at least 0.05 above Meta. (Near 7 in 10.)
+36. **No label-free way closes it.** The best balanced accuracy Meta
+   reaches with no label (as fitted, threshold moved, translated,
+   translated with the threshold moved) stays at least 0.03 under
+   `w14`'s as fitted. (Near 5 in 10: this is the line the claim rests
+   on and I do not know which side it falls.)
+37. **With labels at the rate there is nothing between them.**
+   Fitted at the pair shown, inside one point: the two encoders
+   within 0.03 at each of the four pairs. (Near 7 in 10.)
+38. **One frame gives the look and not the motion.** The first frame
+   shown twice: inside one point 0.45 to 0.60 for both encoders,
+   inside a video 0.60 or more. (Near 6 in 10; a moving point can be
+   blurred in one frame, which would lift the first.)
+39. **`w14` loses less from 6 apart to 1.** Fitted at 6, inside one
+   point: `w14` falls by 0.10 or less and Meta by 0.12 or more. (Near
+   6 in 10.)
+
+**The rule for what the paper says, fixed now.**
+- Both uses go into the supplement as a table whatever they show,
+  and the limitation "no task is shown to benefit" says what was
+  measured and that it is a probe on the test's own point tracks.
+- A gain is said in the main text only if both hold. (i) Moving or
+  still, shown 1 apart: `w14` fitted at 6 is at least 0.03 above the
+  best of Meta's four label-free ways on balanced accuracy and on the
+  ranking inside one point, with neither model's interval holding the
+  other's value. (ii) Retrieval: 32 holds, and `w14` as retrieved is
+  not more than 0.05 behind Meta after the fitted offset. The
+  sentence then names what the released encoder needs to match it
+  (labels at the rate, or the interval).
+- (i) holds against Meta as fitted and a label-free way ties: the
+  paper says which way, and that what is left is that nothing has to
+  be fitted.
+- Meta as fitted ties `w14`: the paper says no gain was found on
+  this use.
+- 29 fails for an encoder: its retrieval is given as not reading
+  motion and its share is not read; the classifier alone decides.
+- 38 fails upward inside one point: the measure is not free of what
+  one frame shows; said, with the number beside every ranking.
+- 37 fails: labels at the rate do not level the encoders; given, and
+  the larger one named.
+- Not said in any case: that this is a downstream benchmark; that a
+  share from the retrieval equals a share from the readout.
+- **No new training arm (the missing controls and seeds) is launched
+  before this is read.** If (i) does not hold even against Meta as
+  fitted, the arms are not run for this submission and the paper is
+  written as a test and a partial method.
+
+**Checks on the code before any run.** Nearest labels against a
+direct ranking, in parts, and whatever the length of a token; a speed
+and a displacement code retrieved (share near 0; off by the ratio and
+put mostly right by the fitted offset); which place of the answers is
+the gallery and which the pair shown; a row answered from the moving
+rows of other folds only, and not from other rows of its own fold or
+from still rows; tokens scaled by the gallery; the motion part; the
+report equal to the test's own scoring of the answers; the error of
+the mean by hand. The best threshold against every threshold on 30
+random cases with ties. On a displacement code with slow points the
+classifier fitted at 6 fails shown 1 apart and each of the other ways
+mends it; a speed code needs none of them; every row scored by
+classifiers fitted on other folds; each classifier against a direct
+fit, with its thresholds; the translation from the pair shown to 6
+frames on tokens that are a known linear change of each other, and no
+label in it; the told classifier told the pair shown; inside one
+point a classifier that reads only the look is at 0.5; the three
+measures of one video by hand; what is refused. The command whole on
+stand-ins: tokens saved only when asked, no other file or number
+changed, the task read from them with no encoder loaded. 16 tests in
+`tests/probes/test_acrossrates.py`. 57 planted faults (in
+`acrossrates.py` and in the two commands): 52 caught at once, 5 after a
+test was added for each; all 57 caught on the code as committed.
+`tests/rate_views` and `tests/probes`: 599 passed, 1 skipped. On
+made-up tokens of the real width on the laptop both uses of 6,000
+rows take 13 seconds; the server job is not measured.
+
+**Limits.** One set of videos whose frame rate is nominal; linear
+classifiers and a nearest-neighbour rule with one number of
+neighbours; the labels are those of the test, so a model that does
+well on the test is likely to do well here and this is not
+independent evidence; the points that both move and rest are 2,098
+of some 96,000 rows; the translation is linear.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -6395,6 +6578,40 @@ are shares and the baseline's share is 0 by construction.
 RoboTAP only; the joint readouts were not run on DAVIS, on the
 controls or on the other seeds. Linear readouts. Nothing here is a
 task.
+
+### The interval told to the readout: where each readout puts moving and still points, read 2026-12-22 (saved rows of the joint run, no GPU, no prediction)
+
+Asked by an outside review of the joint readouts: does `w14`'s
+smaller separation with the readouts fitted on all four pairs come
+from still points put higher or from moving points put lower? Read
+from the rows the joint run saved (RoboTAP, 265 videos with rows of
+both kinds); mean over videos of the mean answer, log2 px in 0.25 s,
+shown 1, 2, 4, 6 apart. The label at moving rows is 3.53. One output
+pasted. No prediction was written; this describes and does not test.
+
+| Readout | Meta, moving | Meta, still | `w14`, moving | `w14`, still |
+|---|---|---|---|---|
+| Fitted at 6 frames | 1.96, 2.44, 3.10, 3.53 | 1.40, 1.49, 1.63, 1.73 | 3.40, 3.65, 3.79, 3.53 | 1.81, 1.83, 1.82, 1.67 |
+| Fitted at the pair shown | 3.55, 3.55, 3.53, 3.53 | 2.95, 2.75, 2.11, 1.73 | 3.55, 3.55, 3.53, 3.53 | 3.09, 2.88, 2.20, 1.67 |
+| All pairs, not told | 3.18, 3.40, 3.70, 3.90 | 2.80, 2.78, 2.80, 2.81 | 3.44, 3.57, 3.65, 3.51 | 2.75, 2.77, 2.79, 2.75 |
+| All pairs, told | 3.60, 3.50, 3.51, 3.55 | 3.06, 2.58, 2.14, 1.89 | 3.53, 3.56, 3.58, 3.48 | 2.85, 2.76, 2.66, 2.58 |
+
+- `w14`'s readouts fitted on all pairs state the moving points
+  rightly (3.44 to 3.65) and put still points at 2.75 to 2.85 at
+  every pair, 0.8 to 1.1 octaves above where its 6-frame readout puts
+  them (1.67 to 1.83). The smaller separation is still points raised,
+  not moving points lowered.
+- Shown 1 apart, every readout with rows of 1 frame in its fit puts
+  still points high, for both encoders (2.75 to 3.09); the only
+  readout that keeps them low there is `w14`'s fitted at 6 frames
+  (1.81).
+- Meta's 6-frame readout lowers moving points by 1.57 from 6 apart to
+  1 and still points by 0.33: the displacement code, on moving
+  points.
+- Every readout here is fitted on moving rows alone, so where a still
+  row lands is outside what the fit asks for. The fair form of the
+  question fits on both kinds; that is the classifier of the
+  mixed-frame-rate task (§11, 2026-12-22).
 
 ### Stage D: the rest of the scoring chain, scored 2026-12-22 (server, commit `2e9b63e`)
 

@@ -1227,6 +1227,27 @@ for an encoder without a teacher is not designed.
   frames, 0.2 asked). By the rule the map is not where the change
   stopped and the arm without a map is not built on this. The rest
   of the chain is the bullet above.
+- **The mixed-frame-rate task, 2026-12-22: built, predictions
+  written, not run** (protocol §11; `acrossrates.py`). Two uses of a
+  lone token at a frame rate other than the one something was stored
+  or fitted at, with the interval told to nobody, on the test's own
+  point tracks (the server holds no labelled video set): retrieval of
+  a moving row's speed from its nearest tokens shown at another pair,
+  scored as the test's readouts are; and a moving-or-still classifier
+  fitted at 6 frames and used at the others, against four things a
+  consumer of the released encoder could do (the threshold moved with
+  no label, the tokens translated with no label, the pair told,
+  labels at the rate). Predictions 29 to 39 and the rule: a gain is
+  said only if `w14` beats the released encoder's best label-free way
+  on the classifier and is not behind on the retrieval; **no new
+  training arm is launched before this is read.** It is a probe and
+  the paper may not call it a downstream benchmark.
+- **Where each readout puts moving and still points, read 2026-12-22**
+  (protocol §11a; no prediction). `w14`'s readouts fitted on all four
+  intervals state moving points rightly and put still points 0.8 to
+  1.1 octaves above where its 6-frame readout puts them, at every
+  interval: the smaller separation is still points raised. Those
+  readouts are fitted on moving rows only.
 - **The false clock on RoboTAP for `w14`, 2026-12-22: predictions
   written, not run.** The clock was falsified on DAVIS only, which
   the limitations name. The same command on RoboTAP for `w14` at

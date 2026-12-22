@@ -40,6 +40,7 @@ import torch
 
 from app.vjepa_3.pretrained import RELEASED_2_1
 from evals.input_format_study import (
+    acrossrates,
     arrow,
     clocksign,
     formats,
@@ -1091,7 +1092,71 @@ def run_pointtrack_still(args):
         **({"joint_answers": joint} if joint is not None else {}),  # [rows, not told and told, pair shown], log2 px
         **{key: rows[key] for key in ("video", "point", "frame", "dx", "dy", "still")},
     )
+    if args.save_tokens:
+        # the tokens themselves, for what is fitted on them later with no encoder (`pointtrack-tasks`)
+        tokens = path.replace(".json", "_tokens.npz")
+        np.savez(
+            tokens,
+            videos=np.array(collected["videos"]),
+            fold=row_fold.astype(np.int8),
+            **{f"x_{pair}": np.asarray(value, dtype=np.float32) for pair, value in rows["x"].items()},
+            **{key: rows[key] for key in ("video", "point", "frame", "dx", "dy", "still")},
+        )
+        logger.info(f"wrote {tokens}")
     return report
+
+
+def run_pointtrack_tasks(args):
+    """The mixed-frame-rate task (evals/input_format_study/acrossrates.py)
+    from the tokens a `pointtrack-still --save-tokens` run wrote: retrieval
+    across pairs, and moving or still with a classifier fitted at one pair and
+    used at the others.  No encoder.  Writes `..._tasks.json` and
+    `..._tasks_rows.npz` beside each file."""
+    reports = {}
+    for path in args.tokens:
+        if not path.endswith("_tokens.npz"):
+            raise SystemExit(f"{path}: expected the `_tokens.npz` a `pointtrack-still --save-tokens` run wrote")
+        with np.load(path, allow_pickle=False) as saved:
+            arrays = {name: saved[name] for name in saved.files}
+        x = {int(name[2:]): arrays[name] for name in arrays if name.startswith("x_")}
+        if not x or "still" not in arrays:
+            raise SystemExit(f"{path}: no tokens of moving and still rows in it")
+        rows = {"x": x, **{key: arrays[key] for key in ("video", "point", "frame", "dx", "dy")}}
+        rows["still"] = arrays["still"].astype(bool)
+        fold = arrays["fold"].astype(int)
+        logger.info(f"{path}: {len(fold)} rows, tokens of {x[pointtrack.CANONICAL_FRAMES].shape[1]} numbers")
+        kept = {}
+        found = {"retrieval": acrossrates.retrieval(rows, fold, args.neighbours, seed=args.seed, keep=kept)}
+        for line in acrossrates.format_retrieval(found["retrieval"]).split("\n"):
+            logger.info(line)
+        scores = acrossrates.moving_or_still_scores(rows, fold)
+        found["moving_or_still"] = acrossrates.moving_or_still(rows, fold, scores, seed=args.seed)
+        found["moving_or_still"]["strength"] = scores["strength"]
+        for line in acrossrates.format_moving_or_still(found["moving_or_still"]).split("\n"):
+            logger.info(line)
+        out = path[: -len("_tokens.npz")] + "_tasks.json"
+        with open(out, "w") as f:
+            json.dump(
+                without_nan({"tokens": os.path.abspath(path), "seed": args.seed, **found}), f, indent=2, allow_nan=False
+            )
+        np.savez_compressed(
+            out.replace(".json", "_rows.npz"),
+            fold=fold.astype(np.int8),
+            **{key: arrays[key] for key in ("video", "point", "frame", "dx", "dy", "still")},
+            **{f"retrieval_{kind}": value for kind, value in kept.items()},  # [moving rows, gallery pair, pair shown]
+            **{f"score_{i}": scores["score"][name].astype(np.float32) for i, name in enumerate(acrossrates.READOUTS)},
+            **{f"threshold_{i}": scores["threshold"][name].astype(np.float32) for i, name in enumerate(acrossrates.READOUTS)},
+            rechosen=scores["rechosen"].astype(np.float32),
+            **{
+                f"matched_{i}": scores["matched"][name].astype(np.float32)
+                for i, name in enumerate(acrossrates.READOUTS)
+                if name in scores["matched"]
+            },
+            readouts=np.array(acrossrates.READOUTS),
+        )
+        logger.info(f"wrote {out}")
+        reports[path] = found
+    return reports
 
 
 def run_pointtrack_figure(args):
@@ -1839,7 +1904,21 @@ def build_parser():
         help="also fit one readout on the four pairs together, not told the pair and told it (log2 of the pair as "
         "an input that is not penalised), and score both on the moving and on the still rows",
     )
+    p.add_argument(
+        "--save-tokens",
+        action="store_true",
+        help="also write the tokens of every row (`..._tokens.npz`, float32), for `pointtrack-tasks`; changes no number",
+    )
     p.set_defaults(fn=run_pointtrack_still)
+
+    p = sub.add_parser(
+        "pointtrack-tasks",
+        help="the mixed-frame-rate task from saved tokens: retrieval across pairs, and moving or still: no encoder",
+    )
+    p.add_argument("tokens", nargs="+", help="the `_tokens.npz` files of `pointtrack-still --save-tokens` runs")
+    p.add_argument("--neighbours", type=int, default=acrossrates.NEIGHBOURS)
+    p.add_argument("--seed", type=int, default=0)
+    p.set_defaults(fn=run_pointtrack_tasks)
 
     p = sub.add_parser("pointtrack-figure", help="one frame of R3 for a figure: the readout's answer on every token")
     common(p)
