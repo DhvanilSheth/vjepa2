@@ -4,8 +4,8 @@
 # This source code is licensed under the license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""The arms added on 2026-12-23: S7 and S8 of app/rate_views/split.py (the
-split repaired), and three that ask which part of its loss keeps motion, S6 and
+"""The arms added on 2026-12-23: S7, S8 and S10 of app/rate_views/split.py (the
+split repaired, and with a way and a pace), and three that ask which part of its loss keeps motion, S6 and
 S9 there and A12 of arms.py."""
 
 import unittest
@@ -92,12 +92,13 @@ class WhatDiffers(unittest.TestCase):
         def differs(arm, base):
             return {key: value for key, value in split.ARMS[arm].items() if value != split.ARMS[base].get(key)}
 
-        self.assertEqual(sorted(split.ARMS), [f"S{i}" for i in range(1, 10)])
+        self.assertEqual(sorted(split.ARMS, key=lambda arm: int(arm[1:])), [f"S{i}" for i in range(1, 11)])
         self.assertEqual(set(split.ARMS), set(split.PURPOSE))
         self.assertEqual(differs("S6", "S3"), {"on_motion": False})
         self.assertEqual(differs("S7", "S3"), {"back": True, "clock": True, "each": True, "numbers": 2})
         self.assertEqual(differs("S9", "S6"), {"later": "frame"})
         self.assertEqual(differs("S8", "S7"), {"alone": True})
+        self.assertEqual(differs("S10", "S8"), {"numbers": 3, "pace": True})
         for arm in ("S1", "S2", "S3", "S4", "S5"):  # the arms that have run are as they were
             self.assertEqual(set(split.ARMS[arm]), {"told", "still", "two_steps"})
 
@@ -117,10 +118,53 @@ class TheStep(unittest.TestCase):
             self.assertTrue(torch.allclose(*same, atol=1e-5))  # the product of motion and time alone
 
 
+class TheVelocity(unittest.TestCase):
+    """What S10 makes of its way and its pace."""
+
+    def test_the_formula(self):
+        model = model_of("S10")
+        m = torch.tensor([[[3.0, 4.0, 1.0], [3.0, 4.0, -2.0], [0.0, 0.0, 5.0], [1.0, 0.0, 12.0], [1.0, 0.0, -12.0]]])
+        wanted = torch.tensor([[[6.0, 8.0], [0.75, 1.0], [0.0, 0.0], [1024.0, 0.0], [1 / 1024, 0.0]]])
+        self.assertTrue(torch.allclose(model.velocity(m), wanted))
+        for arm in ("S1", "S8"):
+            self.assertIs(model_of(arm).velocity(m), m)
+        way, speed = model.way_and_speed(m[:, :2]).split([2, 1], dim=2)
+        self.assertTrue(torch.equal(way, m[:, :2, :2]))
+        self.assertTrue(torch.allclose(speed[0, :, 0], torch.log2(torch.tensor([10.0, 1.25])), atol=1e-4))
+        self.assertTrue(bool(torch.isfinite(model.way_and_speed(m)).all()))  # of a way of 0 too
+
+    def test_the_networks_are_told_it_times_the_horizon_and_nothing_else_of_m(self):
+        model, g, h = model_of("S10"), generator(1), torch.tensor([0.1, 0.4, 0.5])
+        a, m = torch.randn((3, PATCHES, 8), generator=g), torch.randn((3, PATCHES, 3), generator=g)
+        twice = m + torch.tensor([0.0, 0.0, 1.0])  # one octave faster
+        other = torch.cat([2 * m[..., :2], m[..., 2:] - 1], dim=2)  # the same velocity made otherwise
+        silent = lambda x, t: 0 * x  # noqa: E731
+        with mock.patch.object(model.fades, "forward", silent), \
+             mock.patch.object(model.difference_fades, "forward", silent):  # fmt: skip
+            one = model.step(a, m, 2 * h)[0], model.difference(a, m, 2 * h)
+            for changed, seconds in ((twice, h), (other, 2 * h)):
+                same = model.step(a, changed, seconds)[0], model.difference(a, changed, seconds)
+                self.assertTrue(all(torch.allclose(x, y, atol=1e-5) for x, y in zip(one, same)))
+        still = model.step(a, m, 0 * h)
+        self.assertTrue(torch.equal(still[0], a) and torch.equal(still[1], m))
+        after = model.step(a, m, h)[1]
+        self.assertEqual(after.shape, m.shape)
+        for number in range(3):  # the step can change the way and the pace
+            self.assertGreater(float((after - m)[..., number].abs().max()), 1e-3)
+
+    def test_what_the_step_misses_trains_the_way_and_the_pace(self):
+        model, g = model_of("S10"), generator(1)
+        a, m = torch.randn((3, PATCHES, 8), generator=g), torch.randn((3, PATCHES, 3), generator=g).requires_grad_()
+        for guess in (model.step(a, m, torch.ones(3))[0], model.difference(a, m, torch.ones(3))):
+            pull = torch.autograd.grad(guess.square().sum(), m, retain_graph=True)[0]
+            self.assertGreater(float(pull[..., :2].abs().sum()), 1e-3)
+            self.assertGreater(float(pull[..., 2].abs().sum()), 1e-3)
+
+
 class TheViews(Made):
     def test_the_motion_the_other_way(self):
         gap, zero = self.drawn["gap"], torch.zeros(N)
-        for arm in ("S7", "S8"):
+        for arm in ("S7", "S8", "S10"):
             model = self.table(arm)
             self.loss(model)
             clips, told = model.shown[0]
@@ -200,12 +244,16 @@ class TheTerms(Made):
         h = self.drawn["horizon"]
         frames = world.render(self.scenes, torch.stack([torch.zeros(N), h], dim=1))
         slower = (self.drawn["gap"].roll(1) / self.drawn["gap"]).double().numpy()[:, None, None]
-        for arm in ("S6", "S7", "S8", "S9"):
+        for arm in ("S6", "S7", "S8", "S9", "S10"):
             setting, model = split.ARMS[arm], self.table(arm)
             total, parts = self.loss(model)
             a, m = (part.double().numpy().reshape(-1, N, PATCHES, part.shape[2]) for part in model.pairs)
+            whole, pace = m, None
+            if arm == "S10":
+                m, pace = m[..., :2], m[..., 2]
+                speed = pace + np.log2(np.square(m).sum(axis=3) + 1e-4) / 2
             alone = self.alone.double().numpy().reshape(2, N, PATCHES, 8)
-            now, then = alone if arm == "S8" else (a[0], alone[1] if arm == "S9" else a[2])
+            now, then = alone if arm in ("S8", "S10") else (a[0], alone[1] if arm == "S9" else a[2])
             size = np.mean([m[view].reshape(-1, m.shape[3]).var(axis=0).mean() for view in (0, 1)])
             if setting.get("each"):
                 odd = ((m[0] - m[3]) / 2).reshape(-1, 2)
@@ -222,7 +270,7 @@ class TheTerms(Made):
                     return np.square(x).mean() / size
 
                 held = (np.sqrt(size) - 1) ** 2
-            state = torch.tensor(now).float(), torch.tensor(m[0]).float()
+            state = torch.tensor(now).float(), torch.tensor(whole[0]).float()
             stepped = [x.detach().double().numpy() for x in model.real.step(*state, h)]
             changed = model.real.difference_encoder(frames[:, :, 0], frames[:, :, 1])
             wanted = {
@@ -233,14 +281,29 @@ class TheTerms(Made):
                 "difference": float((model.real.difference(*state, h) - changed).square().mean()),
             }
             if arm != "S9":
-                wanted["step_m"] = over(stepped[1] - m[2])
-            if arm == "S8":
+                wanted["step_m"] = over(stepped[1][..., : m.shape[3]] - m[2])
+            if arm in ("S8", "S10"):
                 wanted["look"] = (np.square(a[0] - now).mean() + np.square(a[1] - now).mean()) / 2
             if setting.get("back"):
                 wanted["back"] = over((m[0] + m[3]) / 2)
                 wanted["look_back"] = np.square(now - a[3]).mean()
                 wanted["clock"] = over((m[4] - m[0] / slower) * np.minimum(slower, 1))
                 wanted["look_clock"] = np.square(now - a[4]).mean()
+            if arm == "S10":
+                wanted["clock"] = over(m[4] - m[0])
+
+                def much(way):
+                    return np.minimum(np.einsum("npi,ij,npj->np", way, np.linalg.inv(C), way) / 2, 1)
+
+                def paced(missed, by):
+                    return 0.07 * (by * missed**2).sum() / by.sum()
+
+                here = much((m[0] - m[3]) / 2)
+                wanted["agree_pace"] = paced(speed[0] - speed[1], here)
+                wanted["back_pace"] = paced(speed[0] - speed[3], here)
+                wanted["clock_pace"] = paced(speed[4] - speed[0] + np.log2(slower[..., 0]), here)
+                said = stepped[1][..., 2] + np.log2(np.square(stepped[1][..., :2]).sum(axis=2) + 1e-4) / 2
+                wanted["step_pace"] = paced(said - speed[2], much(m[2]))
             for key, value in wanted.items():
                 self.assertAlmostEqual(parts[key], value, delta=2e-4 * max(1, value), msg=f"{arm} {key}")
             counts = ("look", "step_a", "difference") if arm in ("S6", "S9") else wanted
@@ -254,11 +317,15 @@ class TheTerms(Made):
             self.assertEqual(set(parts) - beside, set(wanted), arm)
 
     def test_the_new_terms_are_brought_in_slowly(self):
-        for step, weight in ((0, 0.0), (5, 0.25), (20, 1.0)):
-            total, parts = self.loss(self.table("S8"), step=step, ramp=20)
-            slow = sum(parts[key] for key in ("agree", "look", "back", "look_back", "clock", "look_clock"))
-            fast = sum(parts[key] for key in ("step_a", "step_m", "difference", "held"))
-            self.assertAlmostEqual(float(total), weight * slow + fast, delta=1e-3)
+        for arm in ("S8", "S10"):
+            for step, weight in ((0, 0.0), (5, 0.25), (20, 1.0)):
+                total, parts = self.loss(self.table(arm), step=step, ramp=20)
+                slow = ["agree", "look", "back", "look_back", "clock", "look_clock"]
+                fast = ["step_a", "step_m", "difference", "held"]
+                if arm == "S10":
+                    slow, fast = slow + ["agree_pace", "back_pace", "clock_pace"], fast + ["step_pace"]
+                wanted = weight * sum(parts[key] for key in slow) + sum(parts[key] for key in fast)
+                self.assertAlmostEqual(float(total), wanted, delta=1e-3)
 
     def test_the_regulariser_is_on_the_state_s_looks(self):
         seen = []
@@ -409,6 +476,150 @@ class WhatTheRepairForbids(Made):
             self.assertGreater(parts["held"], 0.9)
 
 
+class WhatThePaceIsAskedFor(Made):
+    """S10's logarithm of the speed: what is free, and what pays."""
+
+    def setUp(self):
+        super().setUp()
+        g = generator(9)
+        v = torch.randn((N, PATCHES, 2), generator=g)
+        self.on = (torch.rand((N, PATCHES, 1), generator=g) < 0.7).float()
+        self.way = v / v.norm(dim=2, keepdim=True)
+        self.way = self.way / (self.way * self.on).flatten(0, 1).square().mean(dim=0).sqrt() * self.on
+        self.speed = 3.6 * torch.rand((N, PATCHES, 1), generator=g) - 1.8  # octaves
+        gap = self.drawn["gap"][:, None, None]
+        self.shown = {"drawn": gap, "reference": torch.full_like(gap, arms.REFERENCE_GAP), "other": gap.roll(1)}
+
+    def code(self, pace, clock_way=1.0):
+        """pace(log2 distance moved, log2 gap told) -> octaves, in the five views; the way is the true one."""
+        log = {key: torch.log2(value) for key, value in self.shown.items()}
+        drawn = pace(self.speed + log["drawn"], log["drawn"])
+        paces = [
+            drawn,
+            pace(self.speed + log["reference"], log["reference"]),
+            pace(self.speed + log["reference"], log["reference"]),
+            drawn,
+            pace(self.speed + log["drawn"], log["other"]),
+        ]
+        ways = [self.way, self.way, self.way, -self.way, clock_way * self.way]
+        return torch.cat([torch.cat(pair, dim=2) for pair in zip(ways, paces)])
+
+    def parts(self, motion):
+        """The four terms on the speed without their weight."""
+        found = self.loss(self.table("S10", motion))[1]
+        return {key: value / split.PACE_WEIGHT if key.endswith("_pace") else value for key, value in found.items()}
+
+    ASKED = ("agree", "back", "clock", "agree_pace", "back_pace", "clock_pace")
+
+    def test_the_logarithm_of_the_speed_pays_nothing(self):
+        found = self.parts(self.code(lambda moved, told: moved - told + 0.7))  # whatever its zero
+        self.assertLess(sum(found[key] for key in self.ASKED), 1e-8)
+
+    def test_the_way_out_that_s8_took_pays(self):
+        """To shrink with the gap that is told, and not to see how far it went."""
+        found = self.parts(self.code(lambda moved, told: 0 * moved - told))
+        self.assertLess(found["clock_pace"], 1e-8)
+        self.assertGreater(found["agree_pace"], 0.5)
+
+    def test_a_move_in_the_place_of_a_speed_pays(self):
+        found = self.parts(self.code(lambda moved, told: moved))
+        self.assertGreater(found["agree_pace"], 0.5)
+        self.assertGreater(found["clock_pace"], 0.5)
+
+    def test_half_of_an_octave_for_one_pays_and_so_does_none(self):
+        def cost(k):
+            return self.parts(self.code(lambda moved, told: k * (moved - told)))["clock_pace"]
+
+        costs = [cost(k) for k in (0, 0.5, 1)]
+        self.assertAlmostEqual(costs[1], costs[0] / 4, delta=1e-4)  # a square of what is missed
+        self.assertGreater(costs[0], 0.5)
+        self.assertLess(costs[2], 1e-8)
+
+    def test_the_pace_makes_up_for_a_way_that_is_short_where_it_is_not_sure(self):
+        """Seen with pictures: ways shorter by 0.4 of an octave for each that the speed goes up. What is asked is asked
+        of the velocity, so a pace that knows nothing of this pays, and one that makes up for it does not."""
+        short = 2.0 ** (-0.4 * (self.speed + 1.8))
+
+        def cost(makes_up):
+            motion = self.code(lambda moved, told: moved - told)
+            gaps = [self.shown[key] for key in ("drawn", "reference", "reference", "drawn", "drawn")]
+            lost = [torch.log2(gap / self.shown["drawn"]) * 0.4 for gap in gaps]  # and with the distance shown
+            motion[..., :2] *= torch.cat([short * 2.0**-x for x in lost])
+            motion[..., 2:] += makes_up * torch.cat([0.4 * (self.speed + 1.8) + x for x in lost])
+            return self.parts(motion)["agree_pace"]
+
+        self.assertGreater(cost(0.0), 0.1)
+        self.assertLess(cost(1.0), 1e-4)
+
+    def test_a_pace_that_changes_sign_with_the_motion_pays(self):
+        motion = self.code(lambda moved, told: moved - told)
+        motion[3 * N : 4 * N, :, 2] *= -1
+        self.assertGreater(self.parts(motion)["back_pace"], 0.5)
+
+    def test_a_way_that_follows_the_clock_pays(self):
+        found = self.parts(self.code(lambda moved, told: moved - told, clock_way=0.5))
+        self.assertGreater(found["clock"], 0.1)
+
+    def test_where_nothing_moves_the_pace_is_not_read(self):
+        motion = self.code(lambda moved, told: moved - told)
+        wild = motion.clone()
+        wild[..., 2:] += 50 * torch.randn_like(wild[..., 2:]) * (1 - self.on).repeat(5, 1, 1)
+        for key in ("agree_pace", "back_pace", "clock_pace"):
+            self.assertLess(self.parts(wild)[key], 1e-6, key)
+
+    def test_the_way_is_not_trained_to_look_still_where_the_pace_is_hard(self):
+        motion = self.code(lambda moved, told: 0 * moved).requires_grad_()
+        model = self.table("S10", motion)
+        with mock.patch.object(model.real, "step", lambda a, m, h: (a, m.detach())):
+            with mock.patch.object(model.real, "difference", lambda a, m, h: 0 * a):
+                before = torch.autograd.grad(self.loss(model)[0], motion)[0]
+        other = self.code(lambda moved, told: 9 * moved).requires_grad_()  # far worse paces, the same ways
+        model = self.table("S10", other)
+        with mock.patch.object(model.real, "step", lambda a, m, h: (a, m.detach())):
+            with mock.patch.object(model.real, "difference", lambda a, m, h: 0 * a):
+                after = torch.autograd.grad(self.loss(model)[0], other)[0]
+        self.assertTrue(torch.allclose(before[..., :2], after[..., :2], atol=1e-6))
+        self.assertFalse(torch.allclose(before[..., 2], after[..., 2]))
+
+    def test_every_side_of_the_four_terms_is_trained_and_the_way_by_none(self):
+        """Each alone, by the pull of its own weight: the total at twice the weight less the total at once."""
+        motion = self.code(lambda moved, told: 0.3 * moved + 0.2 * told).requires_grad_()
+        lengths = 0.3 + torch.rand((5 * N, PATCHES, 1), generator=generator(3))  # some ways are short: counted in part
+        given = torch.cat([motion[..., :2] * lengths, motion[..., 2:]], dim=2)
+
+        def pull(weight):
+            model = self.table("S10", given)
+            with mock.patch.object(split, "PACE_WEIGHT", weight), \
+                 mock.patch.object(model.real, "step", lambda a, m, h: (a, m.detach() + 0.1)):  # fmt: skip
+                return torch.autograd.grad(self.loss(model)[0], motion, retain_graph=True)[0]
+
+        of_the_four = pull(2.0) - pull(1.0)
+        self.assertLess(float(of_the_four[..., :2].abs().max()), 1e-6)
+        for view in range(5):  # drawn, reference, later, back, clock
+            self.assertGreater(float(of_the_four[view * N : (view + 1) * N, :, 2].abs().sum()), 1e-3, view)
+
+    def test_the_step_s_own_pace_is_trained_and_not_its_way(self):
+        motion = self.code(lambda moved, told: moved - told)
+        for number, trained in ((0, False), (1, False), (2, True)):
+            by = torch.zeros(3, requires_grad=True)
+
+            def pull(weight):
+                model = self.table("S10", motion)
+                with mock.patch.object(split, "PACE_WEIGHT", weight), \
+                     mock.patch.object(model.real, "step", lambda a, m, h: (a, m + 0.3 + by)):  # fmt: skip
+                    return torch.autograd.grad(self.loss(model)[0], by)[0]
+
+            found = float((pull(2.0) - pull(1.0))[number].abs())
+            self.assertEqual(found > 1e-4, trained, number)
+
+    def test_nothing_moving_at_all_breaks_nothing(self):
+        motion = torch.zeros((5 * N, PATCHES, 3)).requires_grad_()
+        total, parts = self.loss(self.table("S10", motion))
+        total.backward()
+        self.assertTrue(all(np.isfinite(number) for number in parts.values()))
+        self.assertTrue(bool(motion.grad.isfinite().all()))
+
+
 class TheLookOfOneFrame(Made):
     def test_the_step_and_the_difference_begin_from_it(self):
         model = self.table("S8")
@@ -426,7 +637,7 @@ class TheLookOfOneFrame(Made):
         times = torch.tensor([-0.125, 0.0]).expand(N, -1)
         scenes = world.draw_flicker(world.draw_scenes(N, generator(6)), times, *FLICKER, generator(7))
         pair, twin = world.render(scenes, times), world.render(whichway.turned_round(scenes), times)
-        for arm, same in (("S8", True), ("S7", False)):
+        for arm, same in (("S8", True), ("S10", True), ("S7", False)):
             model = model_of(arm).eval()
             with torch.no_grad():
                 one, other = model.state(pair, times), model.state(twin, times)
@@ -449,7 +660,7 @@ class TheLookOfOneFrame(Made):
         self.assertNotEqual(same["follows"], apart["follows"])
 
     def test_every_network_is_trained(self):
-        for arm in ("S6", "S7", "S8", "S9"):
+        for arm in ("S6", "S7", "S8", "S9", "S10"):
             model = model_of(arm)
             total, parts = split.step_loss(model, self.scenes, self.drawn, 10, 0, "cpu", 3)
             total.backward()

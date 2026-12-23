@@ -4,9 +4,14 @@
 # This source code is licensed under the license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""What the parts of a state hold: the readings of section 5 of
-V3_STRING/STATE_AND_STEP_DESIGN.md, on the look `a` and the motion `m` of the
-arms of `split.py` and, for comparison, on the tokens of any arm.
+"""What the parts of a state hold, read when a run ends and again from its folder:
+
+    python -m app.rate_views.state --runs <folder of the arms> [--runs ...]
+
+The second writes `state_again.json` beside the report and changes nothing else.
+The readings of section 5 of V3_STRING/STATE_AND_STEP_DESIGN.md, on the look `a`
+and the motion `m` of the arms of `split.py` and, for comparison, on the tokens
+of any arm.
 
 The scenes, rows and flicker are drawn as `gate.measure` draws them, from a
 seed no model trains on: up to four moving patches and four still ones of
@@ -26,8 +31,19 @@ the true one):
   colour     R2 of a linear readout of the colour of what is on the patch.
   rank       how many directions are used (participation ratio).
 
+In S10 "m" is the velocity made of its way and its pace; the way and the logarithm
+of the velocity's length are read too, as `way_and_speed`, where the present test
+sees the logarithm.
+
 For m alone:
 
+  near       the same on the patches that move by one patch at most between the
+             two frames of the widest gap (32 pixels a second): which way a patch
+             went that moved further is hardly in the tokens at all, and backwards
+             for the fastest at 6 frames, so over all speeds not even a true speed
+             along the way m gives has a degree or a share at 4 and 6 frames.
+  ceiling    `vector` of just that, the true speed along the way m gives, on all
+             of them and on the near ones: what m could have.
   still      its median size at still patches over that at moving ones.
   constant   how well the number 1 is read from m at moving patches by a
              linear map without an offset: 1.00 if m holds a "moving" number,
@@ -45,6 +61,11 @@ And for the step:
              frame alone, as its step was trained to.  The other readings of a
              are of the look in the token of the two frames in every arm.
 """
+
+import argparse
+import json
+import sys
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -135,6 +156,31 @@ def still_over_moving(moving, still, moving_scene, still_scene, n_boot=500, seed
     return pointtrack._interval(float(np.median(sizes[1]) / np.median(sizes[0])), draws, len(names))
 
 
+def near(found, patch):
+    """Which of the moving rows move by `patch` pixels at most between the two frames of the widest gap."""
+    length = np.linalg.norm(found["move"], axis=1) / readings.LABEL_SECONDS  # pixels a second
+    return length * max(readings.PAIRS) / readings.FPS <= patch * (1.0 + 1e-6)
+
+
+def only(found, keep):
+    """`found` with those of its moving rows alone."""
+    scene, place = found["moving"]
+    rows = {name: found[name][keep] for name in ("move", "object", "colour")}
+    return {**found, **rows, "moving": (scene[torch.from_numpy(keep)], place[torch.from_numpy(keep)])}
+
+
+def ceiling(m, found, n_boot):
+    """`vector.read` of the true speed along the way m [rows, 2 or more] says, for each gap; None where the way is
+    not in two numbers."""
+    if next(iter(m.values())).shape[1] != 2:
+        return None
+    move, scene = found["move"].astype(np.float64), found["moving"][0].numpy()
+    length = np.linalg.norm(move, axis=1, keepdims=True)
+    best = {gap: x / np.linalg.norm(x, axis=1, keepdims=True).clip(1e-12) * length for gap, x in m.items()}
+    rows = {"x": best, "video": scene, "dx": move[:, 0], "dy": move[:, 1]}
+    return vector.read(rows, scene % readings.N_FOLDS, readings.N_FOLDS, n_boot)
+
+
 def constant(x):
     """1 less the squared error of the best linear map, without an offset, of x [rows, W] to the number 1."""
     x = np.asarray(x, dtype=np.float64)
@@ -188,6 +234,13 @@ def read(model, flicker=None, device="cpu", n_scenes=600, per_scene=4, n_boot=50
     parts = {"tokens": lambda x: x}
     if hasattr(model, "split"):
 
+        paced = getattr(model, "pace", False)
+
+        def velocity(x):
+            with torch.no_grad():
+                m = model.split(x.to(device))[1]
+                return (model.velocity(m) if paced else m).cpu()
+
         def part(which):
             def of(x):
                 with torch.no_grad():
@@ -195,12 +248,16 @@ def read(model, flicker=None, device="cpu", n_scenes=600, per_scene=4, n_boot=50
 
             return of
 
-        parts.update(a=part(0), m=part(1))
+        parts.update(a=part(0), m=velocity)
+        if paced:
+            parts["way_and_speed"] = lambda x: model.way_and_speed(part(1)(x))
     out, rows = {}, {}
     for name, of in parts.items():
         rows[name] = {gap: of(value[where]).numpy() for gap, value in found["tokens"].items()}
         other = {gap: of(value).numpy() for gap, value in found["other"].items()}
         out[name] = read_part(rows[name], other, found, n_boot)
+        if name == "m":
+            others = other
     if "m" in out:
         m, scenes = rows["m"], [index[0].numpy() for index in (where, quiet)]
         resting = {gap: parts["m"](value[quiet]).numpy() for gap, value in found["tokens"].items()}
@@ -209,6 +266,12 @@ def read(model, flicker=None, device="cpu", n_scenes=600, per_scene=4, n_boot=50
         }
         out["m"]["constant"] = constant(m[4])
         out["m"]["gain_on"] = gain_on(m, found)
+        keep = near(found, model.encoder.patch_size)
+        slow = only(found, keep)
+        slow_m = {gap: x[keep] for gap, x in m.items()}
+        out["m"]["near"] = read_part(slow_m, {gap: x[keep] for gap, x in others.items()}, slow, n_boot)
+        out["m"]["near"]["rows"] = [int(keep.sum()), len(keep)]
+        out["m"]["ceiling"] = {"all": ceiling(m, found, n_boot), "near": ceiling(slow_m, slow, n_boot)}
         out["two_steps"] = two_steps(model, found["tokens"][STEP_FROM], device, alone=found["alone"])
     return out
 
@@ -246,7 +309,47 @@ def headline(report):
         "velocity_in_a": _span(r["gain"][pair]["value"] for pair, r in a["vector"].items()),
         "still": _span(r["value"] for r in m["still"].values()),
         "two_steps": _given(report["two_steps"]["mean"]["both"]),
+        **_near_of(m),
+        **_pace_of(report),
     }
+
+
+def _near_of(m):
+    """The lines of a velocity on the patches that move by one patch at most, and what the way alone would allow."""
+    if "near" not in m:
+        return {}
+    fitted, best = m["near"]["vector"].values(), m["ceiling"]["near"]
+    return {
+        "near_share": _span(r["share"]["value"] for r in fitted),
+        "near_readable": all(r["readable"] for r in fitted),
+        "near_degree": _span(r["degree"]["value"] for r in fitted),
+        "near_directions": _span(r["directions"]["value"] for r in fitted),
+        "near_look_swap": _span(r["value"] for r in m["near"]["swapped"].values()),
+        "near_ceiling_degree": None if best is None else _span(r["degree"]["value"] for r in best.values()),
+        "near_ceiling_share": None if best is None else _span(r["share"]["value"] for r in best.values()),
+    }
+
+
+def _pace_of(report):
+    """How well S10's own logarithm of the speed is one, and the displacement left in it."""
+    if "way_and_speed" not in report:
+        return {}
+    read = report["way_and_speed"]["present"].values()
+    return {
+        "speed_sensitivity": _span(r["sensitivity"]["value"] for r in read),
+        "speed_share": _span(r["share"]["value"] for r in read),
+    }
+
+
+def _format_near(short, span):
+    if "near_degree" not in short:
+        return ""
+    return (
+        f"   moves of a patch at most: vector share {span('near_share')} "
+        f"(readable: {'yes' if short['near_readable'] else 'no'})  degree {span('near_degree')}  "
+        f"directions {span('near_directions')}  look swap {span('near_look_swap')}  "
+        f"with the true speed: degree {span('near_ceiling_degree')}  share {span('near_ceiling_share')}"
+    )
 
 
 def format_headline(short):
@@ -267,4 +370,40 @@ def format_headline(short):
         f"look part: colour R2 {one('colour_a')}  speed {span('speed_in_a')}  "
         f"velocity {span('velocity_in_a')}   "
         f"two steps against one {one('two_steps')}"
+        + _format_near(short, span)
+        + (f"   its speed: sensitivity {span('speed_sensitivity')}  " if "speed_share" in short else "")
+        + (f"share {span('speed_share')}" if "speed_share" in short else "")
     )
+
+
+def main(argv=None, log=None):
+    from app.rate_views import train
+
+    log = log or (lambda line: print(line, flush=True))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--runs", action="append", required=True, help="a folder that holds folders of arms")
+    parser.add_argument("--arm", action="append", default=None, help="read this arm alone; may be given again")
+    parser.add_argument("--device", default="auto")
+    args = parser.parse_args(argv)
+    failed = 0
+    for runs in args.runs:
+        for folder in sorted(path.parent for path in Path(runs).glob("*/model.pt")):
+            try:
+                model, report = train.saved_model(folder)
+                if not hasattr(model, "split") or (args.arm and report["arm"] not in args.arm):
+                    continue
+                device = train.pick_device(args.device)
+                found = read(model.to(device), report["arguments"].get("flicker"), device)
+                short = headline(found)
+                again = train.without_nan({"state": found, "state_headline": short})
+                (folder / "state_again.json").write_text(json.dumps(again, indent=1))
+                log(f"{folder.name}: {format_headline(short)}")
+            except Exception as error:  # one run that cannot be read must not lose the others
+                failed += 1
+                log(f"{folder.name}: FAILED, {type(error).__name__}: {error}")
+    log(f"=== READ AGAIN, {failed} failed")
+    return failed
+
+
+if __name__ == "__main__":
+    sys.exit(1 if main() else 0)

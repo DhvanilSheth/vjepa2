@@ -693,4 +693,47 @@ single number of m was a logarithm of the speed free of the gap (sensitivity
 has been learned by this encoder; they were never asked for together. On the
 bench it learns faster at first (0.20 against 0.02 at 200 updates) and ends no
 better (0.26 against 0.30 at 800), so the bench does not speak for it.
-**Not built in the project, not reviewed.**
+Built since: section 16.
+
+## 16. S10: a way and the logarithm of the speed (2026-12-23, night), built, not run
+
+**What is asked.** m = (way, pace), velocity = way x 2^pace, and the four terms
+on the logarithm of its length: the same at two gaps, the same with the motion
+the other way, less by log2 c under a clock c times slower, foretold by the
+step. The told gap sets the size of an octave, so nothing has to hold its spread,
+and a pace that follows the told gap alone, S8's way out, pays in the first of
+them. Text of the code: `split.py`, "THE WAY AND THE PACE".
+
+**A better bench.** Tokens made by hand could not tell S8 from S10 (degree 0.54
+and 0.60 at 900 updates), so both were run with the encoder and the pictures of
+the server, on its schedule, for the first 400 updates of batch 48 from a start of
+300 updates: 4 to 6 minutes on the laptop. S8 fails there as it did on the
+server, and at once. The table is in the protocol, §11, 2026-12-23, night.
+
+- **First form.** The pace learned the speed (0.72 with the distance at 300) and
+  the velocity did not follow: a way is short where it is not sure, by 0.44 of an
+  octave for each of the distance. So the four terms are on the velocity.
+- **Their weight.** At 1 they were learned fast and still patches stayed nearly as
+  long as moving ones: one encoder serves both, and flicker began to be read as
+  motion. Counting a patch as moving from a quarter of the usual length was tried
+  with it, on two seeds, and dropped: no better, and still patches count then.
+- **Their price.** At a low weight the speed of patches that move further than
+  their size is learned last: sensitivity at 6 frames 0.46 at weight 1, 0.19 at
+  0.2 and 0.02 at 0.07.
+
+**What the review before the run found (2026-12-23, night).**
+
+| Found | Done |
+|---|---|
+| No speed at all could have met the lines of a velocity at 4 and 6 frames: past a patch the way is not in the tokens | read on moves of a patch at most, beside all speeds and their ceiling; checked again here, S8 fails there too |
+| Patches that move further than 8 px carry 1.6 of 100 of the weight of the four terms | said, not mended: a weight by the longer way of two views was proposed and not tried |
+| The rule contradicted itself and left outcomes open | rewritten as a list in order |
+| The table's slope of the length was called a degree and is not the field's | the field's own numbers are in the table |
+| The row at weight 1 was of the dropped count of moving patches | the right run is in its place |
+| The pace has no zero, and at 6 octaves the clamp cut the fastest | 10 |
+| The terms do train the drawn way, through what the step is told | said |
+| Nine faults of the reviewer's went unseen by the tests | tests for each |
+| No wrong index, sign or term; A1 to A12 and S1 to S9 as before to the last bit, in loss, gradients and readings | - |
+
+**What can still go wrong.** The runs were short and from one start. The step does
+little with the speed yet. Nothing here is a result.

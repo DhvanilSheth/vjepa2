@@ -4358,6 +4358,111 @@ decision above rests on them. Their predictions are written if it is decided
 to run them, and S3 from random weights comes first: if it does not hold more
 than A8 there is nothing to ask.
 
+### 2026-12-23, night: motion as a way and the logarithm of the speed (S10), with predictions before any run
+
+S8 held which way and lost how fast (§11a). S10 is S8 with m made of a way (two
+numbers, as S8's) and a pace (one), and with the velocity made from them,
+way x 2^pace; that times h is what the step is told. The logarithm of the length
+of the velocity, *its speed*, is asked to be the same at the drawn and the
+reference gap, the same with the motion the other way, less by log2 c where the
+same two frames are told a gap c times longer, and foretold by the step; all
+four only where the way says that something moves, and at a weight of 0.07. The
+way is asked what S8's m was, but that the told gap leaves it as it is. Design,
+section 16; `several.py --set pace`; from the starts of gate W, seeds 0 and 1.
+
+**The reading had to change first.** A review before the run read the local
+models below with the project's own reading and found that 75 and 80, which S8
+failed, could not have been met at 4 and 6 frames by any speed: which way a patch
+went is hardly in the tokens once it moved further than a patch, 8 pixels, and
+for the fastest at 6 frames it points backwards. The true speed along the way m
+gives has no degree and no share there either. So the lines of a velocity are
+read on the patches that move by a patch at most between the two frames of the
+widest gap, **up to 32 pixels a second** (59 of 100 of the moving ones), where the
+true speed gives a degree of 0.81 to 1.01 and a share of 0.00 to 0.01. All speeds
+are read beside them with that ceiling. S8's verdict stands as it was
+given; read again it fails on the near ones too (locally: degree -0.64 to 0.38).
+**The claim is narrower by as much, and says so each time it is made.**
+
+**Seen before this was written.** With the encoder and the pictures of the
+server's run, on its schedule, on the laptop: 400 updates of batch 48 from a
+start of 300 (sensitivity 0.52 to 0.84). *With distance* and *with told gap* are
+the powers with which the velocity goes with the one while the other is held, at
+4 frames (a velocity has 1 and -1); *near* is the reading above, over the four
+gaps.
+
+| after 400 updates | with distance | with told gap | still over moving at 1, 4, 6 frames | near: degree | near: share |
+|---|---|---|---|---|---|
+| S8 | -0.14 | -0.39 | 0.40, 0.40, 0.49 | -0.64 to 0.38 | not given |
+| S10, first form: the pace held to it | 0.34 | -0.75 | not read | not read | not read |
+| S10, the velocity held to it, weight 1 | 0.68 | -0.78 | 0.86, 0.57, 0.48 | not read | not read |
+| weight 0.2 | 0.79 | -0.85 | 0.64, 0.36, 0.31 | not read | not read |
+| **weight 0.07, as it is run**, seed 0 | 0.82 | -0.78 | 0.38, 0.22, 0.18 | 0.62 to 1.02 | 0.08 to 0.13 |
+| the same, seed 1 | 0.72 | -0.81 | 0.30, 0.18, 0.15 | 0.53 to 0.94 | -0.03 to -0.02 |
+| the same, seed 2, read once and after every choice was made | 0.76 | -0.80 | 0.40, 0.25, 0.21 | 0.59 to 0.94 | 0.02 to 0.03 |
+
+S8 fails there as it did on the server. The weight was chosen on seed 0, so **its
+row is no test**; seed 2 is the only row that nothing hung on, and all three are
+from one start. Not mended: over all speeds S10 has no degree and no share
+either; where a patch moves further than its size its own speed is hardly read
+(sensitivity 0.02 at 6 frames), for such patches count for little in the four
+terms; and the step has hardly begun by then (*reversed* reaches 0.03, and 0.01
+in S8 here, which came to 0.16 on the server; *speed* 0.05, S1 0.26).
+
+**Predictions.** On both seeds, or not met. The odds are my own.
+
+84. **m is linear in speed, near.** Degree 0.8 to 1.2 at all four gaps. (Near 4
+    in 10.)
+85. **m is free of the gap and says which way, near.** Vector share within ±0.2
+    at all four gaps, readable, both directions 0.5 or more. (Near 7 in 10.)
+86. **The reading tells them apart.** S8's two saved models, read again, miss the
+    line of 85 on both seeds. (Near 8 in 10.)
+87. **The step is told how fast.** Leak test, twin *speed*: *reaches* is half or
+    more of S1's (0.262 and 0.268), where S8's was 0. (Near 4 in 10.)
+88. **What S8 had is kept.** *Reversed* reaches half or more of S1's (0.321 and
+    0.278); colour R² of m 0.2 or less; look swap, near, 0.3 or less at every gap.
+    (Near 4 in 10: 77 was met by 0.001, and the look swap is at 0.30 and 0.31 here.)
+89. **Still points are at zero.** The line of 53 and 78, on the velocity: under 0.3
+    at every gap. (Near 5 in 10.)
+90. **Motion is kept.** Mean sensitivity of the tokens within 0.10 of the start's,
+    or m meets 84 and 85. (Near 6 in 10.)
+
+**The stop** is that of S8: `odd_least` under 0.5 on either seed for the updates
+401 to 500.
+
+**The rule, fixed now.** Each sentence is said if its condition holds, and where
+more than one does the first next step in this order is taken.
+1. **90 fails:** nothing goes further, whatever else holds.
+2. **85 fails:** S10 is no advance on S8 in what was asked of it. No third form is
+   tried in this world before an outside review of the whole approach.
+3. **89 fails, or the colour or the look swap of 88:** m holds more than motion. No
+   split is claimed, and that is mended before anything else.
+4. **84 fails:** m is free of the gap and says which way, and does not go in
+   proportion to the speed. It is not called a velocity. The design goes back to
+   review.
+5. **87 fails, or *reversed* of 88:** the step does not use what m holds. The step
+   is mended before the step test.
+6. **84, 85 and 87 to 90 all hold:** "in a rendered world, for moves of up to a
+   patch between the frames shown, the state splits into a look and a velocity,
+   with no teacher and no label"; that the look holds no motion by construction is
+   said each time. The step test is then built on S10.
+- **86 fails:** the new reading does not tell a failure from a success, and none of
+  84 and 85 is claimed on it.
+- Nothing goes to LeVJEPA and nothing enters the paper without a new decision.
+
+**Where each is read.** `report.json`, `state_headline`: 84 `near_degree`; 85
+`near_share`, `near_readable`, `near_directions`; 88 `colour_m`,
+`near_look_swap`; 89 `still`. 86 `state_again.json` of S8 (`python -m
+app.rate_views.state --arm S8`). 87 and 88 `whichway.json`, `speed` and
+`reversed`, `all.reaches`. 90 as 79. Read and not judged: all speeds and their
+ceiling, `speed_sensitivity` and `speed_share`, `two_steps`, which for S10 is over
+the way and the pace and not to be held against S8's.
+
+**Limits.** Those of S8's entry. The terms on m do not forbid an angle bent, a
+length that hangs on what is on the patch, or every fast patch called still; only
+the step and the difference term do, and 85, 88 and the readings over all speeds
+are where they would show. S10 took more trials than S8 before its run, all
+listed in the design, section 16.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)

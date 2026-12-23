@@ -5,8 +5,8 @@
 # LICENSE file in the root directory of this source tree.
 
 """A state split into look and motion, and a step in seconds: arms S1 to S5 of
-V3_STRING/STATE_AND_STEP_DESIGN.md, sections 3 and 5, and S6 to S9 of its
-section 14.
+V3_STRING/STATE_AND_STEP_DESIGN.md, sections 3 and 5, S6 to S9 of its
+section 14, and S10 of its section 16.
 
 Two linear maps of a token, neither told any time: the look `a` (32 numbers)
 and the motion `m` (8 numbers).  One update shows the encoder four views of
@@ -98,6 +98,35 @@ asked in place of the still view; the terms on views are ramped:
 `back` takes motion to be steady over a gap on either side of the anchor,
 which is exact in the rendered world and near enough in video at short gaps.
 
+THE WAY AND THE PACE (S10).  S8's m held which way and hardly how fast, S1's a
+logarithm of the speed and hardly which way (protocol 11a, 2026-12-23).  S10 is
+S8 with both asked for, each in the form the encoder was seen to learn: m is
+three numbers, the way (two) and the pace (one), in octaves.  The velocity is no
+number of m but made from it,
+
+  velocity(m) = way 2^pace
+
+and that times h is what F and the difference's network are told.
+
+  way        as m in S8 (agree, back, each, step_m), but that another told gap
+             leaves it as it is: way(clock) = way(drawn).
+  speed      the logarithm of the length of the velocity, pace + log2 |way|:
+             agree_pace  the same at the drawn and the reference gap;
+             back_pace   the same with the motion the other way;
+             clock_pace  speed(clock) = speed(drawn) - log2 c.  It sets the size
+                         of an octave, so there is no spread to hold it to;
+             step_pace   what the step says of it is that of the later view.
+             Each is a square over the patches where something moves, as the way
+             says (`moving_much`): where nothing does there is no speed to read,
+             and way = 0 makes the velocity 0.  They train the pace and not the
+             way (but `step_pace` the drawn way through what the step is told),
+             and weigh little (PACE_WEIGHT): the encoder is one, and with
+             more it learned the speed at the cost of the rest.
+
+They are on the speed and not on the pace because a way is short where it is not
+sure, and it is least sure of what moves fast: with the pace alone held to them the
+velocity fell behind by what the way had lost.
+
 S6 AND S9 are not repairs.  They ask what in the loss of S3 keeps motion in the
 token: S6 is S3 without the terms on m itself, and S9 is S6 with a later view
 of one frame, as A8 has it.
@@ -120,6 +149,7 @@ FAINT = 0.3  # the other scene's frame is mixed in at a share drawn from 0 to th
 # two_steps: the term of S4.  on_motion (S6, S9): False leaves out every term on m itself, agree, step_m and held; m is
 # then only what the step is told times the horizon.  back, clock, each (S7, S8), alone (S8): the
 # repair above; numbers: of m.  later (S9): "frame", the later view has one frame, and there is no m to aim at.
+# pace (S10): the last of the numbers is a logarithm, and the velocity made of the way and it.
 ARMS = {
     "S1": dict(told="product", still="partly", two_steps=False),
     "S2": dict(told="apart", still="partly", two_steps=False),
@@ -130,6 +160,9 @@ ARMS = {
     "S7": dict(told="product", still=None, two_steps=False, back=True, clock=True, each=True, numbers=2),
     "S8": dict(told="product", still=None, two_steps=False, back=True, clock=True, each=True, numbers=2, alone=True),
     "S9": dict(told="product", still=None, two_steps=False, on_motion=False, later="frame"),
+    "S10": dict(
+        told="product", still=None, two_steps=False, back=True, clock=True, each=True, numbers=3, alone=True, pace=True
+    ),
 }
 PURPOSE = {
     "S1": "look and motion apart, a step told motion x horizon",
@@ -141,6 +174,7 @@ PURPOSE = {
     "S7": "S3 with two numbers of motion that change sign with the way and scale with the clock",
     "S8": "S7 with the look taken from the anchor frame alone",
     "S9": "S6 with a later view of one frame",
+    "S10": "S8 with motion as a way and the logarithm of the speed",
 }
 
 
@@ -148,6 +182,13 @@ PURPOSE = {
 # shrinks then pays less in every term.  At 0.01 m fell to one number on tokens made by hand, with a `held` that had
 # a bound; with this one it does not
 EACH_FLOOR = 1e-4
+WAY = 2  # numbers of m that say which way, where it has a pace
+# octaves either way of 1 that a pace counts to in the velocity, against a runaway.  The speeds drawn span 3.6, but
+# nothing sets the pace's zero: it was seen at 3 to 4, and at 6 it cut the fastest
+MOST_PACE = 10.0
+# of each of the four terms on the speed.  Chosen on the first 400 updates with pictures, not to be raised lightly: at
+# 1 still patches, which flicker, kept a way 0.8 to 1.0 as long as moving ones, at 0.2 0.5 to 0.7, at this 0.4 to 0.6
+PACE_WEIGHT = 0.07
 LOG_FLOOR = 1e-6  # the same inside the logarithm of `held`: small beside the other, and 1 + it is not 1 in 32 bits
 ON_MOTION = ("agree", "rest", "elsewhere", "step_m", "held")  # the terms S6 leaves out; it has no rest and elsewhere
 FLOOR = 1e-6  # added to V: m the same everywhere has a V of 0, whose square root has no gradient
@@ -156,6 +197,11 @@ FLOOR = 1e-6  # added to V: m the same everywhere has a V of 0, whose square roo
 def clock(horizon):
     """Seconds as the networks are told them: 0 at 0, 1 at the shortest horizon drawn, 4.1 at a second."""
     return torch.log2(1.0 + horizon / arms.HORIZONS[0])
+
+
+def octaves(way):
+    """log2 of the length of a way [..., 2], [..., 1]; a way of 0 has -6.6 and not minus infinity."""
+    return torch.log2(way.square().sum(dim=-1, keepdim=True) + 1e-4) / 2.0
 
 
 class Fade(nn.Module):
@@ -184,12 +230,12 @@ class Model(nn.Module):
     def __init__(self, arm, frame=world.FRAME, patch=8, dim=128, depth=4, heads=4, width=32):
         super().__init__()
         self.kind, self.arm, self.width = "frame", arm, width
-        self.alone = ARMS[arm].get("alone", False)
+        self.alone, self.pace = ARMS[arm].get("alone", False), ARMS[arm].get("pace", False)
         self.apart, numbers = ARMS[arm]["told"] == "apart", ARMS[arm].get("numbers", MOTION)
         self.encoder = toy.ENCODERS["frame"](frame=frame, patch=patch, dim=dim, depth=depth, heads=heads, timed=True)
         self.tokens_per_step = self.encoder.grid**2
         self.look, self.motion = nn.Linear(dim, width), nn.Linear(dim, numbers)
-        with_motion = width + numbers + int(self.apart)
+        with_motion = width + (WAY if self.pace else numbers) + int(self.apart)
 
         def moves(out):
             return toy.Predictor(with_motion, self.encoder.grid, dim=dim, heads=heads, width_out=out, told=False)
@@ -213,11 +259,22 @@ class Model(nn.Module):
             a = self.look(self.features(clip[:, :, -1:], times[:, -1:]))
         return a, m
 
+    def velocity(self, m):
+        """The velocity m stands for: m itself, or in S10 its way times 2 to its pace."""
+        if not self.pace:
+            return m
+        return m[..., :WAY] * 2.0 ** m[..., WAY:].clamp(-MOST_PACE, MOST_PACE)
+
+    def way_and_speed(self, m):
+        """The way and the logarithm of the speed S10's m stands for, [..., 3]."""
+        way, pace = m[..., :WAY], m[..., WAY:]
+        return torch.cat([way, pace + octaves(way)], dim=-1)
+
     def _with_motion(self, a, m, horizon):
         horizon = horizon[:, None, None]
         if self.apart:
             return torch.cat([a, m, clock(horizon).expand(-1, a.shape[1], 1)], dim=2)
-        return torch.cat([a, m * horizon], dim=2)
+        return torch.cat([a, self.velocity(m) * horizon], dim=2)
 
     def step(self, a, m, horizon):
         """The state `horizon` [B] seconds later."""
@@ -335,6 +392,10 @@ def step_loss(model, scenes, drawn, step, ramp_steps, device, seed):
         told.append(torch.stack([-other, torch.zeros_like(other)], dim=1))
     a, m = model.split(model.features(torch.cat(clips), torch.cat(told)))
     a, m = a.split(n), m.split(n)
+    whole_m = m[0]  # what the step is given; below, m is the way alone where there is a pace
+    if setting.get("pace", False):
+        m, pace = zip(*(view.split([WAY, 1], dim=2) for view in m))
+        speed = [one + octaves(way.detach()) for way, one in zip(m, pace)]
     size = spread(m[0], m[1]) + FLOOR
     # the state's look, the one the step aims at, and those the regulariser is on
     if setting.get("alone", False):
@@ -371,20 +432,42 @@ def step_loss(model, scenes, drawn, step, ramp_steps, device, seed):
         ramped["back"] = squares((m[0] + m[at_back]) / 2.0).mean() / over  # of the part that does not change sign
         ramped["look_back"] = terms.rate_term(now, a[at_back])
     if setting.get("clock", False):
-        ramped["clock"] = squares((m[at_clock] - m[0] / slower) * slower.clamp(max=1.0)).mean() / over
+        if setting.get("pace", False):
+            ramped["clock"] = squares(m[at_clock] - m[0]).mean() / over
+        else:
+            ramped["clock"] = squares((m[at_clock] - m[0] / slower) * slower.clamp(max=1.0)).mean() / over
         ramped["look_clock"] = terms.rate_term(now, a[at_clock])
+    if setting.get("pace", False):
+
+        def moving_much(way):
+            """[n, P, 1]: 1 where the way is as long as it is on the whole, 0 where there is none; not trained."""
+            return squares(way).mean(dim=2, keepdim=True).detach().clamp(max=1.0)
+
+        def paced(missed, much):
+            return PACE_WEIGHT * (much * missed.square()).sum() / much.sum().clamp_min(1.0)
+
+        here = moving_much((m[0] - m[at_back]) / 2.0)
+        ramped["agree_pace"] = paced(speed[0] - speed[1], here)
+        ramped["back_pace"] = paced(speed[0] - speed[at_back], here)
+        ramped["clock_pace"] = paced(speed[at_clock] - speed[0] + torch.log2(slower), here)
 
     def missed(state):
         of_look = terms.prediction_term(state[0], then)
-        return (of_look,) if one_later else (of_look, squares(state[1] - m[2]).mean() / over)
+        if one_later:
+            return (of_look,)
+        if setting.get("pace", False):
+            way, its_pace = state[1].split([WAY, 1], dim=2)
+            of_pace = paced(its_pace + octaves(way.detach()) - speed[2], moving_much(m[2]))
+            return of_look, squares(way - m[2]).mean() / over, of_pace
+        return of_look, squares(state[1] - m[2]).mean() / over
 
     steps, whole = {}, {}
-    steps.update(zip(("step_a", "step_m"), missed(model.step(now, m[0], horizon))))
+    steps.update(zip(("step_a", "step_m", "step_pace"), missed(model.step(now, whole_m, horizon))))
     if setting["two_steps"]:
         part = drawn["cut"].to(device) * horizon
-        steps["two_steps"] = sum(missed(model.step(*model.step(now, m[0], part), horizon - part)))
+        steps["two_steps"] = sum(missed(model.step(*model.step(now, whole_m, part), horizon - part)))
     changed = model.difference_encoder(frames[:, :, 2], frames[:, :, 4])
-    guessed = model.difference(now, m[0], horizon)
+    guessed = model.difference(now, whole_m, horizon)
     whole["difference"] = arms.DIFFERENCE_WEIGHT * terms.prediction_term(guessed, changed)
     if setting.get("each", False):
         whole["held"] = (odd.trace() - len(odd) - torch.logdet(odd + LOG_FLOOR * one)) / 2.0

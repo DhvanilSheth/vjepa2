@@ -22,7 +22,7 @@ from app.rate_views import arms, gate, readings, several, split, start, state, t
 
 SMALL = dict(dim=32, depth=1, heads=2, width=8)
 PATCHES = 64  # of a frame
-FIRST = ("S1", "S2", "S3", "S4", "S5")  # S6 to S9 have tests of their own, test_split_repaired.py
+FIRST = ("S1", "S2", "S3", "S4", "S5")  # S6 to S10 have tests of their own, test_split_repaired.py
 
 
 def generator(seed=0):
@@ -500,6 +500,61 @@ class WhatTheStateHolds(unittest.TestCase):
             self.assertAlmostEqual(gain["object"], 1.0, delta=0.05)
             self.assertAlmostEqual(gain["ground"], 1.0, delta=0.05)
 
+    def test_the_near_ones_and_the_ceiling(self):
+        short, m = self.short, self.report["m"]
+        self.assertSpan(short["near_degree"], 0.95, 1.05)
+        self.assertSpan(short["near_share"], -0.05, 0.05)
+        self.assertSpan(short["near_ceiling_degree"], 0.95, 1.05)
+        self.assertSpan(short["near_look_swap"], 0.0, 0.01)
+        self.assertTrue(short["near_readable"])
+        near, whole = m["near"]["rows"]
+        self.assertTrue(0.4 * whole < near < 0.7 * whole)  # 2 of the 3.6 octaves the speeds are drawn over
+
+    def test_which_ones_are_near(self):
+        speeds = np.array([8.0, 31.9, 32.0, 32.1, 96.0])
+        found = {
+            "move": np.stack([speeds, 0 * speeds], axis=1) * readings.LABEL_SECONDS,
+            "object": np.arange(5) > 2, "colour": np.arange(15.0).reshape(5, 3),
+            "moving": (torch.arange(5) * 10, torch.arange(5) + 1), "still": "as it was",
+        }  # fmt: skip
+        keep = state.near(found, 8)
+        self.assertEqual(keep.tolist(), [True, True, True, False, False])
+        some = state.only(found, np.array([True, False, False, True, False]))
+        self.assertEqual([part.tolist() for part in some["moving"]], [[0, 30], [1, 4]])
+        self.assertEqual((some["object"].tolist(), some["still"]), ([False, True], "as it was"))
+        self.assertEqual(some["colour"][:, 0].tolist(), [0.0, 9.0])
+        self.assertEqual((some["move"][:, 0] / readings.LABEL_SECONDS).round(1).tolist(), [8.0, 32.1])
+
+    def test_a_velocity_seen_only_while_it_stays_near(self):
+        """As the encoder of the arms: past a patch the way is lost.  Over all speeds that hides a true velocity, and
+        no pace could mend it, as the ceiling shows; on the near ones it is seen."""
+
+        def lost(tokens):
+            v, gap = tokens[..., :2], tokens[..., 5:6] / 4  # 40 px/s, seconds
+            far = (40 * v.norm(dim=-1, keepdim=True) * gap > 8).float()
+            return v * (1 - 1.6 * far)  # it points backwards
+
+        report = read_made_up(lost)
+        short, best = state.headline(report), report["m"]["ceiling"]["all"]
+        self.assertIsNone(short["degree"])
+        self.assertFalse(np.isfinite(best["6"]["degree"]["value"]) and best["6"]["degree"]["value"] > 0.5)
+        self.assertSpan(short["near_degree"], 0.95, 1.05)
+        self.assertSpan(short["near_share"], -0.05, 0.05)
+        self.assertSpan(short["near_ceiling_degree"], 0.95, 1.05)  # of the near ones too, not of all
+        self.assertIn("moves of a patch at most: vector share", state.format_headline(short))
+
+    def test_a_way_without_its_speed_has_a_ceiling_it_does_not_reach(self):
+        report = read_made_up(lambda t: t[..., :2] / t[..., :2].norm(dim=-1, keepdim=True).clamp_min(0.05))
+        short = state.headline(report)
+        self.assertSpan(short["near_degree"], -0.1, 0.1)
+        self.assertSpan(short["near_ceiling_degree"], 0.95, 1.05)
+
+    def test_m_of_more_than_a_way_has_no_ceiling(self):
+        report = read_made_up(lambda tokens: tokens[..., [0, 1, 0]])
+        self.assertIsNone(report["m"]["ceiling"]["near"])
+        self.assertIsNone(state.headline(report)["near_ceiling_degree"])
+        self.assertIn("near_degree", state.headline(report))
+
     def test_the_failures_show_where_they_should(self):
         displacement = state.headline(read_made_up(lambda t: t[..., :2] * t[..., 5:6].round(decimals=2)))
         self.assertSpan(displacement["vector_share"], 0.9, 1.1)
@@ -721,6 +776,83 @@ class TheCommand(unittest.TestCase):
                 wanted = model.eval().features(real(scenes, times), times)
             self.assertTrue(torch.allclose(given[0], wanted, atol=1e-5))
 
+    def test_a_run_with_a_way_and_a_pace(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report, lines = self.run_arm(folder, "S10", *self.FLICKER)
+            model, saved = train.saved_model(Path(folder) / "frame-S10-flicker0.5-memory62.5ms-seed0")
+        self.assertEqual((report["constants"]["motion"], model.motion.out_features), (3, 3))
+        self.assertEqual(set(saved["state"]), {"tokens", "a", "m", "way_and_speed", "two_steps"})
+        read = saved["state"]["way_and_speed"]["present"].values()
+        spans = saved["state_headline"]["speed_sensitivity"]
+        self.assertEqual(spans, [pick(r["sensitivity"]["value"] for r in read) for pick in (min, max)])
+        shares = saved["state_headline"]["speed_share"]
+        self.assertEqual(shares, [pick(r["share"]["value"] for r in read) for pick in (min, max)])
+        self.assertTrue(any("motion part" in line and "its speed: sensitivity" in line for line in lines))
+
+    def test_the_motion_read_is_the_velocity(self):
+        torch.manual_seed(0)
+        model, given = split.Model("S10", **SMALL), []
+        real = state.read_part
+
+        def note(x, other, found, n_boot):
+            given.append((x[4], found["tokens"][4][found["moving"]]))
+            return real(x, other, found, n_boot)
+
+        with mock.patch.object(state, "read_part", note):
+            state.read(model, (0.5, 0.0625), "cpu", n_scenes=60, n_boot=5)
+        tokens, _, m, both, _ = given  # the last: m on the near ones
+        with torch.no_grad():
+            whole = model.motion(m[1])
+            self.assertTrue(np.allclose(m[0], model.velocity(whole).numpy()))
+            self.assertTrue(np.allclose(both[0], model.way_and_speed(whole).numpy()))
+            length = np.log2(np.linalg.norm(m[0], axis=1))
+        self.assertTrue(np.allclose(both[0][:, 2], length, atol=0.05))  # the third is the length of the velocity
+        self.assertEqual((m[0].shape[1], both[0].shape[1]), (2, 3))
+
+    def test_rest_is_read_from_the_velocity_and_not_from_the_pace(self):
+        """A pace is not trained where nothing moves: large there it is no motion, if the way is 0."""
+
+        class Paced(MadeUp):
+            pace = True
+
+            def velocity(self, m):
+                return m[..., :2] * 2.0 ** m[..., 2:]
+
+            def way_and_speed(self, m):
+                return m
+
+        def motion(tokens):
+            v = tokens[..., :2]
+            return torch.cat([v, 5.0 * (v.norm(dim=-1, keepdim=True) < 0.05)], dim=-1)
+
+        with mock.patch.object(readings, "_encode", encode):
+            report = state.read(Paced(motion, colour_of), None, n_scenes=200, n_boot=10)
+        self.assertSpan(state.headline(report)["still"], 0.0, 0.4)  # 2^5 times a noise of 0.001, and not 5
+
+    def assertSpan(self, span, low, high):
+        self.assertGreaterEqual(span[0], low)
+        self.assertLessEqual(span[1], high)
+
+    def test_a_saved_run_can_be_read_again(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report, _ = self.run_arm(folder, "S8", *self.FLICKER)
+            written, lines = Path(folder) / "frame-S8-flicker0.5-memory62.5ms-seed0", []
+            before = (written / "report.json").read_text()
+            broken = Path(folder) / "frame-S8-broken"
+            broken.mkdir()
+            (broken / "model.pt").write_bytes(b"")
+            with mock.patch.object(state, "read", few(state.read, [], n_scenes=60, n_boot=10)):
+                given = ["--runs", folder, "--device", "cpu"]
+                self.assertEqual(state.main([*given, "--arm", "S8"], log=lines.append), 1)
+                other = []
+                self.assertEqual(state.main([*given, "--arm", "S1"], log=other.append), 1)
+                self.assertFalse(any("frame-S8-flicker" in line for line in other))
+            again = json.loads((written / "state_again.json").read_text())
+            self.assertEqual((written / "report.json").read_text(), before)
+        self.assertEqual(again["state_headline"], json.loads(json.dumps(train.without_nan(report["state_headline"]))))
+        self.assertTrue(any("frame-S8-broken: FAILED" in line for line in lines))
+        self.assertEqual(sum("moves of a patch at most" in line for line in lines), 1)
+
     def test_the_others_train_and_are_saved(self):
         size = ["--steps", "1", "--batch", "4", "--dim", "16", "--depth", "1", "--width", "8", "--device", "cpu"]
         unread = [
@@ -822,6 +954,8 @@ class TheSet(unittest.TestCase):
 
     def test_what_the_sets_after_it_run(self):
         repair, reference, keeps = (several.SETS[name] for name in ("repair", "reference", "keeps"))
+        self.assertEqual(several.SETS["pace"]["runs"], [("frame", "S10", 0, True), ("frame", "S10", 1, True)])
+        self.assertEqual({**several.SETS["pace"], "runs": None}, {**repair, "runs": None})
         self.assertEqual(repair["runs"], [("frame", "S8", 0, True), ("frame", "S8", 1, True)])
         self.assertEqual(repair["starts"], several.SETS["split"]["starts"])
         self.assertEqual(reference["runs"], [("frame", "S3", 0, False), ("frame", "S3", 1, False)])

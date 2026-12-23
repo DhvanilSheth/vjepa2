@@ -34,6 +34,8 @@ SETS
               them to; without it they are made.
   repair      the split repaired (protocol 11, 2026-12-23): S8 from the same
               starts, in the same world.
+  pace        S10, motion as a way and the logarithm of the speed, from the
+              same starts (protocol 11, 2026-12-23, night).
   reference   S3 from random weights, to be read beside A8 and S1 of the split
               set (same entry).  It says whether `keeps` has anything to ask.
   keeps       which part of S3's loss keeps the motion that A8 does not: S3
@@ -86,6 +88,7 @@ SETS["repair"] = {
     "runs": [("frame", "S8", seed, True) for seed in SEEDS],
     "world": SETS["split"]["world"],
 }
+SETS["pace"] = dict(SETS["repair"], runs=[("frame", "S10", seed, True) for seed in SEEDS])
 SETS["reference"] = {
     "starts": [],
     "runs": [("frame", "S3", seed, False) for seed in SEEDS],
