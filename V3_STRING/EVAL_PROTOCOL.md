@@ -7803,6 +7803,47 @@ ran and was stopped after about 47 minutes; it had written no report. S2 took
 3,421 s to its last update for that reason where S1 took 882 s. A pair took 889 to
 973 s otherwise.
 
+### The split repaired and the leak test, scored 2026-12-23 (server, commit `a434624`; S8 on two seeds, 2,500 updates, exit 0; the leak test on the 12 saved models with a state in parts)
+
+Predictions 73 to 80 and the rule: §11, 2026-12-23. The stop at update 500 was
+not needed: `odd_least` 0.94 and 0.95.
+
+| | Asked | Seed 0 | Seed 1 | |
+|---|---|---|---|---|
+| 73 | S1, *reversed*: from the look above 0.75 | 0.98 [0.98, 0.98] | 1.01 [1.01, 1.01] | met |
+| 74 | rank of m 1.6 | 1.99 | 2.00 | met |
+| 75 | vector share within 0.2 at every gap, readable, directions 0.5 | not given, not readable; directions 0.92 to 0.97 | the same; 0.93 to 0.98 | **failed** |
+| 76 | m: colour R² 0.2, look swap 0.3 at most | 0.00; 0.17 | 0.00; 0.15 | met |
+| 77 | reaches half or more of S1's, *reversed* | 0.162 of 0.321 | 0.156 of 0.278 | met, by 0.001 on seed 0 |
+| 78 | m at still patches under 0.3 | 0.19 | 0.20 | met |
+| 79 | mean sensitivity within 0.10 of the start's, or 75 and 80 | 0.67 of 0.86 | 0.47 of 0.88 | **failed** |
+| 80 | degree 0.8 to 1.2 at every gap | 0.18, 0.08, -0.52, not given | 0.11, 0.06, -0.58, not given | **failed** |
+
+**By the rule.** The step of the trained S1 takes the way from the look (73).
+**No split is claimed:** 75 and 80 fail, the step test is not built on S8, and
+the design goes back to review. 79 fails, so nothing goes further. Nothing goes
+to LeVJEPA and nothing enters the paper.
+
+**What is seen, and is not a verdict.**
+- **S1 had the two halves of a motion in two places.** The way came from the
+  look (0.96 to 1.01 on *reversed* and *turned*, both seeds) and how fast from m
+  (-0.21 and -0.19 on *speed*). In S3 how fast came mostly or half from the look
+  as well (0.81, 0.50).
+- **S8 holds which way, and in m alone.** The look, also the one read from the
+  token of two frames, holds no speed and no velocity (0.00), and the colour with
+  R² 0.71 in both seeds.
+- **S8 lost how fast.** On *speed* its step reaches 0.00 and -0.02 where S1's
+  reached 0.26 and 0.27. m goes with about the 0.1 power of the speed, and for
+  one speed it is smaller by 0.4 at 6 frames than at 1.
+- **It was not stopped too early.** `clock`, the term that asks for the speed,
+  is 0.154 and 0.142 at update 300 and 0.121 and 0.121 at 2,500.
+- With both parts from one token the step does as well as with the look of the
+  frame alone (0.17 and 0.16 against 0.16 and 0.16), with 0.03 and 0.04 from the look.
+- S1 from random weights: its step does not know the way at all (reaches 0.02
+  and 0.01).
+
+**The runs.** 1,495 s and 1,489 s, the two side by side.
+
 ## 12. Order and cost
 
 | Step | GPU time | Needs |

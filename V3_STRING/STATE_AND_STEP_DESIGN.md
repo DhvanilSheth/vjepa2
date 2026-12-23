@@ -664,3 +664,33 @@ real encoder may not get there. Nothing here is a result.
 | (Third) One token for both parts is claimed and not read | read beside, not judged |
 | (Third) A single frame told a time could give it away | it cannot: the encoder is told times apart only, and gives the same tokens |
 | No wrong index, sign, term or gradient in the new arms; A1 to A11 and S1 to S5 the same to the last bit | - |
+
+## 15. What S8 gave, and what is proposed (2026-12-23)
+
+Scores: protocol §11a. The way is mended: it is in m, in both axes, and in no
+look. How fast is lost.
+
+**What was tried on the bench to see why, one or two seeds.**
+- *That a squared error punishes a code whose large values are the least sure.*
+  With an error that grows with the distance moved the loss of S8 still learns
+  the speed (degree 0.42 at 800 updates), and an error taken relative to the size
+  of m does worse (0.03 at 400 against 0.15). **Not the reason.**
+- *That the bench gave the speed ready-made.* It did: its tokens held the
+  logarithm of the speed. Holding only what the starts hold, the way and the
+  logarithm of the **distance**, with the told gap beside it, m first learns to
+  shrink with the gap it is told (power -0.33 at 400 updates) and hardly to grow
+  with the distance (0.07). That is the server's picture. It goes on learning
+  there, to 0.30 at 800, and on the server it did not, so this is a likely part
+  of the reason and not shown to be all of it.
+
+**Proposed: m as a way and a logarithm.** Three numbers: the way (two, which
+change sign, as in S8) and the logarithm of the speed (one, which does not, and
+has to fall by log c when the gap is told c times longer). The velocity is made
+from them by a formula, way x 2^(logarithm), and that times h is what the step
+is told. The case for it is in the server's own runs and not on the bench: S1's
+single number of m was a logarithm of the speed free of the gap (sensitivity
+0.65 to 0.87, share within 0.02 on both seeds), and S8's two are the way. Each half
+has been learned by this encoder; they were never asked for together. On the
+bench it learns faster at first (0.20 against 0.02 at 200 updates) and ends no
+better (0.26 against 0.30 at 800), so the bench does not speak for it.
+**Not built in the project, not reviewed.**

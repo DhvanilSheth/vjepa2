@@ -1252,8 +1252,14 @@ for an encoder without a teacher is not designed.
   before any of its results was seen (two of the released encoder's
   label-free ways need the rate of each clip). World models: nothing
   measured, so nothing said in the paper; a test is designed.
-- **The split repaired, 2026-12-23: built, predictions 73 to 80 and the
-  rule written, no arm run** (protocol §11, 2026-12-23; design, section 14).
+- **The split repaired, scored 2026-12-23: half of it. S8's motion part holds
+  which way and not how fast, so no split is claimed** (protocol §11a; design,
+  section 15). Met: 73, 74, 76, 77, 78. Failed: 75, 79, 80. The way is in m alone
+  (directions 0.92 to 0.98) and the look holds no motion, but m goes with about the
+  0.1 power of the speed, and the tokens lost motion (0.67 and 0.47 of the start's
+  0.86 and 0.88). The leak test shows that S1's step took the way from the look
+  and how fast from m. Next, if agreed: m as a way and a logarithm of the speed.
+  *Before the run* (protocol §11, 2026-12-23; design, section 14).
   Read from the reports of the 18 arms: m is **one** number in every arm
   (1.00 to 1.02 of 8 directions). The repair, S8: the same frames with the
   motion the other way (m changes sign), and told c times the gap (m becomes
