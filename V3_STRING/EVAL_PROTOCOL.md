@@ -3864,7 +3864,8 @@ inside.
 Design, formulas and traps: `STATE_AND_STEP_DESIGN.md`. Built since, the
 same day: the flicker, the new start, gate W and the vector readings
 (step 1), and the arms with the readings of m and a (step 2). Not built:
-the step test. Nothing is run but gate W (§11a) and
+the step test. When this was written nothing was run but gate W (§11a; the
+arms are scored there too since 2026-12-23) and
 three short tries named under the gates. The third showed the vector
 share as first written to be wrong; it, 49 and 50 were changed then,
 before any arm exists.
@@ -7554,6 +7555,96 @@ the interval at k = 4 holds the line of 0.8.
 Measured: 3,001 to 3,201 s to encode a family, 105 to 107 minutes an
 encoder. Not compared with real video: the level (the sizes fitted on
 differ), only the shape.
+
+### The split of look and motion, scored 2026-12-23 (server, commit `2f98c6d`; 18 arms, 2,500 updates each, all at exit 0)
+
+Predictions 47 to 56, 62 and 64 and the rule: §11, 2026-12-22, last. The
+step test (57 to 61, 63) is not built. Lowest and highest over the four
+gaps, except where a mean is named.
+
+| Tokens, present test | sensitivity, mean | share | clock share |
+|---|---|---|---|
+| start, seeds 0 / 1 | 0.86 / 0.88 | 0.99 to 1.28 / 0.98 to 1.27 | not read |
+| A1 | 0.72 / 0.47 | 0.01 to 0.18 / 0.20 to 0.32 | 0.70 to 0.80 / 0.63 to 1.83 |
+| A8 | 0.84 / 0.67 | 0.01 to 0.21 / 0.03 to 0.07 | 0.60 to 0.74 / 0.67 to 1.34 |
+| **S1** | 0.86 / 0.86 | −0.06 to 0.08 / −0.07 to 0.02 | 0.66 to 0.79 / 0.62 to 0.85 |
+| S2 | 0.85 / 0.86 | −0.01 to 0.17 / −0.05 to 0.00 | 0.61 to 0.73 / 0.60 to 0.84 |
+| S3 | 0.86 / 0.87 | −0.02 to 0.06 / −0.09 to 0.04 | 0.52 to 0.74 / 0.56 to 0.82 |
+| S4 | 0.85 / 0.86 | −0.07 to 0.08 / −0.07 to 0.00 | 0.66 to 0.79 / 0.61 to 0.87 |
+| S5 | 0.86 / 0.83 | 0.02 to 0.12 / −0.18 to −0.11 | 0.63 to 0.85 / 0.69 to 1.19 |
+| A8r, random weights | 0.35 / 0.32 | 0.35 to 0.51 / 0.08 to 0.28 | not read at every gap |
+| S1r, random weights | 0.57 / 0.57 | 0.36 to 0.58 / 0.03 to 0.24 | 0.62 to 1.40 / 0.75 to 1.52 |
+
+| Parts | m: directions | m: present share | m: still over moving | m: look swap | m: colour | a: colour | a: log speed | a: velocity | two steps |
+|---|---|---|---|---|---|---|---|---|---|
+| asked (49, 52, 53) | 0.5 or more | within 0.2 | under 0.3 | 0.3 or less | 0.2 or less | 0.6 or more | under 0.25 | under 0.25 | |
+| **S1, seed 0** | 0.32 to 0.43 | −0.02 to −0.01 | 0.03 to 0.04 | 0.03 to 0.08 | 0.09 | 0.71 | **0.67 to 0.81** | **0.46 to 1.19** | 0.27 |
+| **S1, seed 1** | 0.25 to 0.57 | −0.01 to 0.01 | 0.03 to 0.05 | 0.03 to 0.09 | 0.06 | 0.71 | **0.70 to 0.81** | **0.46 to 1.14** | 0.28 |
+| S2, seed 0 | 0.25 to 0.38 | −0.01 | 0.04 | 0.02 to 0.07 | 0.02 | 0.71 | 0.66 to 0.76 | 0.43 to 1.20 | 0.28 |
+| S2, seed 1 | 0.15 to 0.56 | 0.00 | 0.04 | 0.02 to 0.08 | 0.03 | 0.71 | 0.72 to 0.82 | 0.40 to 1.18 | 0.26 |
+| S3, seed 0 | 0.34 to 0.49 | 0.00 | 0.77 to 0.82 | 0.35 to 0.39 | 0.39 | 0.67 | 0.75 to 0.88 | 0.44 to 1.05 | 0.27 |
+| S3, seed 1 | 0.07 to 0.58 | 0.02 to 0.03 | 0.49 to 0.51 | 0.04 to 0.08 | 0.22 | 0.69 | 0.70 to 0.86 | 0.40 to 1.10 | 0.25 |
+| S4, seed 0 | 0.25 to 0.38 | −0.02 to −0.01 | 0.03 to 0.04 | 0.03 to 0.08 | 0.10 | 0.71 | 0.67 to 0.81 | 0.45 to 1.16 | 0.23 |
+| S4, seed 1 | 0.23 to 0.53 | −0.01 to 0.00 | 0.03 to 0.05 | 0.03 to 0.09 | 0.06 | 0.71 | 0.70 to 0.81 | 0.46 to 1.14 | 0.21 |
+| S5, seed 0 | 0.31 to 0.36 | −0.03 to −0.02 | 0.07 to 0.08 | 0.03 to 0.08 | 0.21 | 0.71 | 0.67 to 0.81 | 0.44 to 1.15 | 0.26 |
+| S5, seed 1 | 0.07 to 0.82 | −0.01 | 0.03 to 0.05 | 0.04 to 0.08 | 0.02 | 0.71 | 0.59 to 0.85 | 0.15 to 0.78 | 0.26 |
+| S1r, seed 0 | 0.00 to 0.14 | nowhere readable | 0.71 to 0.77 | 0.01 to 0.02 | 0.02 | 0.71 | 0.18 to 0.50 | 0.00 | 0.22 |
+| S1r, seed 1 | 0.14 to 0.29 | nowhere readable | 0.80 to 0.85 | 0.01 | 0.02 | 0.72 | 0.23 to 0.60 | 0.00 | 0.19 |
+
+The vector share and the degree of m are given in no arm: at one gap or more
+no velocity vector is read from it.
+
+**Predictions.** Each has to hold on both seeds.
+
+| | Asked | Found | |
+|---|---|---|---|
+| 47 | the start is a displacement code | §11a, gate W | met |
+| 48 | A1 loses 0.15 of the start's sensitivity, or A8's share is 0.2 at two gaps | A1 loses 0.14 and 0.40; A8 at one gap and at none | **failed**, see below |
+| 49 | m has a readable vector share within 0.2, directions 0.5 | not readable, directions 0.32 and 0.25 | **failed** |
+| 50 | S1's mean share under A8's by 0.1 in size | by 0.075 and 0.015 | **failed**: A8 had little left to lose |
+| 51 | S1's mean sensitivity within 0.10 of the start's | 0.01 and 0.02 under it | met |
+| 52 | m without look, a without motion | m holds: 0.09 and 0.06, swap 0.09 at most. a does not | **failed**, on a's half |
+| 53 | m at still patches under 0.3 | 0.05 at most | met |
+| 54 | S2 leans less towards a velocity | two steps 1.04 and 0.93 of S1's where 1.5 was asked; share not given | **failed** |
+| 55 | without the still view m holds colour, by 0.2 more, and still patches fail | colour by 0.30 and 0.16; still patches fail in both | **failed**, by the colour of one seed |
+| 56 | S1r's vector share within 0.3 | not given | **failed** |
+| 62 | S5 leaves 1.5 times more of m at still patches | about twice on seed 0, the same on seed 1 | **failed** |
+| 64 | S1's degree 0.8 to 1.2 | not given | **failed** |
+
+**On 48.** "Loses 0.15 or more of the start's mean sensitivity" can be read
+as 0.15 or as 15 parts in a hundred. Seed 0 loses 0.14, which is 16 parts in
+a hundred, so the two readings give different answers. The wording is my
+fault. Taken is the one against us, which is also how 51 is worded.
+
+**By the rule.**
+- **The state did not split.** 49, 52 and 64 fail, so m is called neither a
+  velocity nor a split, and S1 does not go to LeVJEPA.
+- 48 fails, so the lump does not clearly fail in this world, and nothing
+  here shows that a split is needed.
+- 62 fails: a plain repeated frame does as well and is used, as the simpler
+  one, if there is a next design.
+- Nothing enters the paper.
+
+**What is seen, and is not a verdict.**
+- m says whether and how fast a patch moves (its logarithm is read from m
+  free of the gap) and hardly which way. a holds the look, the way and the
+  speed.
+- **As whole tokens S1 to S5 keep the start's motion on both seeds** (0.83
+  to 0.87) with a share near 0. A1 does on neither (0.72 and 0.47) and A8 on
+  one (0.84 and 0.67). S3, which
+  has no still view, does it too, so it is not the still view that does it.
+  They differ from A8 in more than one thing (a later moment whose motion is
+  a target too, more frames a scene, a spread that is held), so which of them
+  does it is not known. No prediction asked for this.
+- From random weights more motion enters with S1's loss than with A8's (0.57
+  against 0.35 and 0.32), on both seeds. Not predicted.
+- Two steps of h/2 miss one step of h by 0.27 and 0.28 of the size of the
+  step in S1, and by 0.23 and 0.21 in S4, which trains on two.
+
+**The runs.** A second copy of the command was started by mistake while S2
+ran and was stopped after about 47 minutes; it had written no report. S2 took
+3,421 s to its last update for that reason where S1 took 882 s. A pair took 889 to
+973 s otherwise.
 
 ## 12. Order and cost
 

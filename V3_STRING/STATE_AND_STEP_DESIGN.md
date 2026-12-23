@@ -2,7 +2,8 @@
 
 Written 2026-12-22 and revised the same day after a review (section 11
 says what was taken and what was not). **Steps 1 and 2 of section
-9 are built, gate W has passed, and no arm has run.** Predictions and the rules for what is said:
+9 are built, gate W has passed, and the 18 arms have run: the state did not
+split (section 12).** Predictions and the rules for what is said:
 `EVAL_PROTOCOL.md` §11, 2026-12-22, last. It follows `TEACHER_FREE_DESIGN.md` (terms 1 to 3,
 arms A1 to A11 and D1 to D9) and uses its names.
 
@@ -399,7 +400,8 @@ the world draws more textures, so it will be longer. **Measured on the
 server with S1 and S4 side by side (commit `2f98c6d`, seed 100, 200
 updates, from the start):** 0.5 s an update and 375 s of readings a run, so
 27 minutes for a pair of 2,500 updates and about 4 hours for the nine
-pairs, if A1 and A8 take no longer. The step test is not measured.
+pairs, if A1 and A8 take no longer. **They took less:** 889 to 973 s a pair
+when nothing else ran. The step test is not measured.
 
 ## 9. Order of work, each reviewed before the next
 
@@ -409,8 +411,8 @@ pairs, if A1 and A8 take no longer. The step test is not measured.
    0.0625 s, strength 0.5, by little (protocol §11a).** The
    readings that need m (still patches, object against ground) come with
    step 2.
-2. Arms S1 to S5 and their readings. **Built 2026-12-22 and tested, not
-   run** (`split.py`; `state.py` for what m and a hold; `train.py
+2. Arms S1 to S5 and their readings. **Built 2026-12-22, run and scored
+   2026-12-23 (section 12; protocol §11a)** (`split.py`; `state.py` for what m and a hold; `train.py
    --flicker`; `several.py --set split`, which begins only from starts
    that pass gate W and the line of prediction 47).
 3. The step test. Gate T.
@@ -483,3 +485,48 @@ run.** Each point was measured or read in the code first.
 | Two steps against one: a weighs four times m | right | each part over its own spread, equal say, and given apart |
 | Take `readable` for the present test on m | it also asks that the interval of the sensitivity is above 0, so it would excuse a gap that the prediction (0.25 or more) asks about | not taken |
 | S4: half the weight on each step term | right, or S4 differs in two things | done |
+
+## 12. What the 18 arms gave, and a first look at why (2026-12-23)
+
+Scores: `EVAL_PROTOCOL.md` §11a. The state did not split: m holds how fast
+and hardly which way, and a holds the look and the motion as well.
+
+**A first look at why, with states made by hand and no encoder.** The step
+term alone, on a: F of the size the arms have is trained to give the look of
+every patch h later, from a state whose content is known. 45,000 scenes
+without a flicker, batches of 128 and 2,500 updates as in an arm, at a fixed
+rate, one seed; read on 3,000 other scenes. If nothing is done the error is
+1.38. If every patch were filled by the first frame moved by its true
+velocity, it would be 0.35 (on 1,000 scenes; it takes the velocity from the
+later moment, so it is a little better than a state can do).
+
+| Where the velocity is | 625 updates | 2,500 updates |
+|---|---|---|
+| m holds the velocity, as designed | 0.76 | **0.62** |
+| how fast in m, **the way hidden in a** at a fifth of the look's size | 0.73 | **0.64** |
+| how fast in m, the way nowhere | 0.73 | 0.72 |
+| the velocity hidden in a, m only says "moving" | 0.77 | 0.75 |
+
+- **The step hardly minds where the way is kept.** Kept in a it gains 0.075 of
+  the 0.097 that it gains in m. F is told all of a, so it can take the way from
+  there and how far from m·h. This is what the arms hold: how fast in m, the
+  way in a.
+- **It is the same leak as the one closed in G, left open in F.** The review
+  of the code found it for G and its twin; that F sees a as well was not
+  looked at by either side. A velocity wholly in a does not work as well, so
+  what leaks is the way and not the speed.
+- Of the terms on a only the one against the still view opposes this, in the
+  raw size of a, so a way kept small in a costs little and a linear readout
+  still finds it.
+- F uses the way late: at a quarter of the updates it gains nothing from it
+  yet, and at the end it is far from 0.35.
+- **What this is not:** a test on the arms. No flicker, no encoder, one seed,
+  and one of the terms. That the arms do this for this reason is likely and
+  not shown.
+
+**What follows, to be reviewed before any code.** Section 3's claim that F's
+only news of motion is m·h is wrong as built. The way out to look at first: F
+may use a as what is moved and not to say where to, for example a shift of the
+look set by m·h alone. The step test needs a network that learns to move
+content as well, or gate T will fail; how well one does in the updates given
+is to be measured first.

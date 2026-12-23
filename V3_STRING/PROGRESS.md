@@ -1174,7 +1174,7 @@ for an encoder without a teacher is not designed.
   that does it", with A5's reading beside it. All three terms, both
   parts of the regulariser and the absence of a stop-gradient are kept.
   The design goes on to stage B.
-- **Stage B built for LeVJEPA, not run** (protocol §11, 2026-12-17,
+- **Stage B built for LeVJEPA** (run and scored since, 2026-12-18; protocol §11, 2026-12-17,
   later; begun once A1 had met share and sensitivity on both seeds).
   B1: the point-track test with pairs that END at the label
   (`--anchor last`), the reading that matches what term 1 compares for
@@ -1253,10 +1253,23 @@ for an encoder without a teacher is not designed.
   label-free ways need the rate of each clip). World models: nothing
   measured, so nothing said in the paper; a test is designed.
 - **A state split into look and motion, and a step in seconds,
-  2026-12-22: design and predictions 47 to 64 written, steps 1 and 2 of 4
-  built, gate W passed, no arm run** on seeds 100, 0 and 1 (hold 2, memory 0.0625 s,
-  strength 0.5, the only setting of nine that passes both lines), by
-  little: lowest ratio 0.81 for 0.8 asked, highest share 1.28 for 1.3
+  scored 2026-12-23: the state did not split** (protocol §11a; 18 arms in
+  the rendered world with a flicker). Of predictions 47 to 56, 62 and 64
+  only 47, 51 and 53 are met. The motion part m is 0 where nothing moves,
+  holds no look, and says how fast but hardly which way; the look part a
+  holds the motion as well (velocity gain 0.46 to 1.19 where under 0.25
+  was asked). By the rule it is called neither a velocity nor a split and
+  does not go to LeVJEPA. Seen, not predicted: as whole tokens S1 to S5
+  keep the start's motion on both seeds with a share near 0 (sensitivity
+  0.83 to 0.87; A8 0.84 and 0.67, A1 0.72 and 0.47), and S3 without a
+  still view does too. A first look at why, with states made by hand
+  (design, section 12; one seed, no encoder): the step works nearly as well
+  with the way hidden in a (error 0.64) as in m (0.62; 0.72 if it is
+  nowhere), because its network is told all of a. Likely the reason, not
+  shown on the arms. The step test (step 3) is not built.
+  *Before the run, 2026-12-22:* gate W passed on seeds 100, 0 and 1 (hold
+  2, memory 0.0625 s, strength 0.5, the only setting of nine that passes
+  both lines), by little: lowest ratio 0.81 for 0.8 asked, highest share 1.28 for 1.3
   allowed. Prediction 47 met. Step 2 is the arms S1 to S5 (`split.py`),
   what their two parts hold (`state.py`) and one command for the 18 runs
   (`several.py --set split`). One term was added while building: motion
@@ -1408,7 +1421,7 @@ for an encoder without a teacher is not designed.
   than A1 (0.68 to 0.91). By the rule a difference arm is added to
   stage D, predictions first. Not shown: that it is the timing of the
   term (the design with the published form was not run).
-- **Stage D revised 2026-12-19, not run** (protocol §11, 2026-12-19,
+- **Stage D revised 2026-12-19** (run and scored since, 2026-12-21 and 22; protocol §11, 2026-12-19,
   last). Term 1 unsplit; batch 32 by gate B3's rule (24 or 16 only if
   the 20-update check does not fit); a fourth arm D9 = D1 plus the
   timed difference term, as the guard against F1; four new predictions
@@ -1459,7 +1472,7 @@ for an encoder without a teacher is not designed.
   predictions on record; if A8 from random weights holds motion as a
   speed code, a difference arm goes into stage D. 28 tests, 47 planted
   faults all caught (one after a test was added).
-- **Stage D built, not run** (protocol §11, 2026-12-18, later;
+- **Stage D built** (run and scored since, 2026-12-21 and 22; protocol §11, 2026-12-18, later;
   `app/rate_views/stage_d.py`, `timed.py`, `video.py`). The released
   LeVJEPA ViT-L trained with the three terms and no teacher on the
   videos `w14` used, by `w14`'s recipe (9,000 updates, batch 16). Time
