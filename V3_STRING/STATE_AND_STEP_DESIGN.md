@@ -748,3 +748,95 @@ nothing is a velocity past a patch.
 what a model on a stream stands on. Section 6 and predictions 57 to 63 were
 written for S1 and have to be written again for S10, with the step that carries
 content (section 13) as the one to beat.
+
+## 17. Four questions on S10 (2026-12-24): design only, nothing built
+
+S10 met its lines. Before it is taken further: does its step have to be so weak,
+does its clock have to be learned, does it need motion steady over half a second,
+and does it need a start that was taught displacement? One arm each, S10 with one
+thing changed, so that each answer is of that thing. Predictions and rule:
+protocol, §11, 2026-12-24.
+
+**S11: a step that carries.** *Why.* S10's step reaches 0.25 of what it could. That
+is not for want of a velocity: a step without fault, moving each patch by a
+velocity as unsure as S10's is on moves of a patch at most (way off by 11 to 20
+degrees, speed by a quarter to a third of an octave), would reach 0.63 to 0.77
+(ground alone, pictures; somewhat less over all patches, since the fastest have no
+way). The network F has to find out by itself that content moves; on states made
+by hand it came to an error of 0.62 where a step built to move content came to 0.45
+(section 13). *What.*
+
+    move = W v h                         patches; W two by two, learned, no offset
+    a'   = a + Carry(a, move) - Carry(a, 0) + G(a, h) - G(a, 0)
+    m'   = m + Carry'(m, move) - Carry'(m, 0)
+
+  Carry puts what a patch holds into the 16 cells about where it lands, through 24
+  fixed matrices whose weights are smooth in the distance between the cell and the
+  landing point: linear in what is carried, which way and how far from v h alone.
+  Carry' is another of the same make for the three numbers of m. G as in S10. The
+  difference term keeps its network, so S11 differs from S10 in the step alone.
+  *What can go wrong.* The size of v is free (its pace has no zero), W has to find
+  it, and on states made by hand it was begun at the right size. If W does not find
+  it from the identity, two more ways are tried on the laptop and listed here: a
+  higher rate for W, and W begun from a fit of v to the way content is seen to move
+  between the reference view's two frames (no label). No third.
+
+**S12: time by a formula.** *Why.* S10 is off by about half an octave at gaps it was
+never told, and by nothing much at speeds it never saw: what does not go further is
+the clock it learned. For a state read from two frames the clock can be written
+down. *What.* The encoder is told no time. m is read from its token as a way and the
+logarithm of a **distance**, and
+
+    pace = that logarithm - log2(gap told)
+
+  The clock's view then asks nothing (same frames, same token, the logarithm of c
+  exactly less), so it and its terms go: one view fewer. All else is S10's. Agree now
+  says that the distance read has to double when the gap does. *What it puts in
+  question.* If it does as well, the network's own clock added nothing **for a state
+  read from two frames**, and that is said, though it is against our interest: it is
+  what "told at the readout" showed on real video (§11a, joint readouts). The
+  learned clock would then be needed only where one token sees several gaps at once
+  and there is no one number to divide by. *What it does not give.* The token stays a
+  displacement code; the state is free of the gap and the token is not.
+
+**S13: the reversed view at short gaps only.** *Why.* `back` takes motion to be steady
+from a gap before the anchor to a gap after, half a second at the widest. In this
+world it is; in video it is not. *What.* The terms that use the back view
+(`back`, `back_pace`, `look_back`) and C are counted over the scenes whose drawn gap
+is 1/16 s at most (44 of 100), where the span is an eighth of a second. The weight
+that says where something moves is then read from the mean of the way at the drawn and
+the reference gap, for every scene. Agree and the clock's terms stay over all gaps
+and carry the change of sign to the long ones, since m has to be the same there.
+*What it can show.* That the split does not need the long ones. It cannot show the
+gain, for motion here is steady; a world where it is not would have to be built.
+
+**S10r: from random weights.** S10 as it is, with no start. *Why.* The start was
+taught displacement with labels. S1 from random weights learned no way. Nothing is
+changed for it: if it fails, "from an encoder that holds displacement" stays in the
+claim, which is the case that matters for a released encoder.
+
+**First on the laptop, with pictures.** S11, S12 and S13 for the first 400 updates from
+the local start, on the server's schedule, beside S10's three runs there. Seed 0 may
+be looked at to mend what is broken; seed 2 is read once at the end. An arm goes to
+the server only if on seed 2: *S11* reaches 0.06 or more on *reversed*, twice S10's
+0.03 there, and its near share is within 0.2; *S12* and *S13* have a near share within
+0.2 and a lowest near degree no more than 0.15 under S10's 0.59. S10r is not screened:
+400 updates from nothing say nothing.
+
+**To be built with them.** (1) The readings of 2026-12-23 by pixels moved and outside
+the range trained on, made on the server by hand, become a module with tests. (2) A
+state that is told a gap: the readings now take m from a token alone, and S12's needs
+the gap beside it. (3) The set of runs. S1 to S10 have to give the same numbers as
+before to the last bit.
+
+**Beside them, no training: how far a point can move before LeVJEPA loses it.** The
+wall at a patch is this small encoder's. For the released LeVJEPA it is not known,
+and it decides whether S10 has anything to stand on there. On RoboTAP's tracks: a
+linear readout of the way and of the logarithm of the distance from the token, by how
+far the point moved in patches, on videos it was not fitted on. No model is changed.
+
+**What is put off, and why.** The step test of section 6 was to come next by S10's
+rule. It asks a network P what a frozen encoder's tokens allow, and P has to learn to
+move content, which is what S11 tries out. So it follows S11, and predictions 57 to 63
+are written again then. A sharper weight against still patches (they make up 0.21 to
+0.23 of what the clock's term still misses) is not taken up: rest is met.
