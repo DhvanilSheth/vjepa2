@@ -335,7 +335,7 @@ class Arms(unittest.TestCase):
 
     def test_the_table_of_arms(self):
         self.assertEqual(set(arms.ARMS), set(arms.PURPOSE))
-        self.assertEqual(sorted(arms.ARMS, key=lambda arm: int(arm[1:])), [f"A{i}" for i in range(1, 12)])
+        self.assertEqual(sorted(arms.ARMS, key=lambda arm: int(arm[1:])), [f"A{i}" for i in range(1, 13)])
         full = arms.ARMS["A1"]
         self.assertEqual(
             full, dict(timed=True, rate=1.0, prediction=1.0, horizon="seconds", stop_gradient=False, within_frame=True)
@@ -356,7 +356,8 @@ class Arms(unittest.TestCase):
         self.assertEqual(differs("A10"), {"difference": "shown"})
         self.assertEqual(differs("A11"), {**differs("A5"), "difference": "horizon"})
         with_the_term = sorted(arm for arm in arms.ARMS if "difference" in arms.ARMS[arm])
-        self.assertEqual(with_the_term, ["A10", "A11", "A8", "A9"])
+        self.assertEqual(with_the_term, ["A10", "A11", "A12", "A8", "A9"])
+        self.assertEqual(differs("A12"), {**differs("A8"), "later": "moment"})
 
     def test_where_a_moment_and_the_later_frame_sit_in_time(self):
         gap = torch.tensor([0.1, 0.2])

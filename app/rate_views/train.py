@@ -17,7 +17,7 @@ the one being trained.
 
 With --flicker the scenes flicker, in training and where the arm is read, the
 folder's name says so (`folder_name`), and what the parts of the state hold
-is read too (`state.py`).  The arms S1 to S5 (`split.py`) have a state in two
+is read too (`state.py`).  The arms S1 to S9 (`split.py`) have a state in two
 parts and are read the same way with a flicker or without.
 """
 
@@ -72,18 +72,31 @@ def begin_from(encoder, path):
         raise ValueError(f"{path} is not this encoder: unexpected {found.unexpected_keys}, missing {not_time}")
 
 
+def model_of(arm, kind, dim, depth, width):
+    """The model of an arm, with the weights the random state gives."""
+    if arm in split.ARMS:
+        return split.Model(arm, dim=dim, depth=depth, width=width)
+    setting = arms.ARMS[arm]
+    return arms.Model(
+        kind, setting["timed"], dim=dim, depth=depth, width=width, difference=setting.get("difference")
+    )  # fmt: skip
+
+
+def saved_model(folder):
+    """The trained model of a run and its report, from the folder `main` wrote."""
+    report = json.loads((Path(folder) / "report.json").read_text())
+    had = report["arguments"]
+    model = model_of(report["arm"], had["kind"], had["dim"], had["depth"], had["width"])
+    model.load_state_dict(torch.load(Path(folder) / "model.pt", map_location="cpu", weights_only=True))
+    return model.eval(), report
+
+
 def train(args, log=print):
     device = pick_device(args.device)
     torch.manual_seed(args.seed)
     in_parts = args.arm in split.ARMS
-    if in_parts:
-        model = split.Model(args.arm, dim=args.dim, depth=args.depth, width=args.width)
-    else:
-        setting = arms.ARMS[args.arm]
-        model = arms.Model(
-            args.kind, setting["timed"], dim=args.dim, depth=args.depth, width=args.width,
-            difference=setting.get("difference"),
-        )  # fmt: skip
+    setting = (split if in_parts else arms).ARMS[args.arm]
+    model = model_of(args.arm, args.kind, args.dim, args.depth, args.width)
     if args.start:
         begin_from(model.encoder, args.start)
     model.to(device).train()
@@ -105,12 +118,13 @@ def train(args, log=print):
         if in_parts:
             drawn = split.draw(args.batch, generator)
             if args.flicker:
-                scenes = world.draw_flicker(scenes, split.times_shown(drawn), *args.flicker, generator)
+                shown = split.times_shown(drawn, setting.get("back", False))
+                scenes = world.draw_flicker(scenes, shown, *args.flicker, generator)
             total, parts = split.step_loss(model, scenes, drawn, step, ramp_steps, device, step)
         else:
             gap, told, later_at = arms.draw(args.arm, args.kind, args.batch, generator)
             if args.flicker:
-                shown = arms.times_shown(args.kind, gap, later_at)
+                shown = arms.times_shown(args.kind, gap, later_at, setting.get("later") == "moment")
                 scenes = world.draw_flicker(scenes, shown, *args.flicker, generator)
             total, parts = arms.step_loss(model, args.arm, scenes, gap, told, later_at, step, ramp_steps, device, step)
         if not math.isfinite(parts["total"]):
@@ -187,11 +201,12 @@ def main(argv=None, log=None):
 
     log(f"arm {args.arm} ({purpose}), tokens of a {args.kind}, seed {args.seed}")
     model, history, along, seconds = train(args, log)
+    folder = Path(args.out) / folder_name(args.kind, args.arm, args.seed, args.flicker)
+    folder.mkdir(parents=True, exist_ok=True)
+    torch.save(model.state_dict(), folder / "model.pt")  # before the readings: if one fails the model is not lost
     reading = readings.read(model, pick_device(args.device), flicker=args.flicker)
     short = readings.headline(reading)
     log(f"end: {format_headline(short)}")
-    folder = Path(args.out) / folder_name(args.kind, args.arm, args.seed, args.flicker)
-    folder.mkdir(parents=True, exist_ok=True)
     report = {
         "arm": args.arm,
         "purpose": purpose,
@@ -216,10 +231,10 @@ def main(argv=None, log=None):
         report["state"] = state.read(model, args.flicker, pick_device(args.device))
         report["state_headline"] = state.headline(report["state"])
         if in_parts:
-            report["constants"].update(motion=split.MOTION, block_px=split.BLOCK, faint=split.FAINT)
+            numbers = split.ARMS[args.arm].get("numbers", split.MOTION)
+            report["constants"].update(motion=numbers, block_px=split.BLOCK, faint=split.FAINT)
             log(f"  {state.format_headline(report['state_headline'])}")
     (folder / "report.json").write_text(json.dumps(without_nan(report), indent=1))
-    torch.save(model.state_dict(), folder / "model.pt")
     log(f"written to {folder}")
     return report
 

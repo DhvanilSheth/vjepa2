@@ -22,6 +22,7 @@ from app.rate_views import arms, gate, readings, several, split, start, state, t
 
 SMALL = dict(dim=32, depth=1, heads=2, width=8)
 PATCHES = 64  # of a frame
+FIRST = ("S1", "S2", "S3", "S4", "S5")  # S6 to S9 have tests of their own, test_split_repaired.py
 
 
 def generator(seed=0):
@@ -57,7 +58,7 @@ class TheStep(unittest.TestCase):
 
     def test_no_time_changes_nothing_and_a_little_time_a_little(self):
         a, m = a_state()
-        for arm in split.ARMS:
+        for arm in FIRST:
             model = model_of(arm)
             same = model.step(a, m, torch.zeros(3))
             self.assertTrue(torch.equal(same[0], a) and torch.equal(same[1], m), arm)
@@ -86,7 +87,7 @@ class TheStep(unittest.TestCase):
 
     def test_the_look_fades_without_seeing_the_motion(self):
         a, m = a_state()
-        for arm in split.ARMS:
+        for arm in FIRST:
             model = model_of(arm)
             with silent(model.moves):
                 one, other = model.step(a, m, self.H), model.step(a, 5 * m, self.H)
@@ -282,7 +283,7 @@ class TheLoss(unittest.TestCase):
         def over(squares, where):
             return np.mean([squares[i, p] for i in range(n) for p in range(PATCHES) if where[i, p]])
 
-        for arm in split.ARMS:
+        for arm in FIRST:
             model = self.table(arm)
             with mock.patch.object(terms, "token_regulariser", no_regulariser):
                 total, parts = self.loss(model)
@@ -389,7 +390,7 @@ class TheLoss(unittest.TestCase):
         self.assertGreater(parts["elsewhere"], 0.5)
 
     def test_every_network_is_trained_in_every_arm(self):
-        for arm in split.ARMS:
+        for arm in FIRST:
             model = model_of(arm)
             total, parts = split.step_loss(model, self.scenes, self.drawn, 10, 0, "cpu", 3)
             total.backward()
@@ -423,9 +424,9 @@ class TheLoss(unittest.TestCase):
         ]
         with mock.patch.object(split, "step_loss", note), quiet[0], quiet[1]:
             with mock.patch.object(train, "format_headline", lambda short: ""):
-                for arm in split.ARMS:
+                for arm in FIRST:
                     train.train(train.argparse.Namespace(arm=arm, **args), lambda line: None)
-        for arm in split.ARMS:
+        for arm in FIRST:
             for one, other in zip(seen["S1"], seen[arm]):
                 self.assertTrue(all(torch.equal(x, y) for x, y in zip(one, other)), arm)
 
@@ -568,6 +569,32 @@ class WhatTheStateHolds(unittest.TestCase):
         self.assertAlmostEqual(found["m"], 0.5, delta=0.01)
         self.assertAlmostEqual(found["both"], 0.5 / np.sqrt(2), delta=0.01)
 
+    def test_the_steps_begin_from_the_look_of_the_frame_alone_where_there_is_one(self):
+        torch.manual_seed(0)
+        model, begun = split.Model("S8", **SMALL), []
+        real = model.step
+
+        def note(a, m, horizon):
+            begun.append((a, m))
+            return real(a, m, horizon)
+
+        pair, alone = torch.randn((3, PATCHES, 32)), torch.randn((3, PATCHES, 32))
+        with mock.patch.object(model, "step", note):
+            state.two_steps(model, pair, "cpu", alone=alone)
+            state.two_steps(model, pair, "cpu")
+        with torch.no_grad():
+            self.assertTrue(torch.allclose(begun[0][0], model.look(alone)))
+            self.assertTrue(torch.allclose(begun[0][1], model.motion(pair)))
+            self.assertTrue(torch.allclose(begun[len(begun) // 2][0], model.look(pair)))
+
+    def test_a_motion_part_that_is_one_number_everywhere_gives_no_number_and_no_error(self):
+        torch.manual_seed(0)
+        model = split.Model("S1", **SMALL)
+        torch.nn.init.zeros_(model.motion.weight)
+        with mock.patch.object(model, "step", lambda a, m, horizon: (a + horizon[:, None, None], m)):
+            found = state.two_steps(model, torch.randn((3, PATCHES, 32)), "cpu")
+        self.assertFalse(np.isfinite(found["mean"]["m"]))
+
     def test_still_over_moving_by_hand(self):
         moving, still = np.array([[3.0, 4.0], [6.0, 8.0], [0.0, 1.0]]), np.array([[0.0, 1.0], [0.0, 2.0], [0.0, 9.0]])
         found = state.still_over_moving(moving, still, np.arange(3), np.arange(3), n_boot=200)
@@ -655,6 +682,75 @@ class TheCommand(unittest.TestCase):
         self.assertEqual({name for name, _ in self.read_in}, {"readings", "state"})
         self.assertTrue(all(tuple(flicker) == (0.5, 0.0625) for _, flicker in self.read_in))
 
+    def test_the_arms_added_after_it_go_all_the_way(self):
+        """With every view they show drawn in the flicker, or the first update stops."""
+        with tempfile.TemporaryDirectory() as folder:
+            report, lines = self.run_arm(folder, "S8", *self.FLICKER)
+            written = Path(folder) / "frame-S8-flicker0.5-memory62.5ms-seed0"
+            self.assertEqual(report["constants"]["motion"], 2)
+            self.assertTrue(any("motion part" in line and "rank" in line for line in lines))
+            self.assertTrue((written / "report.json").exists())
+            model, saved = train.saved_model(written)
+            self.assertEqual((model.motion.out_features, saved["arm"], model.alone), (2, "S8", True))
+            short, ranks = saved["state_headline"], [saved["state"][part]["rank"] for part in ("m", "a")]
+            self.assertEqual(short["rank_m"], ranks[0])
+            self.assertNotEqual(*ranks)
+
+    def test_the_reading_of_the_step_is_given_the_frame_alone(self):
+        shown, real = [], world.render
+
+        def note(scenes, times):
+            shown.append((scenes, times))
+            return real(scenes, times)
+
+        for arm in ("S8", "S1"):
+            torch.manual_seed(0)
+            model, given = split.Model(arm, **SMALL), []
+            with (
+                mock.patch.object(state, "two_steps", lambda *a, alone=None: given.append(alone)),
+                mock.patch.object(world, "render", note),
+            ):
+                shown.clear()
+                state.read(model, (0.5, 0.0625), "cpu", n_scenes=60, n_boot=5)
+            if arm == "S1":
+                self.assertEqual((given, [t for _, t in shown if t.shape[1] == 1]), ([None], []))
+                continue
+            (scenes, times), = [item for item in shown if item[1].shape[1] == 1]
+            self.assertEqual(float(times.abs().max()), 0.0)  # the anchor frame
+            with torch.no_grad():
+                wanted = model.eval().features(real(scenes, times), times)
+            self.assertTrue(torch.allclose(given[0], wanted, atol=1e-5))
+
+    def test_the_others_train_and_are_saved(self):
+        size = ["--steps", "1", "--batch", "4", "--dim", "16", "--depth", "1", "--width", "8", "--device", "cpu"]
+        unread = [
+            mock.patch.object(readings, "read", return_value={}),
+            mock.patch.object(readings, "headline", return_value={}),
+            mock.patch.object(state, "read", return_value={}),
+            mock.patch.object(state, "headline", return_value=None),
+            mock.patch.object(state, "format_headline", return_value=""),
+            mock.patch.object(train, "format_headline", return_value=""),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            for patch in unread:
+                patch.start()
+                self.addCleanup(patch.stop)
+            for arm in ("S6", "S7", "S9", "A12"):
+                train.main(["--arm", arm, "--out", folder, *size, *self.FLICKER], log=lambda line: None)
+                model, _ = train.saved_model(Path(folder) / f"frame-{arm}-flicker0.5-memory62.5ms-seed0")
+                if arm in split.ARMS:
+                    self.assertEqual(model.motion.out_features, 2 if arm == "S7" else 8)
+
+    def test_a_reading_that_fails_does_not_lose_the_model(self):
+        """The state is read after the last update and not before."""
+        with tempfile.TemporaryDirectory() as folder:
+            with mock.patch.object(state, "collect", side_effect=RuntimeError("no reading")):
+                with self.assertRaisesRegex(RuntimeError, "no reading"):
+                    self.run_arm(folder, "S1", *self.FLICKER)
+            written = Path(folder) / "frame-S1-flicker0.5-memory62.5ms-seed0"
+            self.assertTrue((written / "model.pt").exists())
+            self.assertFalse((written / "report.json").exists())  # which is what says that a run is done
+
     def test_an_older_arm_in_the_world_that_flickers(self):
         drawn = []
         real = world.draw_flicker
@@ -717,12 +813,38 @@ class TheSet(unittest.TestCase):
     def test_what_is_run(self):
         runs = several.SETS["split"]["runs"]
         self.assertEqual(len(runs), 18)
-        self.assertEqual({arm for _, arm, _, started in runs if started}, {"A1", "A8", *split.ARMS})
+        self.assertEqual({arm for _, arm, _, started in runs if started}, {"A1", "A8", *FIRST})
         self.assertEqual({arm for _, arm, _, started in runs if not started}, {"A8", "S1"})
         self.assertEqual({(kind, seed) for kind, _, seed, _ in runs}, {("frame", 0), ("frame", 1)})
         hold, memory = self.WORLD["hold"], self.WORLD["flicker"][1]
         self.assertIn((hold, memory), gate.GRID)
         self.assertEqual((self.WORLD["flicker"][0], self.WORLD["steps"]), (gate.STRENGTH, gate.STEPS))
+
+    def test_what_the_sets_after_it_run(self):
+        repair, reference, keeps = (several.SETS[name] for name in ("repair", "reference", "keeps"))
+        self.assertEqual(repair["runs"], [("frame", "S8", 0, True), ("frame", "S8", 1, True)])
+        self.assertEqual(repair["starts"], several.SETS["split"]["starts"])
+        self.assertEqual(reference["runs"], [("frame", "S3", 0, False), ("frame", "S3", 1, False)])
+        self.assertEqual((reference["starts"], keeps["starts"]), ([], []))
+        both = [(arm, seed) for arm in ("S6", "S9", "A12") for seed in (0, 1)]
+        self.assertEqual(keeps["runs"], [("frame", *item, False) for item in both])
+        for chosen in (repair, reference, keeps):
+            self.assertEqual(chosen["world"], self.WORLD)
+            self.assertFalse(set(chosen["runs"]) & set(several.SETS["split"]["runs"]))  # nothing is run twice
+
+    def test_the_repair_from_the_starts_made_before_and_the_rest_from_none(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.run_set(folder, "--starts", f"{folder}/starts")  # makes the starts, and the split set
+            lines, seen = [], []
+            go = self.go(f"{folder}/starts", seen=seen)
+            for which in ("repair", "reference", "keeps"):
+                given = ["--set", which, "--out", f"{folder}/runs", "--at-once", "1", "--starts", f"{folder}/starts"]
+                self.assertEqual(several.main(given, go=go, log=lines.append), 0)
+            self.assertEqual(len(seen), 10)
+            self.assertEqual(sum("--start" in command for command in seen), 2)
+            self.assertTrue(all("--flicker" in command for command in seen))
+            for name in ("random/frame-A12-flicker0.5-memory62.5ms-seed1", "frame-S8-flicker0.5-memory62.5ms-seed0"):
+                self.assertTrue((Path(folder) / "runs" / name / "report.json").exists(), name)
 
     def test_the_folders_are_those_the_modules_write(self):
         flicker = self.WORLD["flicker"]

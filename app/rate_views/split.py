@@ -5,7 +5,8 @@
 # LICENSE file in the root directory of this source tree.
 
 """A state split into look and motion, and a step in seconds: arms S1 to S5 of
-V3_STRING/STATE_AND_STEP_DESIGN.md, sections 3 and 5.
+V3_STRING/STATE_AND_STEP_DESIGN.md, sections 3 and 5, and S6 to S9 of its
+section 14.
 
 Two linear maps of a token, neither told any time: the look `a` (32 numbers)
 and the motion `m` (8 numbers).  One update shows the encoder four views of
@@ -59,6 +60,48 @@ difference term.  At h = 0 the step changes nothing.  G is told h on a scale
 that is 0 at h = 0 and close to a logarithm above (`clock`), so it is
 continuous there: S4 takes steps of any length down to 0.
 
+THE REPAIR (S7, S8).  In S1 to S5 m came to be one number, how fast and not
+which way, and the look kept the way (protocol 11a, 2026-12-23).  What is
+asked in place of the still view; the terms on views are ramped:
+
+  back       a view of the same anchor frame with the frame a gap AFTER it in
+             the place of the one a gap before, told as the drawn one is.  All
+             that moves then moves the other way at the same picture, so
+             m(back) = -m(drawn), and a(back) = a(drawn).  No "moving" flag and
+             no speed can change sign, and a look that does not notice cannot
+             say which way.  Where nothing moves the two views differ by their
+             flicker alone, which has no sign to change, so m = 0 there
+             follows from it.
+  clock      the two frames of the drawn view told another gap, c times theirs
+             (that of the scene before it in the batch).  They are the frames of
+             a scene c times slower at that gap, so m(clock) = m(drawn) / c,
+             and a(clock) = a(drawn).  Without it nothing asks m to hold how
+             fast: a bare direction meets every other term on m.  The miss is
+             weighed by the smaller of 1 and c, or a large m / c would rule.
+  each       m has two numbers and not eight, and what stands for V is
+             C = mean of o o', o = (m(drawn) - m(back)) / 2 the part that does
+             change sign: a square of m is weighed as x' C^-1 x / 2, and
+             `held` is (trace C - 2 - log det C) / 2: 0 where C is one, a spread
+             of 1 in each number of o and no correlation, and without bound as a
+             direction dies, or letting it die could pay for all it misses.
+             With one V for all, one direction that varies pays for the rest;
+             with a plain covariance a "moving" flag varies too, and training
+             can stay at one flag and one number of velocity.
+  alone      S8 only: the look of the state is that of the anchor frame shown
+             by itself, which holds no motion because none is there to see, and
+             the step aims at the look of the later frame by itself.  The look
+             of the views of two frames, whose tokens did see motion, is held to
+             the look of the frame alone, so that one token still gives both
+             parts.  SIGReg is on the looks of the two frames alone.  Two more
+             frames an update.
+
+`back` takes motion to be steady over a gap on either side of the anchor,
+which is exact in the rendered world and near enough in video at short gaps.
+
+S6 AND S9 are not repairs.  They ask what in the loss of S3 keeps motion in the
+token: S6 is S3 without the terms on m itself, and S9 is S6 with a later view
+of one frame, as A8 has it.
+
 What differs between the arms is in `ARMS` and nowhere else.
 """
 
@@ -74,13 +117,19 @@ FAINT = 0.3  # the other scene's frame is mixed in at a share drawn from 0 to th
 
 # told: what F and the difference's predictor get, "product" (m h) or "apart" (m and h).
 # still: the fourth view, "partly" (above), "plain" (s twice, nothing mixed in, the same patches read) or None.
-# two_steps: the term of S4.
+# two_steps: the term of S4.  on_motion (S6, S9): False leaves out every term on m itself, agree, step_m and held; m is
+# then only what the step is told times the horizon.  back, clock, each (S7, S8), alone (S8): the
+# repair above; numbers: of m.  later (S9): "frame", the later view has one frame, and there is no m to aim at.
 ARMS = {
     "S1": dict(told="product", still="partly", two_steps=False),
     "S2": dict(told="apart", still="partly", two_steps=False),
     "S3": dict(told="product", still=None, two_steps=False),
     "S4": dict(told="product", still="partly", two_steps=True),
     "S5": dict(told="product", still="plain", two_steps=False),
+    "S6": dict(told="product", still=None, two_steps=False, on_motion=False),
+    "S7": dict(told="product", still=None, two_steps=False, back=True, clock=True, each=True, numbers=2),
+    "S8": dict(told="product", still=None, two_steps=False, back=True, clock=True, each=True, numbers=2, alone=True),
+    "S9": dict(told="product", still=None, two_steps=False, on_motion=False, later="frame"),
 }
 PURPOSE = {
     "S1": "look and motion apart, a step told motion x horizon",
@@ -88,9 +137,19 @@ PURPOSE = {
     "S3": "S1 without the still view",
     "S4": "S1 and a term over two steps",
     "S5": "S1 with a plain repeated frame as the still view",
+    "S6": "S3 without the terms on the motion part",
+    "S7": "S3 with two numbers of motion that change sign with the way and scale with the clock",
+    "S8": "S7 with the look taken from the anchor frame alone",
+    "S9": "S6 with a later view of one frame",
 }
 
 
+# added to the diagonal of C, aimed at 1, so that it has an inverse.  Not to be raised lightly: a number of m that
+# shrinks then pays less in every term.  At 0.01 m fell to one number on tokens made by hand, with a `held` that had
+# a bound; with this one it does not
+EACH_FLOOR = 1e-4
+LOG_FLOOR = 1e-6  # the same inside the logarithm of `held`: small beside the other, and 1 + it is not 1 in 32 bits
+ON_MOTION = ("agree", "rest", "elsewhere", "step_m", "held")  # the terms S6 leaves out; it has no rest and elsewhere
 FLOOR = 1e-6  # added to V: m the same everywhere has a V of 0, whose square root has no gradient
 
 
@@ -125,16 +184,17 @@ class Model(nn.Module):
     def __init__(self, arm, frame=world.FRAME, patch=8, dim=128, depth=4, heads=4, width=32):
         super().__init__()
         self.kind, self.arm, self.width = "frame", arm, width
-        self.apart = ARMS[arm]["told"] == "apart"
+        self.alone = ARMS[arm].get("alone", False)
+        self.apart, numbers = ARMS[arm]["told"] == "apart", ARMS[arm].get("numbers", MOTION)
         self.encoder = toy.ENCODERS["frame"](frame=frame, patch=patch, dim=dim, depth=depth, heads=heads, timed=True)
         self.tokens_per_step = self.encoder.grid**2
-        self.look, self.motion = nn.Linear(dim, width), nn.Linear(dim, MOTION)
-        with_motion = width + MOTION + int(self.apart)
+        self.look, self.motion = nn.Linear(dim, width), nn.Linear(dim, numbers)
+        with_motion = width + numbers + int(self.apart)
 
         def moves(out):
             return toy.Predictor(with_motion, self.encoder.grid, dim=dim, heads=heads, width_out=out, told=False)
 
-        self.moves, self.fades = moves(width + MOTION), Fade(width, width, dim)  # F and G
+        self.moves, self.fades = moves(width + numbers), Fade(width, width, dim)  # F and G
         self.difference_encoder = toy.DifferenceEncoder(frame, patch, dim=dim, heads=heads, width=width)
         self.difference_moves, self.difference_fades = moves(width), Fade(width, width, dim)
 
@@ -145,6 +205,13 @@ class Model(nn.Module):
     def split(self, tokens):
         """(a, m) of tokens [B, P, D]: no time is given and none can be."""
         return self.look(tokens), self.motion(tokens)
+
+    def state(self, clip, times):
+        """(a, m) of the moment `clip` shows, as the step is trained on them: in S8 a is of its last frame alone."""
+        a, m = self.split(self.features(clip, times))
+        if self.alone:
+            a = self.look(self.features(clip[:, :, -1:], times[:, -1:]))
+        return a, m
 
     def _with_motion(self, a, m, horizon):
         horizon = horizon[:, None, None]
@@ -179,11 +246,13 @@ def draw(n, generator, frame=world.FRAME):
     }
 
 
-def times_shown(drawn):
+def times_shown(drawn, back=False):
     """[n, 5] times of the frames of an update: the first frames of the drawn
-    and the reference view, the anchor, and the two of the later view."""
+    and the reference view, the anchor, and the two of the later view.  With
+    `back` a sixth, the frame a gap after the anchor."""
     gap, horizon, zero = drawn["gap"], drawn["horizon"], torch.zeros_like(drawn["gap"])
-    return torch.stack([-gap, zero - arms.REFERENCE_GAP, zero, horizon - arms.REFERENCE_GAP, horizon], dim=1)
+    times = [-gap, zero - arms.REFERENCE_GAP, zero, horizon - arms.REFERENCE_GAP, horizon]
+    return torch.stack(times + [gap] * back, dim=1)
 
 
 def still_part(corner, side, turned, frame, patch):
@@ -219,6 +288,13 @@ def spread(*views):
     return torch.stack([view.flatten(0, 1).var(dim=0, unbiased=False).mean() for view in views]).mean()
 
 
+def odd_spread(drawn, back):
+    """C: mean of o o' over scenes and patches, o the part of m [n, P, k] that
+    changes sign from one view to the other."""
+    odd = ((drawn - back) / 2.0).flatten(0, 1)
+    return odd.T @ odd / len(odd)
+
+
 def mean_over(squares, used):
     """Mean of squares [n, P, W] over the patches `used` [n, P] and the numbers; 0 if there is none."""
     used = used.to(squares.dtype)
@@ -229,9 +305,10 @@ def step_loss(model, scenes, drawn, step, ramp_steps, device, seed):
     """The loss of one update and its parts (floats)."""
     setting, n = ARMS[model.arm], len(drawn["gap"])
     gap, horizon = drawn["gap"].to(device), drawn["horizon"].to(device)
-    times = times_shown(drawn)
+    back, one_later = setting.get("back", False), setting.get("later") == "frame"
+    times = times_shown(drawn, back)
     frames, times = world.render(scenes, times).to(device), times.to(device)
-    pairs = [[0, 2], [1, 2], [3, 4]]
+    pairs = [[0, 2], [1, 2]] + ([] if one_later else [[3, 4]])
     clips, told = [frames[:, :, pair] for pair in pairs], [times[:, pair] for pair in pairs]
     if setting["still"] is not None:
         anchor = frames[:, :, 2]
@@ -246,41 +323,92 @@ def step_loss(model, scenes, drawn, step, ramp_steps, device, seed):
             first = partly_still(frames[:, :, 0], anchor, held, drawn["faint"].to(device))
         clips.append(torch.stack([first, anchor], dim=2))
         told.append(times[:, pairs[0]])
+    at_back = len(clips)
+    if back:  # the frame a gap after the anchor in the place of the one before it
+        clips.append(frames[:, :, [5, 2]])
+        told.append(times[:, pairs[0]])
+    at_clock = len(clips)
+    if setting.get("clock", False):
+        other = gap.roll(1)  # a gap drawn as the scene's own is, and no draw more
+        slower = (other / gap)[:, None, None]  # c
+        clips.append(frames[:, :, pairs[0]])
+        told.append(torch.stack([-other, torch.zeros_like(other)], dim=1))
     a, m = model.split(model.features(torch.cat(clips), torch.cat(told)))
     a, m = a.split(n), m.split(n)
     size = spread(m[0], m[1]) + FLOOR
+    # the state's look, the one the step aims at, and those the regulariser is on
+    if setting.get("alone", False):
+        single = model.features(torch.cat([frames[:, :, 2:3], frames[:, :, 4:5]]), times[:, [2, 4]].T.reshape(-1, 1))
+        looks = now, then = model.look(single).split(n)
+    elif one_later:
+        now, then = a[0], model.look(model.features(frames[:, :, 4:5], times[:, 4:5]))
+        looks = a[0], a[1], then
+    else:
+        now, then, looks = a[0], a[2], a[:3]
+    if setting.get("each", False):
+        odd = odd_spread(m[0], m[at_back])
+        one = torch.eye(len(odd), device=odd.device)
+        shared = odd + EACH_FLOOR * one
+        inverse = torch.linalg.inv(shared)
 
-    ramped = {"agree": terms.rate_term(m[0], m[1]) / size, "look": terms.rate_term(a[0], a[1])}
+        def squares(x):
+            """Of x [n, P, k], numbers whose mean over k is x' C^-1 x / k."""
+            return (x @ inverse) * x
+
+        over = 1.0
+    else:
+        squares, over = torch.square, size
+
+    ramped = {"agree": squares(m[0] - m[1]).mean() / over, "look": terms.rate_term(a[0], a[1])}
+    if setting.get("alone", False):
+        ramped["look"] = (terms.rate_term(a[0], now) + terms.rate_term(a[1], now)) / 2.0
     if setting["still"] is not None:
-        ramped["rest"] = mean_over(m[3].square(), resting) / size
+        ramped["rest"] = mean_over(squares(m[3]), resting) / over
         ramped["look_still"] = mean_over((a[0] - a[3]).square(), resting)
     if setting["still"] == "partly":
-        ramped["elsewhere"] = mean_over((m[3] - m[0]).square(), moving) / size
+        ramped["elsewhere"] = mean_over(squares(m[3] - m[0]), moving) / over
+    if back:
+        ramped["back"] = squares((m[0] + m[at_back]) / 2.0).mean() / over  # of the part that does not change sign
+        ramped["look_back"] = terms.rate_term(now, a[at_back])
+    if setting.get("clock", False):
+        ramped["clock"] = squares((m[at_clock] - m[0] / slower) * slower.clamp(max=1.0)).mean() / over
+        ramped["look_clock"] = terms.rate_term(now, a[at_clock])
 
     def missed(state):
-        return terms.prediction_term(state[0], a[2]), terms.prediction_term(state[1], m[2]) / size
+        of_look = terms.prediction_term(state[0], then)
+        return (of_look,) if one_later else (of_look, squares(state[1] - m[2]).mean() / over)
 
     steps, whole = {}, {}
-    steps["step_a"], steps["step_m"] = missed(model.step(a[0], m[0], horizon))
+    steps.update(zip(("step_a", "step_m"), missed(model.step(now, m[0], horizon))))
     if setting["two_steps"]:
         part = drawn["cut"].to(device) * horizon
-        steps["two_steps"] = sum(missed(model.step(*model.step(a[0], m[0], part), horizon - part)))
+        steps["two_steps"] = sum(missed(model.step(*model.step(now, m[0], part), horizon - part)))
     changed = model.difference_encoder(frames[:, :, 2], frames[:, :, 4])
-    guessed = model.difference(a[0], m[0], horizon)
+    guessed = model.difference(now, m[0], horizon)
     whole["difference"] = arms.DIFFERENCE_WEIGHT * terms.prediction_term(guessed, changed)
-    whole["held"] = (size.sqrt() - 1.0).square()
+    if setting.get("each", False):
+        whole["held"] = (odd.trace() - len(odd) - torch.logdet(odd + LOG_FLOOR * one)) / 2.0
+    else:
+        whole["held"] = (size.sqrt() - 1.0).square()
 
     weight, parts = arms.REGULARISER_PER_FRAME * n, {"across": 0.0, "within": 0.0}
     regulariser = 0.0
-    for i, view in enumerate(a[:3]):
+    for i, view in enumerate(looks):
         value, both = terms.token_regulariser(view, seed + 100 * i, parts=True)
-        regulariser = regulariser + value / 3.0
-        parts = {key: parts[key] + float(both[key]) / 3.0 for key in parts}
+        regulariser = regulariser + value / len(looks)
+        parts = {key: parts[key] + float(both[key]) / len(looks) for key in parts}
     value, both = terms.token_regulariser(changed, seed + 300, parts=True)
     parts.update({f"difference_{key}": float(both[key]) for key in both})
 
+    counted = [ramped, steps, whole]
+    if not setting.get("on_motion", True):  # still reported
+        counted = [{key: value for key, value in part.items() if key not in ON_MOTION} for part in counted]
     stepping = 0.5 if setting["two_steps"] else 1.0  # so that S4 differs from S1 in how it steps and not in how much
-    total = terms.ramp(step, ramp_steps) * sum(ramped.values()) + stepping * sum(steps.values()) + sum(whole.values())
+    ramped_in, stepped, always = (sum(part.values()) for part in counted)
+    total = terms.ramp(step, ramp_steps) * ramped_in + stepping * stepped + always
     total = total + weight * (regulariser + value)
     numbers = {**ramped, **steps, **whole, "spread": size, "total": total}
+    if setting.get("each", False):  # deviations of the part of m that changes sign, in its two directions
+        least, most = torch.linalg.eigvalsh(odd.detach().cpu()).clamp_min(0.0).sqrt()
+        numbers.update(odd_least=least, odd_most=most)
     return total, {**{key: float(value.detach()) for key, value in numbers.items()}, **parts}

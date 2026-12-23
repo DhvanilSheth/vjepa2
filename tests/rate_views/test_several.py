@@ -8,9 +8,12 @@
 The runs themselves are stood in for; one test runs two real ones, short."""
 
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from app.rate_views import several, start, train
@@ -187,6 +190,64 @@ class RunningIt(unittest.TestCase):
                 self.assertEqual(pairs, ["1", "2", "4", "6"])
             self.assertTrue((several.start_folder(folder, "frame", 0) / "encoder.pt").exists())
             self.assertIsNone(several.headline_of(Path(folder) / "nothing"))
+
+
+
+class OneAtATime(unittest.TestCase):
+    def test_a_second_copy_starts_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            held = several.hold(folder)
+            failed, lines, seen = run(folder)
+            self.assertEqual((failed, seen), (1, []))
+            self.assertIn("another copy, or a run it began, is at work", lines[0])
+            self.assertIn(f"process {os.getpid()}", lines[0])
+            held.close()
+            failed, _, seen = run(folder)
+            self.assertEqual(failed, 0)
+            self.assertGreater(len(seen), 0)
+            with several.hold(folder):  # and it is let go at the end
+                pass
+
+    def test_a_run_left_behind_still_holds_the_folder(self):
+        """The command is stopped and the run it began is not: the runs were doubled that way on 2026-12-23."""
+        with tempfile.TemporaryDirectory() as folder:
+            lock = several.hold(folder)
+            waits = [sys.executable, "-c", "import sys; print('up', flush=True); sys.stdin.read()"]
+            run_of_it = subprocess.Popen(
+                waits, stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(lock.fileno(),)
+            )
+            run_of_it.stdout.readline()
+            lock.close()
+            self.assertIsNone(several.hold(folder))
+            run_of_it.communicate()
+            again = several.hold(folder)
+            self.assertIsNotNone(again)
+            again.close()
+
+    def test_the_command_hands_the_hold_to_its_runs(self):
+        """Through `main` as it is used: with no `go` of the test's own."""
+        given = []
+
+        def note(command, stdout, stderr, pass_fds=()):
+            given.append(tuple(pass_fds))
+            for fd in pass_fds:
+                os.fstat(fd)  # open while the run goes on
+            return subprocess.CompletedProcess(command, 1)
+
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(several.subprocess, "run", note):
+            several.main(["--set", "attribution", "--out", folder], log=lambda line: None)
+        self.assertEqual(len(given), 4)
+        self.assertTrue(all(len(fds) == 1 for fds in given))
+
+    def test_the_runs_are_given_the_hold(self):
+        with tempfile.TemporaryDirectory() as folder:
+            lock = several.hold(folder)
+            asks = [sys.executable, "-c", f"import os; os.fstat({lock.fileno()}); print('has it')"]
+            log = Path(folder) / "log"
+            self.assertEqual(several.in_a_process(asks, log, holding=(lock.fileno(),)), 0)
+            self.assertEqual(log.read_text(), "has it\n")
+            self.assertNotEqual(several.in_a_process(asks, log), 0)
+            lock.close()
 
 
 if __name__ == "__main__":

@@ -1252,6 +1252,21 @@ for an encoder without a teacher is not designed.
   before any of its results was seen (two of the released encoder's
   label-free ways need the rate of each clip). World models: nothing
   measured, so nothing said in the paper; a test is designed.
+- **The split repaired, 2026-12-23: built, predictions 73 to 80 and the
+  rule written, no arm run** (protocol §11, 2026-12-23; design, section 14).
+  Read from the reports of the 18 arms: m is **one** number in every arm
+  (1.00 to 1.02 of 8 directions). The repair, S8: the same frames with the
+  motion the other way (m changes sign), and told c times the gap (m becomes
+  m / c); two numbers, of which only the part that changes sign counts as
+  spread; the look from one frame alone. On tokens made by hand, where S1's
+  loss fails as on the server, m comes to 2.00 directions and a degree of 1.07 in
+  speed on three seeds; the later look is guessed no better than before. To
+  run: a leak test on the saved models (`whichway.py`, nothing trained) and S8
+  from the two starts (`several.py --set repair`). Four arms that ask which part
+  of the loss keeps motion are built and left for later. Three reviews before any
+  run changed the loss, the test and the rule. `several.py` now refuses a second
+  copy on the same folder, and `train.py` saves the model before it is read. A1
+  to A11 and S1 to S5 give the same numbers as before, to the last bit.
 - **A state split into look and motion, and a step in seconds,
   scored 2026-12-23: the state did not split** (protocol §11a; 18 arms in
   the rendered world with a flicker). Of predictions 47 to 56, 62 and 64

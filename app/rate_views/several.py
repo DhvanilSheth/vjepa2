@@ -32,6 +32,18 @@ SETS
               A start is used only if it passes gate W and the line of
               prediction 47.  `--starts` names the folder `gate.py` wrote
               them to; without it they are made.
+  repair      the split repaired (protocol 11, 2026-12-23): S8 from the same
+              starts, in the same world.
+  reference   S3 from random weights, to be read beside A8 and S1 of the split
+              set (same entry).  It says whether `keeps` has anything to ask.
+  keeps       which part of S3's loss keeps the motion that A8 does not: S3
+              without the terms on its motion part (S6), that with a later
+              view of one frame (S9), and A8 with one of two (A12), all from
+              random weights.  Run only if S3 holds more than A8.
+
+One copy at a time works on a folder: a second one stops at once and says who
+holds it.  The hold is on while the command or any run it began is alive, also
+when the command itself was stopped and its runs were not.
 
 After the table, the same runs pair by pair: sensitivity and share of the
 readout fitted at each pair of frames; and for the split set what the parts
@@ -39,11 +51,14 @@ of each state hold.
 """
 
 import argparse
+import fcntl
 import json
+import os
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 SEEDS = (0, 1)
@@ -65,6 +80,21 @@ SETS = {
         # chosen by gate W on seed 100 and passed by seeds 0 and 1 (protocol 11a, 2026-12-22)
         "world": {"flicker": (0.5, 0.0625), "hold": 2.0, "steps": 2000},
     },
+}
+SETS["repair"] = {
+    "starts": SETS["split"]["starts"],
+    "runs": [("frame", "S8", seed, True) for seed in SEEDS],
+    "world": SETS["split"]["world"],
+}
+SETS["reference"] = {
+    "starts": [],
+    "runs": [("frame", "S3", seed, False) for seed in SEEDS],
+    "world": SETS["split"]["world"],
+}
+SETS["keeps"] = {
+    "starts": [],
+    "runs": [("frame", arm, seed, False) for arm in ("S6", "S9", "A12") for seed in SEEDS],
+    "world": SETS["split"]["world"],
 }
 START_LINE = "share 0.8 to 1.3 and sensitivity 0.5 or more"
 SPLIT_LINE = "gate W, share 0.7 to 1.3 and sensitivity 0.5 or more"
@@ -163,9 +193,24 @@ def parts_of(name, report):
     return f"{name:<24} " + ("a state in one part" if short is None else state.format_headline(short))
 
 
-def in_a_process(command, log_path):
+def in_a_process(command, log_path, holding=()):
+    """`holding`: files the run keeps open too, so that a lock on one outlives this process."""
     with open(log_path, "w") as log:
-        return subprocess.run(command, stdout=log, stderr=subprocess.STDOUT).returncode
+        return subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, pass_fds=holding).returncode
+
+
+def hold(out):
+    """The open file whose lock says a copy is at work on `out`, or None if there is one already."""
+    lock = open(Path(out) / "several.lock", "a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        return None
+    lock.truncate(0)
+    lock.write(f"process {os.getpid()}, begun {time.strftime('%Y-%m-%d %H:%M:%S')}")
+    lock.flush()
+    return lock
 
 
 def row(name, short):
@@ -184,21 +229,32 @@ def row(name, short):
     )
 
 
-def main(argv=None, go=in_a_process, log=print):
+def main(argv=None, go=None, log=print):
     parser = argparse.ArgumentParser(description="a named set of stage A runs")
     parser.add_argument("--set", required=True, choices=sorted(SETS), dest="which")
     parser.add_argument("--out", required=True)
     parser.add_argument("--at-once", type=int, default=2, help="runs going at one time")
-    parser.add_argument("--starts", default=None, help="the folder that holds the starts, if not --out (split set)")
+    parser.add_argument("--starts", default=None, help="the folder of the starts, if not --out (flickering sets)")
     args = parser.parse_args(argv)
     if args.at_once < 1:
         parser.error("--at-once is 1 or more")
     chosen, out = SETS[args.which], Path(args.out)
     world = chosen.get("world")
     if args.starts is not None and world is None:
-        parser.error("--starts is for the split set")
+        parser.error("--starts is for the sets in the world that flickers")
     starts = Path(args.starts or out)
     (out / "logs").mkdir(parents=True, exist_ok=True)
+    lock = hold(out)
+    if lock is None:
+        who = (out / "several.lock").read_text()
+        log(f"another copy, or a run it began, is at work on {out} (it was {who}); nothing was started")
+        return 1
+    with lock:
+        return _run_all(args, chosen, out, starts, go or partial(in_a_process, holding=(lock.fileno(),)), log)
+
+
+def _run_all(args, chosen, out, starts, go, log):
+    world = chosen.get("world")
 
     def one(name, folder, command):
         if headline_of(folder) is not None:

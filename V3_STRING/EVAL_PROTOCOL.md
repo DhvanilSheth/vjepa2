@@ -4208,6 +4208,156 @@ undecided or given as found. No wrong cause was named; the rule is slow to
 say "the move". The run has 80 test scenes. 37 tests, 80 planted faults, all
 caught.
 
+### 2026-12-23: the split repaired, and a test of where the step learns the motion, with predictions before any run
+
+The 18 arms of the split gave no split (§11a, 2026-12-23). Their reports
+were then read further (server, the same runs): **m uses 1.00 to 1.02 of its
+8 directions in every arm**. It is one number, mostly "it moves" and how
+fast. An outside review had said that one spread for all of m allows this,
+and it does. Design, sections 13 and 14.
+
+**1. The leak test** (`python -m app.rate_views.whichway`), on the saved
+models, nothing trained. A scene has three twins that are the same picture at
+the anchor frame, flicker and all, and move otherwise: every velocity
+*reversed*, every velocity *turned* by 90 degrees, every *speed* s made
+8 x 96 / s. The step gets the look of one and the motion part of the other,
+and what it says will be seen is held against what is seen in both. *From the
+look* is 1 if the motion is taken from a and 0 if from m. *Could* is what the
+model's own look of the later moment gives, the most a step can reach;
+*reaches* is the share of that which the step gives when both parts agree.
+*From the look* is given only where the step follows the true difference with
+an interval above 0 and reaches 0.05 of what it could. Over the horizons 1/16,
+1/8 and 1/4 s together, 600 scenes, from 4 frames between the two shown. On
+states made by hand it reads 1.00, 0.00 and 0.50 for a way held in a, in m and
+half in each; 0, 0 and 1 for the three twins when m holds the way and a the
+speed; and gives nothing for a step that knows no motion.
+
+**2. The repair, S8** (`split.py`; from the starts of gate W, seeds 0 and 1).
+S3 with these changes:
+- *back:* a view of the same anchor frame with the frame a gap after it in the
+  place of the one before, told as the drawn view is. All motion is then the
+  other way at the same picture: m has to change sign and a has to stay.
+- *clock:* the drawn view's two frames told a gap c times theirs. They are the
+  frames of a scene c times slower at that gap: m has to become m / c and a has
+  to stay.
+- *each:* m has two numbers, weighed by the mean square C of the part of m
+  that does change sign, and that part is held to a spread of 1 in each number
+  and to no correlation between the two, by (trace C - 2 - log det C) / 2.
+- *alone:* the look of the state is that of the anchor frame shown by itself,
+  so it holds no motion whatever the weights, and the step aims at the look of
+  the later frame by itself.
+- There is no still view: rest follows from the change of sign.
+
+S7 is S8 without *alone*. It is built and not run: on the bench its look keeps
+the speed (R² 0.89 on its logarithm).
+
+**Seen before this was written.** Tokens made by hand that hold the look, the
+way and the logarithm of the speed, a small network for the encoder, no
+pictures, the loss of the arms but for the difference term (design, section
+14). S1's loss fails there as on the server. S8's: 2.00, 1.99 and 1.99
+directions on three seeds at 2,500 updates, velocity read from m with R² 0.98,
+degree 1.07 to 1.08, m at still patches 0.02 to 0.03 of moving ones. An earlier
+S8 without *clock*, and with a plain covariance for C, held 2.00 directions on
+one seed and stayed at one direction and a "moving" flag on another; and where
+it did not, m held the way and hardly how fast (degree 0.06 to 0.45). These
+runs held the spread by (sqrt C - 1)^2, which has a bound. With it and a floor
+under C of 0.01 in place of 0.0001 m fell to one number on both seeds; with the
+log det it does not (1.99 and 2.00, 156 updates), so that is what is run. S8 as it
+is run, on the bench with a LayerNorm at the end of the encoder: 2.00
+directions and a degree of 1.05 and 1.07 on two seeds at 1,500 updates, and the
+later look guessed badly there (1.28 and 1.13, where 1.40 is what one gets by
+saying that nothing changes). **The
+later look is guessed no better than with S1's loss** (0.90 to 0.95 against
+0.84 at 1,500). The first text of this entry was reviewed twice, before any
+run, and the arms, the test and the rule were changed after it; a third review
+gave the log det.
+
+**Predictions.** On both seeds, or not met. The odds are my own.
+
+73. **The leak, on the trained models.** S1 from the start, twin *reversed*,
+    horizons together: the interval of *from the look* lies above 0.75. (Near
+    5 in 10; that the step reaches too little for it to be given is a real
+    chance.)
+74. **m has two directions.** Rank of m (participation ratio, moving patches,
+    4 frames) 1.6 or more of 2. (Near 7 in 10. A check that training did what
+    the loss asks, and no more.)
+75. **m is free of the gap and says which way.** The line of 49: vector share
+    within ±0.2 at all four gaps, readable, both directions 0.5 or more, and
+    where the present test can be read on m its share within ±0.2 too. (Near
+    5 in 10.)
+76. **m holds no look.** Colour R² 0.2 or less, look swap 0.3 or less at every
+    gap. (Near 7 in 10.)
+77. **The step uses it.** For the twin *reversed*, *from the look* is given and
+    *reaches* is half or more of S1's. (Near 5 in 10: the step is the weak part on
+    the bench. That the motion then comes from m is so by construction and is
+    no finding.)
+78. **Still points are at zero without a still view.** The line of 53, under
+    0.3 at every gap. (Near 7 in 10; S3 failed it.)
+79. **Motion is kept.** Mean sensitivity of the tokens, present test, within
+    0.10 of the start's (the line of 51); **or** m meets 75 and 80. The present
+    test cannot see a velocity held as such, so a token that gave up the
+    logarithm of the speed for the velocity itself would fail the first half
+    for doing what is asked. (Near 7 in 10.)
+80. **m is linear in speed.** Degree 0.8 to 1.2 at all four gaps, the line of
+    64. (Near 5 in 10.)
+
+**A stop, so that no time is wasted.** The log gives `odd_least`, the deviation
+of the part of m that changes sign in its weakest direction, asked to be 1. On
+the laptop, with pictures and flicker, it began at 0.06 from random weights, 0.02
+from a start of 5 updates and 0.14 from one of 300, and was 0.77 or more after 60
+updates in all of them. If it is under 0.5 on either seed, as the log gives it for the
+updates 401 to 500, both runs are stopped, nothing of them is read, and the
+design goes back to review.
+
+**The rule, fixed now.**
+- **73:** interval above 0.75, "the step of the trained S1 takes the way from
+  the look"; below 0.25, "from the motion part"; else "both are used". Not
+  given: the cause named in the design, section 12, is not shown. In every
+  case the repair is judged by its own lines.
+- **74 to 76, 78 and 79 hold:** "in a rendered world the state splits into a
+  look and a motion that says which way, with no teacher and no label". With
+  80 as well "and how fast", and it is called a velocity. It is said each time
+  that the look holds no motion by construction.
+- **74 or 75 fails on either seed:** no split is claimed, the step test is
+  not built on it, and the design goes back to review.
+- **76 or 78 fails:** m holds more than motion. It is not called a split.
+- **77 fails and the rest hold:** the state is split and the step does not use
+  it. That is said, and the step is mended before the step test.
+- **79 fails:** nothing goes further, whatever else holds: what is kept
+  apart has to be kept first.
+- **Nothing goes to LeVJEPA** from here without a new decision, and not
+  before a reading says why the share of D9 stops at 0.3 (the rendered world
+  does not show that). Nothing enters the present paper.
+
+**Also read, and not judged.** The leak test on S8 with both parts taken from
+the one token that saw two frames (`whichway_one_token.json`): whether a stream
+could do without a pass over each frame alone. The step was not trained on that
+look. And what the terms on views cannot tell from a velocity, a velocity
+turned or scaled by what is on the patch, or its angle bent: look swap, gain
+and directions of m (75, 76) are where it would show.
+
+**Where each is read.** `whichway.json`: 73 `reversed.all.from_look`, 77
+`reversed.all.reaches`. `report.json`: 74 `state_headline.rank_m`, 75
+`vector_share`, `vector_readable`, `directions`, `present_share`, 76 `colour_m`
+and `look_swap`, 78 `still`, 80 `degree`, all of `state_headline`; 79 the mean
+of `reading.readout.*.sensitivity.value` against the same of the start.
+
+**Limits.** Steady rigid motion, one small network, two seeds. The back view
+takes motion to be steady over a gap on either side of the anchor; here it is
+exact, on video it is not. S8's flicker is drawn at six times a scene and not
+five, so its scenes are not those of S1 to S5, draw for draw. The readings of a
+(`state.py`) are of the look read from the token of two frames, which is not
+the look S8's step uses; they are given and not judged. How long S8 and the
+leak test take on the server is not measured.
+
+**Built and not run: which part of S3's loss keeps motion.** From random weights
+S1 holds more motion than A8 (0.57 and 0.57 against 0.35 and 0.32). S6 is S3
+without the terms on m itself, S9 is S6 with a later view of one frame, A12 is
+A8 with a later view of two (`several.py`, sets `reference` and `keeps`). No
+decision above rests on them. Their predictions are written if it is decided
+to run them, and S3 from random weights comes first: if it does not hold more
+than A8 there is nothing to ask.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -7640,6 +7790,13 @@ fault. Taken is the one against us, which is also how 51 is worded.
   against 0.35 and 0.32), on both seeds. Not predicted.
 - Two steps of h/2 miss one step of h by 0.27 and 0.28 of the size of the
   step in S1, and by 0.23 and 0.21 in S4, which trains on two.
+
+**Read further from the same reports, the same day.** m uses 1.00 to 1.02 of
+its 8 directions in every arm, so it is one number. The number 1 is read from
+it with 0.97 to 1.00 in S1, S3, S4 and S5 from the starts and with 0.81 and
+0.89 in S2: it is close to "it moves" (from random weights S1 gives 0.09 and
+0.75). a uses 9.6 to 13.1 of 32. What follows from this is in
+§11, 2026-12-23.
 
 **The runs.** A second copy of the command was started by mistake while S2
 ran and was stopped after about 47 minutes; it had written no report. S2 took

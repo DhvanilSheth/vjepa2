@@ -41,6 +41,11 @@ A10 and A11 are the two other combinations, so that the form of the term
 and what it is added to can be told apart: A10 is A1 with "shown", A11 the
 baseline with "horizon" (its later frame is a whole number of the input's
 gaps on and its predictor is told that count, as the baseline's own).
+
+A12 is A8 with one thing of the arms of `split.py`, which hold more motion than
+A8 from random weights (protocol 11, 2026-12-23): its later view is a moment
+too, two frames at the reference gap, the second a horizon after the moment,
+so that the token aimed at can hold motion.
 """
 
 import math
@@ -60,7 +65,8 @@ DIFFERENCE_WEIGHT = 1.0  # weight of the difference term, as the prediction term
 # timed: the encoder is told the times of its frames.  rate, prediction: weights of terms 1 and 2.
 # horizon: what the predictor is told, "seconds" or "steps" (a count of the input's own gaps).
 # stop_gradient: targets detached.  within_frame: the second part of the regulariser.
-# difference (A8 to A11 only): which two frames the difference term is over, "horizon" or "shown".
+# difference (A8 to A12 only): which two frames the difference term is over, "horizon" or "shown".
+# later (A12): "moment", the later view has the frame a reference gap before it too.
 ARMS = {
     "A1": dict(timed=True, rate=1.0, prediction=1.0, horizon="seconds", stop_gradient=False, within_frame=True),
     "A2": dict(timed=False, rate=1.0, prediction=1.0, horizon="seconds", stop_gradient=False, within_frame=True),
@@ -74,6 +80,7 @@ ARMS["A8"] = dict(ARMS["A1"], difference="horizon")
 ARMS["A9"] = dict(ARMS["A5"], difference="shown")
 ARMS["A10"] = dict(ARMS["A1"], difference="shown")
 ARMS["A11"] = dict(ARMS["A5"], difference="horizon")
+ARMS["A12"] = dict(ARMS["A8"], later="moment")
 PURPOSE = {
     "A1": "all three terms, the clock given",
     "A2": "all three terms, no clock",
@@ -86,6 +93,7 @@ PURPOSE = {
     "A9": "the baseline and a difference term over the frames shown, its predictor told nothing",
     "A10": "A1 and a difference term over the frames shown, its predictor told nothing",
     "A11": "the baseline and a difference term over its own horizon, its predictor told the count of gaps",
+    "A12": "A8 with a later view of two frames",
 }
 
 
@@ -137,16 +145,22 @@ def moment_times(kind, gap):
     return torch.stack([-gap, zero], dim=1) if kind == "frame" else torch.stack([zero, gap], dim=1)
 
 
-def later_times(kind, at):
+def later_times(kind, at, moment=False):
     """Times of the clip that shows the single frame at time `at` [n]: one
-    frame for a token per frame, the frame twice for tokens of two frames."""
+    frame for a token per frame, the frame twice for tokens of two frames.
+    With `moment` (A12) the frame a reference gap before it comes first."""
+    if moment:
+        if kind != "frame":
+            raise ValueError("a later view of two frames is built for a token per frame only")
+        return torch.stack([at - REFERENCE_GAP, at], dim=1)
     return at[:, None] if kind == "frame" else torch.stack([at, at], dim=1)
 
 
-def times_shown(kind, gap, later_at):
+def times_shown(kind, gap, later_at, moment=False):
     """[n, K] every time a frame of one update is drawn at, for `world.draw_flicker`."""
     reference = torch.full_like(gap, REFERENCE_GAP)
-    return torch.cat([moment_times(kind, gap), moment_times(kind, reference), later_times(kind, later_at)], dim=1)
+    shown = [moment_times(kind, gap), moment_times(kind, reference), later_times(kind, later_at, moment)]
+    return torch.cat(shown, dim=1)
 
 
 def draw(arm, kind, n, generator):
@@ -179,7 +193,7 @@ def difference_frames(kind, over, drawn_clip, later_clip):
     second."""
     if over == "shown":
         return drawn_clip[:, :, 0], drawn_clip[:, :, 1]
-    return drawn_clip[:, :, 1 if kind == "frame" else 0], later_clip[:, :, 0]
+    return drawn_clip[:, :, 1 if kind == "frame" else 0], later_clip[:, :, -1]
 
 
 def step_loss(model, arm, scenes, gap, told, later_at, step, ramp_steps, device, seed):
@@ -194,7 +208,7 @@ def step_loss(model, arm, scenes, gap, told, later_at, step, ramp_steps, device,
     drawn_clip, drawn = shown(moment_times(kind, gap), **({"every_step": True} if over == "shown" else {}))
     every_step, drawn = drawn, drawn[:, -model.tokens_per_step :]
     _, reference = shown(moment_times(kind, torch.full_like(gap, REFERENCE_GAP)))
-    later_clip, later = shown(later_times(kind, later_at))
+    later_clip, later = shown(later_times(kind, later_at, setting.get("later") == "moment"))
     stop = setting["stop_gradient"]
     rate = terms.rate_term(drawn, reference, stop)
     prediction = terms.prediction_term(model.predictor(drawn, told.to(device)), later, stop)

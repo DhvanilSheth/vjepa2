@@ -530,3 +530,137 @@ may use a as what is moved and not to say where to, for example a shift of the
 look set by m·h alone. The step test needs a network that learns to move
 content as well, or gate T will fail; how well one does in the updates given
 is to be measured first.
+
+## 13. The review of the result (2026-12-23), point by point
+
+An outside review of section 12, the code and the scores. It could not open
+the two entries on stage D and says so. Each claim was read in the code or
+measured before it was taken; states made by hand as in section 12, one seed,
+no encoder, no flicker. What was built on it is section 14.
+
+**The step it proposes, given the true velocity.** A patch's token is spread
+over the cells around where it lands, by a Gaussian, with the same weight for
+every number of the token. Nothing is trained:
+
+| | error of the later look |
+|---|---|
+| its best width, as proposed | 0.90 |
+| its best width, shrunk as well as can be by horizon, size of the move and weight received (fitted on the scenes read) | 0.73 |
+| today's F, trained, not told the way at all | 0.72 |
+| today's F, trained, velocity in m | 0.62 |
+
+So it cannot carry this look: a token holds what is where inside 8 x 8 pixels,
+and a move of 3 pixels is another token and not a share of two. The line the
+review sets for it, under 0.45, is out of its reach. At the width it names for
+the end, 0.55 patches, it also changes a scene in which nothing moves by 0.23.
+
+**A step that can.** As theirs, but how much of each number goes into each
+other number is also set by where the cell lies from where the patch lands,
+and by nothing else: linear in a, the way and the distance from m h alone,
+zero at h = 0 by subtraction (`carry`, 24 fixed matrices, weights smooth in
+the distance).
+
+| Where the velocity is | today's F, 2,500 updates | this step, 750 | 1,500 |
+|---|---|---|---|
+| m holds it | 0.62 | **0.49** | **0.45** |
+| how fast in m, the way hidden in a | 0.64 | **0.76** | not run on |
+| how fast in m, the way nowhere | 0.72 | 0.76 | not run on |
+| how fast in m, the change per second of the look in a | not run | 0.74 | not run on |
+| the same, with the review's fade (each number by itself) | | 0.74 | not run on |
+
+It uses the way from the start (0.56 at 375 updates) and gives nothing for a
+way hidden in a. It was begun at the right scale between m and patches; whether
+it finds that scale, and whether it works from random weights, is not known.
+
+| Said | Found | Done |
+|---|---|---|
+| The difference term's network has the same leak | right: 0.63 with the way in a, 0.72 with it nowhere | to be closed together with F |
+| It is worse than F's, for want of a subtraction at h = 0 | no: 0.63 there and 0.64 in F | - |
+| F learns the way late, so m can lose it early | the first half right (section 12); the second is likely and not shown | read from the runs: the weights at the start and the end are saved, those between are not |
+| One total spread lets m fall to one number | **right**: read from the reports the same day, m uses 1.00 to 1.02 of its 8 directions in every arm | section 14 |
+| Hold two numbers of m at a spread of 1 each **and** let the shift be m h itself | the two contradict each other: the true velocity has a spread of 3.3 patches a second here | a scale has to be learned between them |
+| The faster patch is in front | no: in a quarter of the scenes with an object it is slower than its ground, and on video with a moving camera | not taken |
+| A fade for each number by itself closes what a rate in a can give | hardly: 0.74 with it, 0.74 without | not needed yet; the leak is small beside the other |
+| 62 showed that a plain still view does as well | on one seed; on the other it left twice as much. It failed as a prediction | the rule stands, the claim is not made |
+| Show the leak on the trained S1 by giving F the look of (s, s) told 0 s | S1 never saw that view, so any harm could be its strangeness | instead: the same scene with every velocity turned round has the same anchor frame; give F the a of one and the m of the other and see which of the two later frames it predicts |
+| S3 differs from A8 in three things | more: its step also begins from "nothing changes", and it **still has A8's plain rate term, on a** | a fifth arm |
+| S3 does better than A8 on both seeds | clearly on one (0.86 against 0.84, 0.87 against 0.67); from random weights S1 does on both | more seeds, random weights first |
+| Whatever single term gives that is to be put on LeVJEPA at once | what S3 gains is motion kept. D9 already keeps it (0.70 against 0.73); what it lacks is a share below 0.3, which A8 reaches in the rendered world | not before a reading says why D9's share stops |
+
+## 14. The repair (2026-12-23): built, not run
+
+Two faults to mend: m fell to one number, and the look kept the way.
+
+**A bench first.** Tokens made by hand that hold a look, the way, the
+logarithm of the speed, a "moving" number and a flicker, as the tokens of the
+starts do; a small network on them for an encoder that goes on learning; the
+two linear maps, the step and the loss of the arms, but for the difference
+term. No pictures. S1's loss fails on it as it did on the server, so a repair
+can be tried there in minutes. m is read at moving patches; its degree is the
+power of the speed its size goes with, 1 for a velocity.
+
+| Loss | seeds, updates | directions of m | degree | way from the look |
+|---|---|---|---|---|
+| S1 | 1, 1,500 | 1.14 | not read | 0.58 |
+| look of one frame alone, m of 2 that must each vary | 1, 750 | 1.06 | not read | not read |
+| back view, m of 8 with one spread | 1, 1,000 | 1.06 | not read | 0.07 |
+| back view, m of 2 that must each vary, look alone | seed 0 of 2, 1,000 | 2.00 | 0.31 | 0.00 |
+| the same, no still view | seed 1 of 2, 500 | **stuck**: a flag and one number | not read | 0.00 |
+| the same, spread of the part that changes sign | seed 1, 750 | 2.00 | 0.22 | 0.00 |
+| **the same and the told gap: S8** | **3, 2,500** | **2.00, 1.99, 1.99** | **1.08, 1.07, 1.07** | **0.00** |
+| S8 with 0.01 and not 0.0001 added to C | 2, 312 | **1.00, 1.00** | 0.03, 0.08 | 0.00 |
+| S7, S8 without the look alone | 1, 750 | 2.00 | 0.37 | 0.06 |
+
+- **Numbers that must each vary are not enough.** One of the two became a
+  "moving" flag, which varies, agrees and is easy to foretell.
+- **The back view alone is not enough** either: one odd number is left.
+- **Both, with a plain covariance, can stay stuck.** A flag still has a spread
+  and is paid for it. So only the part of m that changes sign counts.
+- **None of these asks how fast.** A bare direction meets every one of them. The
+  told gap does: the same two frames told c times the gap are a scene c times
+  slower. Found by the review of this section; without it the degree on
+  the bench was 0.06 to 0.45.
+- **The floor under C was not harmless.** It was raised to 0.01 for safety while
+  building, and a number of m that shrinks then pays less in every term: m
+  fell to one. `held` was (sqrt C - 1)^2 then, which asks 0.5 at most of a number
+  that dies. A third review showed on paper that a dead number is then always
+  a place to rest, and gave (trace C - 2 - log det C) / 2, which grows without
+  bound. With the floor at 0.01 it keeps two directions on both seeds where the
+  other falls to one. It is what S8 has now; the rows above were made with the
+  other. The floor is back at 0.0001.
+- **S7's look keeps the speed** (R² 0.89 on its logarithm), which the reversed
+  twin of the leak test cannot see. Hence S8 only, and three twins.
+- The step is **not** better for it: it guesses the later look as well as
+  S1's loss and no better (error 0.90 to 0.95 against 0.84). What a part holds is
+  mended, not how well the step works. A step that carries content by m h gave
+  0.94 at 1,500 updates, costs twice as much, and is left for the step test.
+
+**Why these views.** Each shows a pair of frames for which the true velocity is
+known relative to the drawn one, with no label: the same, its opposite, a c-th
+of it. Agreement, change of sign and scaling with the clock together leave m
+little to be but a velocity. The back view needs the frame after the anchor in
+training only, and is as true on video as motion is steady over the gap.
+
+**What the bench cannot say.** Its tokens were made to hold what is needed; a
+real encoder may not get there. Nothing here is a result.
+
+**What three reviews found (2026-12-23), before any run.**
+
+| Found | Done |
+|---|---|
+| Nothing in the loss holds how fast | the told gap |
+| One seed on the bench stuck at a flag | the spread is of the part that changes sign |
+| S7 could pass while its look keeps the speed | S7 not run; twins at another speed and turned |
+| The leak test's line was in absolute terms where a step can reach only what its look holds | held against that |
+| The present test cannot see a velocity, so "motion is kept" could fail for a success | the line has a second half |
+| The rule contradicted itself in two places and left five outcomes open | rewritten |
+| A13, A8 with a predictor of the change, is not the step of the split arms | dropped; S9 in its place |
+| That part feeds no decision | built, not run |
+| A reading that fails after training loses the model (older than this change) | the model is saved first |
+| Three faults planted by the reviewer went unseen by the tests | three tests more |
+| (Third review, of the code as above) `held` has a bound, so a number of m may die | the log det. From random weights and from two starts m came up by itself under either, 0.02 at the lowest: the errors fall too, which the argument on paper holds fixed |
+| (Third) The told gaps ask for a wide range, and the encoder ends in a LayerNorm | tried on the bench with one, and with gaps within 4 times: no difference (degree 0.58 and 0.58 at 500 updates); left as it is |
+| (Third) *From the look* is 0 for S8 whatever it learned | so the protocol said; the code says it too |
+| (Third) One token for both parts is claimed and not read | read beside, not judged |
+| (Third) A single frame told a time could give it away | it cannot: the encoder is told times apart only, and gives the same tokens |
+| No wrong index, sign, term or gradient in the new arms; A1 to A11 and S1 to S5 the same to the last bit | - |

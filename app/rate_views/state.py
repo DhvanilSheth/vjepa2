@@ -6,7 +6,7 @@
 
 """What the parts of a state hold: the readings of section 5 of
 V3_STRING/STATE_AND_STEP_DESIGN.md, on the look `a` and the motion `m` of the
-arms S1 to S5 (`split.py`) and, for comparison, on the tokens of any arm.
+arms of `split.py` and, for comparison, on the tokens of any arm.
 
 The scenes, rows and flicker are drawn as `gate.measure` draws them, from a
 seed no model trains on: up to four moving patches and four still ones of
@@ -41,7 +41,9 @@ And for the step:
              square of their distance over that of the step itself, from the
              state at 4 frames, for each of `HORIZONS` and the mean of them:
              of a, of m, and of both, each over its own spread and with an
-             equal say, as in the loss.
+             equal say, as in the loss.  In S8 it begins from the look of the
+             frame alone, as its step was trained to.  The other readings of a
+             are of the look in the token of the two frames in every arm.
 """
 
 import numpy as np
@@ -52,6 +54,16 @@ from evals.input_format_study import pointtrack
 
 HORIZONS = (0.125, 0.25, 0.5, 1.0)  # seconds, of the reading of the step
 STEP_FROM = 4  # frames between the two shown, for the state the step is taken from
+
+
+def _of_one_frame(model, scenes, device, batch=200):
+    """The tokens [n, P, D] of every scene's anchor frame shown by itself."""
+    n, out = len(scenes["radius"]), []
+    for start in range(0, n, batch):
+        part = world.take(scenes, slice(start, start + batch))
+        zero = torch.zeros(len(part["radius"]), 1)
+        out.append(model.features(world.render(part, zero).to(device), zero.to(device)).float().cpu())
+    return torch.cat(out)
 
 
 def collect(model, flicker, device, n_scenes, per_scene, seed):
@@ -74,9 +86,11 @@ def collect(model, flicker, device, n_scenes, per_scene, seed):
         tokens, other = (
             {gap: readings._encode(model, kind, s, gap, gap, device) for gap in readings.PAIRS} for s in (scenes, twin)
         )
+        alone = _of_one_frame(model, scenes, device) if getattr(model, "alone", False) else None
     model.train(was_training)
     return {
         "tokens": tokens,
+        "alone": alone,
         "other": {gap: value[scene, place] for gap, value in other.items()},
         "moving": (scene, place),
         "still": (quiet, quiet_place),
@@ -140,12 +154,15 @@ def gain_on(x, found):
     return out
 
 
-def two_steps(model, tokens, device, batch=200):
-    """{seconds: {"a", "m", "both"}, "mean": the same}, distance over size; tokens [n, P, D] at `STEP_FROM` frames."""
+def two_steps(model, tokens, device, batch=200, alone=None):
+    """{seconds: {"a", "m", "both"}, "mean": the same}, distance over size; tokens [n, P, D] at `STEP_FROM` frames.
+    `alone`: the tokens the look is taken from, if not those."""
     out = {}
     with torch.no_grad():
         a, m = (torch.cat(part) for part in zip(*(model.split(t.to(device)) for t in tokens.split(batch))))
-        spreads = [float(split.spread(part)) for part in (a, m)]
+        if alone is not None:
+            a = torch.cat([model.split(t.to(device))[0] for t in alone.split(batch)])
+        spreads = [np.float64(split.spread(part)) for part in (a, m)]  # one of 0 then gives no number, and no error
 
         def step(state, seconds):
             parts = zip(state[0].split(batch), state[1].split(batch))
@@ -153,7 +170,7 @@ def two_steps(model, tokens, device, batch=200):
             return tuple(torch.cat(part) for part in zip(*moved))
 
         def apart(one, other):
-            each = [float((x - y).square().mean()) / spread for x, y, spread in zip(one, other, spreads)]
+            each = [float((x - y).square().mean()) / v for x, y, v in zip(one, other, spreads)]
             return np.sqrt([*each, sum(each) / 2.0])
 
         for seconds in HORIZONS:
@@ -192,7 +209,7 @@ def read(model, flicker=None, device="cpu", n_scenes=600, per_scene=4, n_boot=50
         }
         out["m"]["constant"] = constant(m[4])
         out["m"]["gain_on"] = gain_on(m, found)
-        out["two_steps"] = two_steps(model, found["tokens"][STEP_FROM], device)
+        out["two_steps"] = two_steps(model, found["tokens"][STEP_FROM], device, alone=found["alone"])
     return out
 
 
@@ -221,6 +238,7 @@ def headline(report):
         "degree": _span(r["degree"]["value"] for r in fitted),
         "directions": _span(r["directions"]["value"] for r in fitted),
         "present_share": _span(r["share"]["value"] for r in seen) if seen else "nowhere readable",
+        "rank_m": _given(m["rank"]),
         "colour_m": _given(m["colour"]),
         "colour_a": _given(a["colour"]),
         "look_swap": _span(r["value"] for r in m["swapped"].values()),
@@ -239,11 +257,12 @@ def format_headline(short):
         return "not given" if value is None else f"{value[0]:+.2f} to {value[1]:+.2f}"
 
     def one(key):
-        return "not given" if short[key] is None else f"{short[key]:.2f}"
+        return "not given" if short.get(key) is None else f"{short[key]:.2f}"  # older reports have no rank_m
 
     return (
         f"motion part: vector share {span('vector_share')} (readable: {'yes' if short['vector_readable'] else 'no'})  "
-        f"degree {span('degree')}  directions {span('directions')}  present share {span('present_share')}  "
+        f"rank {one('rank_m')}  degree {span('degree')}  directions {span('directions')}  "
+        f"present share {span('present_share')}  "
         f"still over moving {span('still')}  look swap {span('look_swap')}  colour R2 {one('colour_m')}   "
         f"look part: colour R2 {one('colour_a')}  speed {span('speed_in_a')}  "
         f"velocity {span('velocity_in_a')}   "
