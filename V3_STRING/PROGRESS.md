@@ -1298,8 +1298,16 @@ for an encoder without a teacher is not designed.
   and 50 were changed for it before any arm exists. With the new options
   off, starts, arms and readings are the same numbers as before.
 - **Is the clock followed less on small moves when the move is exact?
-  2026-12-22: built, predictions 65 to 71 written, not run** (`run
-  clockcurve`; protocol §11, evening). Still images moved by an exact
+  Scored 2026-12-23: the two runs of `w14` differ, so by the rule no cause
+  is named and "we do not know its cause" stays** (`run clockcurve`;
+  protocol §11, evening and night, and §11a). The weak response is there on
+  exact, steady motion too (0.40 and 0.45 at 1 px, 0.96 to 1.20 at 4 and
+  8). Under the readout of 1 frame a small move is itself answered as
+  weakly (ratio 1.02 and 1.14); under those of 4 and 6 frames the clock is
+  followed a little less than the move (0.80 to 0.91), which at epoch 90
+  touches the line. 65 to 68 and 71 met, 69 and 70 failed, 72 not decided.
+  Paper: one sentence in the main text, a paragraph and a table in the
+  supplement. What it was: Still images moved by an exact
   number of pixels, told 1 to 6 frames. It separates a clock that is not
   followed on small moves from a readout that answers little to small moves
   however they come about, by dividing the clock's effect by what the same

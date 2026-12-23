@@ -7505,6 +7505,56 @@ holds, and prediction 47 is met** on both seeds.
 
 Next: step 2 of the design (arms S1 to S5 and their readings). No arm exists.
 
+### Is the clock followed less on small moves when the move is exact, scored 2026-12-23 (server, commit `689b596`, `run clockcurve`; three encoders, all at exit 0)
+
+The rule: §11, 2026-12-22, evening and night. "Response" is the clock's
+effect over the readout's sensitivity, as in the real test; "same change"
+is the clock's effect over that of the same change made to the move, 1 for
+any code of speed. 80 test scenes, 1 px moves, readouts of k = 1, 2, 4, 6
+frames.
+
+| 1 px | response | same change | rise, k = 1 | verdict |
+|---|---|---|---|---|
+| **`w14`, epoch 90, picture** | 0.40, 0.58, 0.73, 0.81 | 1.02, 0.83, 0.80, 0.85 | +0.66 | **as found** (k = 4: 0.80 [0.78, 0.81] holds the line) |
+| **`w14`, seed 1239, picture** | 0.45, 0.60, 0.78, 0.89 | 1.14, 0.86, 0.84, 0.91 | +0.65 | **the move** |
+| `w9`, picture | 0.19, 0.19, 0.19, 0.18 | 0.65, 0.30, 0.22, 0.19 | −0.01 | not here |
+| `w14`, epoch 90, object | 0.36, 0.49, 0.66, 0.76 | 1.23, 0.75, 0.74, 0.79 | +0.64 | the clock |
+| `w14`, seed 1239, object | 0.47, 0.58, 0.74, 0.85 | 1.57, 0.85, 0.81, 0.87 | +0.60 | as found |
+| `w9`, object | 0.18, 0.18, 0.18, 0.17 | 1.07, 0.31, 0.20, 0.17 | 0.00 | not here |
+
+**By the rule: the two runs of `w14` differ, so it is given as found and "we
+do not know its cause" stays in the paper.** No claim is touched and no
+training follows.
+
+**Predictions.** 65 met (mean response 0.76 to 0.87 and 0.81 to 0.97 for the
+two runs, 0.17 to 0.19 for `w9`). 66 met (lowest sensitivity 0.91). 67 met
+(+0.66). 68 met (1.02). **69 failed:** the runs get different verdicts. **70
+failed:** on a still pair the clock moves the answer by 0.03, 0.13, 0.23,
+0.24 octaves per octave at epoch 90 and 0.07, 0.18, 0.28, 0.35 on seed 1239,
+where under 0.15 was written. 71 met. **72 not decided:** 0.85 at k = 6, but
+the interval at k = 4 holds the line of 0.8.
+
+**What is seen, and is not a verdict.**
+- The weak response is there on exact, steady motion: 0.40 and 0.45 at 1 px
+  against 0.96 to 1.20 at 4 and 8 px (k = 1). So nothing that only real
+  video has is needed for it.
+- Under the readout of 1 frame a small move is itself answered as little:
+  the same change made to the move is followed by 0.38 at 1 px in both runs,
+  and the ratio is 1.02 and 1.14. This speaks for the size of the move and
+  does not prove it: there the ratio compares with moves of 1/6 to 1 px,
+  below the smallest fitted, which can hide a clock that fails (§11, night).
+- A part may be the clock's. Under k = 4 and 6 the ratio at 1 px is 0.80 to
+  0.91 on pictures and 0.74 to 0.87 on objects, and nearer to 1 at 4 px (0.94
+  to 1.11). Of the two effects known to act on this ratio both raise it.
+- The longer run is not better here: the ratio of epoch 90 is under that
+  of seed 1239 (epoch 30) at every readout and in both families.
+- `w9` answers the clock by 0.11 to 0.20 at every size: it does not follow it
+  less on small moves, it hardly follows it.
+
+Measured: 3,001 to 3,201 s to encode a family, 105 to 107 minutes an
+encoder. Not compared with real video: the level (the sizes fitted on
+differ), only the shape.
+
 ## 12. Order and cost
 
 | Step | GPU time | Needs |

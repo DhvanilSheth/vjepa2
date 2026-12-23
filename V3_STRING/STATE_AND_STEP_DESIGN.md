@@ -395,9 +395,11 @@ own predictions first, once the settings are known.
 Measured: a pair of rendered arms took 11 to 15 minutes on the server,
 two at a time, with 5 frames encoded a scene. Twenty runs are ten pairs,
 so 1.8 to 2.5 hours **if** they took as long. S1 to S5 encode 8 frames and
-the world draws more textures, so it will be longer. By how much is not
-measured, and nor is the step test. A 20-update check gives the time
-before anything long is started.
+the world draws more textures, so it will be longer. **Measured on the
+server with S1 and S4 side by side (commit `2f98c6d`, seed 100, 200
+updates, from the start):** 0.5 s an update and 375 s of readings a run, so
+27 minutes for a pair of 2,500 updates and about 4 hours for the nine
+pairs, if A1 and A8 take no longer. The step test is not measured.
 
 ## 9. Order of work, each reviewed before the next
 

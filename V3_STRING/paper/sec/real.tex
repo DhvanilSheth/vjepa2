@@ -278,8 +278,10 @@ teach, with predictions and a rule written first. At $k = 1, 2$ its fastest
 third responds by $-0.19$ to $-0.13$ less the slowest on DAVIS and by
 $-0.42$ to $+0.11$ on the robot videos, where \method{} is at $+0.41$ to
 $+0.73$: the weak response to moves of 1 to 2 pixels is not what motion
-asks for, and we do not know its cause. At $k = 6$ it falls by 0.21 where
-\method{} falls by 0.48 on DAVIS, under the half we had asked for, and by
+asks for. It is there too when still images move by exact amounts, where a
+small move is itself answered weakly, but two runs do not agree that this is
+all of it (supplement), and we do not know its cause. At $k = 6$ it falls
+by 0.21 where \method{} falls by 0.48 on DAVIS, under the half we had asked for, and by
 0.52 to 0.67 against 0.42 on the robot videos. By the rule unsteady motion
 does not explain the curve on the first set and explains its far end on the
 second.

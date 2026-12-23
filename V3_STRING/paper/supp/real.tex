@@ -768,6 +768,56 @@ a floor for an encoder, which sees the pixels: with readouts fitted at $k =
 1$, LeVJEPA is off by 0.70 there on the robot videos and the learned
 conversion by 0.71.
 
+\paragraph{Small moves that are exact (added 2026-12-23).}
+Is the clock followed less where a point moves by 1 to 2 pixels, or is so
+small a move answered weakly however it comes about? We move still images
+from the DAVIS training videos, or an object on one, by $1/16$ to 64 pixels in
+8 directions, feed each pair alone and tell the encoder that 1 to 6 frames lie
+between the two. Such a pair has no time of its own, so no clock is false: $D$
+pixels told $t$ frames are a speed of $D/t$, and a code of speed must answer
+them as it answers $Dk/t$ pixels told $k$. We therefore divide the clock's
+effect twice: by the readout's sensitivity over all sizes, as on real video
+(\emph{response}), and by the answer to the \emph{same change} made to the
+move, which gives 1 for any code of speed. One ridge readout per $k$ is fitted
+on moves of 0.5 to 32 pixels and scored on 80 scenes of other videos.
+Predictions and the rule were written before the run, and the rule was
+sharpened before any output was read. At 1 pixel:
+
+\begin{center}
+  \footnotesize
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}lcccccccc@{}}
+    \toprule
+    & \multicolumn{4}{c}{Response} & \multicolumn{4}{c}{Same change} \\
+    \cmidrule(lr){2-5}\cmidrule(l){6-9}
+    & $k = 1$ & 2 & 4 & 6 & 1 & 2 & 4 & 6 \\
+    \midrule
+    \multicolumn{9}{@{}l}{\emph{The picture moves}} \\
+    \method{}, 27{,}000 & .40 & .58 & .73 & .81 & 1.02 & .83 & .80 & .85 \\
+    \method{}, 9{,}000 & .45 & .60 & .78 & .89 & 1.14 & .86 & .84 & .91 \\
+    Timed control & .19 & .19 & .19 & .18 & .65 & .30 & .22 & .19 \\
+    \multicolumn{9}{@{}l}{\emph{An object moves}} \\
+    \method{}, 27{,}000 & .36 & .49 & .66 & .76 & 1.23 & .75 & .74 & .79 \\
+    \method{}, 9{,}000 & .47 & .58 & .74 & .85 & 1.57 & .85 & .81 & .87 \\
+    Timed control & .18 & .18 & .18 & .17 & 1.07 & .31 & .20 & .17 \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+\noindent The weak response is there on exact and steady motion: at $k = 1$
+it is 0.40 and 0.45 at 1 pixel in the two runs and 0.96 to 1.20 at 4 and 8.
+There the same change of the move is answered as weakly, which speaks for the
+size of the move; but at $k = 1$ it compares with moves under the smallest one
+fitted, which can hide a clock that fails. At $k = 4$ and 6, where every move compared with was fitted on, the
+clock is followed by 0.80 to 0.91 of what the move is, and by 0.74 to 0.87
+when an object moves. The rule asked for 0.8 to 1.25 at both, clear of the
+lines and in both runs, before we name the size of the move as the cause; the
+shorter run meets it and the longer one touches the line (0.80, interval 0.78
+to 0.81). So we name none. Of eight predictions five held, one is not
+decided, and two failed: that the two runs would be judged alike, and that the
+clock would hardly move the answer on a pair that is still (up to 0.24 and
+0.35 octaves per octave, where under 0.15 was written).
+
 \begin{table*}[t]
   \centering
   \footnotesize
