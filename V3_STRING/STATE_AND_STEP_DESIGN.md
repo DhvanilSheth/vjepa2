@@ -695,7 +695,7 @@ bench it learns faster at first (0.20 against 0.02 at 200 updates) and ends no
 better (0.26 against 0.30 at 800), so the bench does not speak for it.
 Built since: section 16.
 
-## 16. S10: a way and the logarithm of the speed (2026-12-23, night), built, not run
+## 16. S10: a way and the logarithm of the speed (2026-12-23, night)
 
 **What is asked.** m = (way, pace), velocity = way x 2^pace, and the four terms
 on the logarithm of its length: the same at two gaps, the same with the motion
@@ -737,3 +737,14 @@ server, and at once. The table is in the protocol, §11, 2026-12-23, night.
 
 **What can still go wrong.** The runs were short and from one start. The step does
 little with the speed yet. Nothing here is a result.
+
+**What it gave** (server, two seeds; protocol §11a): every line met. Near, m is a
+velocity. What the short runs left open closed with length: the degree went from
+0.53 to 1.02 over the seeds to 0.85 to 0.93, still patches from 0.4 to under 0.1, and
+the step's reach from 0.03 to 0.25. What they showed as not mended stayed so:
+nothing is a velocity past a patch.
+
+**Next.** The step is what is weak now, at a quarter of what it could, and it is
+what a model on a stream stands on. Section 6 and predictions 57 to 63 were
+written for S1 and have to be written again for S10, with the step that carries
+content (section 13) as the one to beat.

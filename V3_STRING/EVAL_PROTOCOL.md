@@ -7949,6 +7949,81 @@ to LeVJEPA and nothing enters the paper.
 
 **The runs.** 1,495 s and 1,489 s, the two side by side.
 
+### Motion as a way and the logarithm of the speed (S10), scored 2026-12-23 (server, commit `0df5b56`; two seeds, 2,500 updates, exit 0)
+
+Predictions 84 to 90 and the rule: §11, 2026-12-23, night. *Near*: patches that
+move by a patch, 8 pixels, at most between the two frames of the widest gap.
+
+| | Asked | Seed 0 | Seed 1 | |
+|---|---|---|---|---|
+| 84 | near: degree 0.8 to 1.2 at every gap | 0.85 to 0.89 | 0.86 to 0.93 | met |
+| 85 | near: vector share within 0.2, readable, directions 0.5 | 0.03; yes; 0.93 to 0.97 | -0.01; yes; 0.97 to 0.99 | met |
+| 86 | S8, read again, misses the line of 85 | not readable, no share | the same | met |
+| 87 | *speed* reaches half or more of S1's | 0.26 of 0.262 | 0.25 of 0.268 | met |
+| 88 | *reversed* reaches half or more of S1's; m: colour R² 0.2, near look swap 0.3 at most | 0.25 of 0.321; 0.00; 0.12 | 0.26 of 0.278; 0.00; 0.13 | met |
+| 89 | still over moving under 0.3 at every gap | 0.05 to 0.09 | 0.03 to 0.05 | met |
+| 90 | mean sensitivity within 0.10 of the start's | 0.86 of 0.86 | 0.86 of 0.88 | met |
+
+**By the rule** (its sixth sentence): **in a rendered world, for moves of up to a
+patch between the frames shown, the state splits into a look and a velocity, with
+no teacher and no label.** The look holds no motion by construction, being that of
+one frame. The step test is now to be built on S10. Nothing goes to LeVJEPA and
+nothing enters the paper without a new decision.
+
+**What bounds it.**
+- **"No label" is of the training that splits, not of the encoder it began
+  from.** The starts were taught with labels how far each patch moved (`start.py`),
+  as a stand-in for a released encoder, which holds that without them. So what is
+  shown is that an encoder that holds how far can be brought to hold how fast,
+  apart from the look, with no teacher and no label from there on. The rule's
+  sentence left this out; it is to be said with it. S10 has not been run from
+  random weights, and S1 from random weights learned no way.
+- **Past a patch there is no velocity.** Over all speeds m has no share and no
+  degree, its look swap goes to 0.51 and 0.57, and its speed is read with a
+  sensitivity of 0.38 and 0.39 at the worst gap.
+- **The step is no better at the way than S1's was.** It reaches 0.25 and 0.26 of
+  what it could for *reversed* and 0.26 and 0.25 for *speed*: a quarter. What is
+  new is that it takes both from m.
+- The whole token is not free of the gap: share 0.22 to 0.35, where S1 to S5 had
+  one near 0. The velocity is in m and not in the token as it lies.
+- The lines above are read at gaps and speeds inside the range it was trained on (1
+  to 6 frames; 8 to 96 pixels a second), on new scenes of the same kind. Outside it,
+  see below.
+- Two seeds, one small network, steady rigid motion. S10 is the third form of the
+  motion part tried in this world (after S1 and S8), and its weight was chosen on
+  short runs of the same world; the predictions were pushed before the run.
+
+**Seen, and not a verdict.**
+- S8 read again: near, a degree of 0.03 to 0.44 and -0.15 to 0.39, with directions
+  of 0.94 to 0.97 and a ceiling of 0.93 to 1.01. It lacked the speed alone.
+- S10's ceiling is 0.92 to 0.99, so its degree has 0.05 to 0.1 left to gain.
+- With both parts from the one token that saw two frames the step reaches as much
+  (0.26 and 0.26 for both twins), with 0.02 at most from the look: a stream would
+  need no pass over each frame alone.
+
+**Where it ends, read the same day** (server, the two saved models and their
+starts, no training; no predictions; asked for by an outside review). By how far
+the patch moved between the two frames shown, seed 0 / seed 1:
+
+| px | 0-4 | 4-8 | 8-12 | 12-16 | 16-25 |
+|---|---|---|---|---|---|
+| the start, way (mean cosine, linear readout of the token) | 0.96 / 0.96 | 0.91 / 0.91 | 0.52 / 0.48 | -0.15 / -0.05 | -0.18 / -0.10 |
+| S10, its own way | 0.98 / 0.98 | 0.94 / 0.94 | 0.70 / 0.73 | 0.00 / 0.07 | -0.30 / -0.18 |
+| S10, speed off by, octaves (median) | 0.17 / 0.15 | 0.20 / 0.20 | 0.36 / 0.37 | 0.63 / 0.71 | 1.02 / 1.05 |
+| S10, the part of the way that does not change sign over the part that does | 0.06 / 0.06 | 0.13 / 0.11 | 0.35 / 0.33 | 0.82 / 0.86 | 0.80 / 0.95 |
+
+- **The end at about a patch is the starting encoder's.** It has lost the way past 8
+  to 12 px before S10's loss is seen; S10 holds it further than its start.
+- **Speeds never trained on are read right, gaps never trained on are not.** Moves
+  under a patch: at 4 to 8 and 96 to 140 px/s the speed is off by 0.20 to 0.22 of an
+  octave (0.16 and 0.17 inside the range); at a gap of 1/3 s it is 0.62 and 0.47 too
+  high and at 1/64 s 0.47 and 0.65 too low. The way holds (0.96 to 0.98). The encoder
+  has learned the clock over the gaps it was told and not beyond.
+- Still patches have 0.03 and 0.02 of the weight in the clock's term on the speed and
+  0.23 and 0.21 of what it still misses.
+
+**The runs.** 1,471 s and 1,470 s, the two side by side.
+
 ## 12. Order and cost
 
 | Step | GPU time | Needs |

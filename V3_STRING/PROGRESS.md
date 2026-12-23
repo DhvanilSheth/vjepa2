@@ -1252,13 +1252,16 @@ for an encoder without a teacher is not designed.
   before any of its results was seen (two of the released encoder's
   label-free ways need the rate of each clip). World models: nothing
   measured, so nothing said in the paper; a test is designed.
-- **S10, motion as a way and the logarithm of the speed, 2026-12-23: built,
-  predictions 84 to 90 and the rule written, not run** (protocol §11, 2026-12-23,
-  night; design, section 16). S8 with three numbers of motion and the velocity
-  made from them. With the server's encoder and pictures, for its first 400
-  updates on the laptop, the velocity goes with the distance moved as 0.82 where
-  S8's went as -0.14, and still patches are quieter than S8's. The settings were
-  chosen on those runs, so they are no test.
+- **S10, scored 2026-12-23: the state splits into a look and a velocity**, in a
+  rendered world, for moves of up to a patch between the frames shown, with no
+  teacher and no label in the training that splits it; the encoder it began from
+  had been taught displacement with labels (protocol §11a; design, section 16). Predictions 84 to 90
+  all met on both seeds. The motion part is three numbers, a way and the logarithm
+  of a speed; near, its share is 0.03 and -0.01 and its degree 0.85 to 0.93; still
+  patches are at 0.09 of moving ones at most; the tokens keep the start's motion.
+  Past a patch there is no velocity, and the step still reaches a quarter of what
+  it could. Next by the rule: the step test, on S10. Not on LeVJEPA, not in the
+  paper.
 - **The split repaired, scored 2026-12-23: half of it. S8's motion part holds
   which way and not how fast, so no split is claimed** (protocol §11a; design,
   section 15). Met: 73, 74, 76, 77, 78. Failed: 75, 79, 80. The way is in m alone
