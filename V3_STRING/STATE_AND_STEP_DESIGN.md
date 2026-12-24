@@ -875,8 +875,58 @@ and it decides whether S10 has anything to stand on there. On RoboTAP's tracks: 
 linear readout of the way and of the logarithm of the distance from the token, by how
 far the point moved in patches, on videos it was not fitted on. No model is changed.
 
+**What came of it (server, 2026-12-24; protocol §11a).** LeVJEPA holds the way past a
+patch: 0.92 at 1 to 2 of its patches and 0.80 at 2 to 4, on videos not fitted on. S12
+meets 95 and 96 and misses 94 by one gap on one seed (near degree 0.79), so S10 stays;
+what the formula gives is gaps never trained on. S10r learned the way along one line
+and nothing across it. In S10, S12 and S10r alike the step reaches a quarter of what it
+could for *speed*, though S10r's speed is off by more than twice as much: with that
+step a better velocity buys little. On the laptop a better step bought nothing by
+itself either, and the two together a great deal; the trained S10 is read next
+(`leaks.py`; protocol, §11, 2026-12-24, evening).
+
 **What is put off, and why.** The step test of section 6 was to come next by S10's
 rule. It asks a network P what a frozen encoder's tokens allow, and P has to learn to
 move content, which is what S11 tries out. So it follows S11, and predictions 57 to 63
 are written again then. A sharper weight against still patches (they make up 0.21 to
 0.23 of what the clock's term still misses) is not taken up: rest is met.
+
+## 18. What an outside review's mathematics holds, checked (2026-12-24)
+
+Five threads were offered. No arm is built from them yet. Checked by hand-made maps
+and by the spectrum of rendered scenes; no encoder.
+
+- **What S10's terms leave open: right, and it explains S10r.** At a fixed look they
+  allow any map that is odd and grows with the speed, and that map may hang on the
+  look. One of them takes both numbers from the motion along one line. It meets the
+  terms exactly and looks like S10r (protocol, §11a).
+- **"Asking m to turn with the picture forces it to be linear": wrong as stated.**
+  Turning the picture turns the look too. So a velocity stretched along the way a
+  patch's stripes face meets every turn, mirror, reversal and change of speed exactly,
+  and is off by 16 degrees in the middle case. It is the old aperture problem.
+- **What turning does give.** It rules out the one-line map (off by 1.4 of its size at a
+  quarter turn) and a mirrored hand, with no label: the turn is ours. Quarter turns and
+  mirrors are exact on the grid here. On real video only left-right mirrors look like
+  video; they would tell across from down and leave the hand to them. *A candidate for one
+  arm, S10 from random weights with a turned view.* It would be a new reason in the
+  sense of the rule of 2026-12-24.
+- **What ties the scale to the look is a step that moves content**, where the content
+  says how far it moved. On a flat patch or along a stripe nothing does.
+- **"The clock cannot help on two frames": right for a velocity that has to scale
+  exactly, not for the best guess.** Where the frames leave doubt the best guess leans
+  to usual speeds, and that lean hangs on the gap. On RoboTAP the coefficient of the
+  logarithm of the interval, fitted, is -0.55 to -0.49 on the released encoder and not
+  -1 (§11a, joint readouts; part of that is the readout's own sensitivity, under 1).
+- **An exact semigroup and the best mean-square answer do not go together** where the
+  velocity is unsure: the damping goes with the square of the horizon, so two half
+  steps are damped less than one whole. A state would have to carry how unsure it is.
+  Here it is a small matter: 0.11 to 0.13 of the way gone, for errors of 15 to 35
+  hundredths of the speed, where S10 has 0.47 and 0.44. So that does not excuse S10,
+  and the line of 0.30 can be met.
+- **Predict, then correct with the next frame: the right shape for a stream**, and what
+  the step is for. Two of its reasons are not ours. A window does not have to lose the
+  velocity: `w14` holds it at the end of a clip of 8 frames, where D9 does not. And a filter that sees one frame at
+  a time gives up what LeVJEPA reads from two (the way out to 2 to 4 patches), while its
+  correction, being linear, reaches about a patch. So the first form should correct
+  with a two-frame reading. It needs a step that works first.
+

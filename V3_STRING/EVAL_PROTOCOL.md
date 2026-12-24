@@ -4581,6 +4581,93 @@ Two seeds. S10 is the yardstick and was itself chosen in this world. How long S1
 is not measured; its step cost twice F's on states made by hand on the laptop. A pair of
 S10 took 1,471 s.
 
+### 2026-12-24, evening: where S10's step loses what its state knows (`leaks.py`), with predictions before the run
+
+Design, section 17. The two saved S10 are frozen. A new small step is trained alone on
+what they give, with the truth put in the place of one part at a time: the velocity
+(the model's own; true where a patch moved past a patch; true), what the step is given
+(the 32 numbers of the look; those and the pixels), and the step's make (`network`,
+S10's; `carry`, S11's). 2,500 updates at a rate of 2e-3; the network with its own
+velocity also at the arms' 5e-4, as the control; three cases again for 10,000. Read by
+*reversed* and *speed* of `whichway.py`. A reading with labels, and not a method.
+
+**Seen before this was written.** On the laptop's S10 of 400 updates, whose velocity is
+worse than the server's, steps of 1,000 updates (*reversed* / *speed*; the review's
+runs, at 5e-4):
+
+| step, given | own velocity | true past a patch | true |
+|---|---|---|---|
+| carry, look | 0.14 / 0.09 | 0.24 / 0.27 | 0.50 / 0.49 |
+| carry, picture | 0.22 / 0.12 | 0.35 / 0.35 | 0.73 / 0.68 |
+| network, look | 0.15 / 0.15 | | 0.25 / 0.27 |
+| network, picture | | | 0.28 / 0.25 |
+
+The command itself, on the same model with 6,000 scenes and 1,000 updates at 2e-3: carry,
+look 0.18 / 0.10, 0.28 / 0.31 and 0.57 / 0.56; carry, picture 0.23 / 0.13 with its own
+and 0.76 / 0.72 with the true velocity; network, look 0.18 / 0.16 and 0.30 / 0.32. Half as
+many updates again add 0.02 at most. So **there neither part helps by itself**: with its
+own velocity the new step is no better than the old, and with the old step the true
+velocity adds 0.13. Both together add 0.39. About 0.87 of the difference can be known at
+all. That model's velocity says 0.75 of the true one's square within a patch and 0.04
+past it. How it is on the server's S10, whose velocity is better, is the question.
+
+**Predictions.** On both seeds and for *reversed*, or not met. The odds are my own.
+101. **The control holds.** Network, look, own at 5e-4 is within 0.05 of what the model's
+     own step reaches (0.25, 0.26). (Near 7 in 10.) If not, nothing below is read until
+     it is known why.
+102. **With a true velocity the step's make is what matters.** Carry over network, both
+     with the look: 0.15 or more. (Near 8 in 10.)
+103. **With S10's own velocity it still matters.** The same with its own: 0.05 or more.
+     (Near 4 in 10: on the laptop there was nothing.)
+104. **The velocity costs, and mostly past a patch.** Carry, look: true over own 0.15 or
+     more, and half of that or more is there with the truth past a patch alone. (Near 6
+     in 10.)
+105. **The 32 numbers are not what to mend first.** Carry, own velocity: the pixels add
+     less than 0.10. (Near 7 in 10.)
+106. **It is not a matter of time.** Network, look, own: 10,000 updates add less than
+     0.05. (Near 7 in 10.)
+
+**The rule, fixed now.**
+- **102 and 103 hold:** the step that moves content is the step from here on, with the
+  velocity carried as a velocity and not as a logarithm; S11 so changed is run.
+- **102 holds and 103 fails:** neither part is worth mending alone, and this start cannot
+  give the velocity past a patch. S11 is not run in this world. The step that moves
+  content goes to the encoder that has the way further out, on real video, with its own
+  design and predictions.
+- **102 fails:** S11's make is dropped, and what the network lacks is looked at before
+  any other step is made.
+- **105 fails:** the look is made wider in whatever is built next.
+- **106 fails:** S10 was trained too short; it is trained longer before any other claim
+  is made about its step.
+
+### 2026-12-24, later: the trained LeVJEPA (D9) at the end of clips of 4 and 6 frames; nothing trained, no claim
+
+**Why.** Alone, on two frames, D9's token has a share of 0.38, 0.31, 0.28 at 2, 4 and 6
+frames (RoboTAP). Last in a clip of 8 frames it has 0.68, 0.80, 0.80. A model on a
+stream sees the second case. An outside review took the cause to be the length of the
+clips it was trained on. That much is so: stage D shows the encoder two frames or one and
+never more (`video.pick`), where `w14`, which holds its share in a clip, was trained on
+16. That it is the cause is not shown.
+
+**Known already.** The 0.68 to 0.80 come from readouts fitted at the end of such clips and
+not from those of the lone token. So it is not that the speed is still there and only
+turned round. Nor is it told times outside those it was trained on: each frame is told
+the seconds since the one before it, whatever the length.
+
+**What is run.** `run pointtrack --anchor last --layouts past --past-tokens 2` and `3` (4 and
+6 frames at an even rate), on D9 at 9,000 updates, RoboTAP, every 12th frame. A shorter
+clip leaves room for more labels, so the rows are not quite those of the 8 frames.
+
+**What I expect, and what follows.** Written before the run; not pushed before it.
+- *Most of the loss is there at 4 frames* (share 0.55 or more at 4 and 6 frames apart;
+  near 6 in 10): any earlier frame it was not trained with is enough. Then the next
+  training of LeVJEPA has to show it clips of several lengths that end at the same
+  frame and ask for the same token.
+- *It grows with the length* (under 0.45 at 4 frames, between at 6): the earlier motion is
+  mixed in. The same change, with the long clips weighing most.
+- Either way no training is begun on this alone: it is one run of one model, and that
+  design gets its own predictions.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -8141,6 +8228,78 @@ the patch moved between the two frames shown, seed 0 / seed 1:
   0.23 and 0.21 of what it still misses.
 
 **The runs.** 1,471 s and 1,470 s, the two side by side.
+
+### Time by a formula (S12), S10 from random weights, and how far a point can move in the released LeVJEPA, scored 2026-12-24 (server, commit `1d77217`; four runs, 2,500 updates, exit 0; LeVJEPA read and not trained)
+
+Predictions 94 to 100 and the rule: §11, 2026-12-24. S11 was put off and S13 did not
+pass its screen, so 91, 92, 93 and 97 are not read.
+
+| | Asked, on both seeds | Seed 0 | Seed 1 | |
+|---|---|---|---|---|
+| 94 | S12, the split's lines. Near: degree 0.8 to 1.2 at every gap | **0.79** to 0.90 | 0.84 to 0.94 | **failed** |
+| | near: vector share within 0.2, readable; directions 0.5 | -0.03; yes; 0.95 to 0.97 | -0.04 to -0.03; yes; 0.96 to 0.99 | holds |
+| | still over moving under 0.3; colour R² of m 0.2, near look swap 0.3 at most | 0.02 to 0.06; 0.00; 0.11 | 0.02 to 0.05; 0.00; 0.12 | holds |
+| 95 | S12, speed off by 0.30 of an octave at most at 1/3 s and 1/64 s | 0.17, 0.15 | 0.16, 0.14 | met |
+| 96 | S12, *reversed* and *speed* 0.9 or more of S10's (0.25, 0.26; 0.26, 0.25) | 0.27, 0.26 | 0.27, 0.25 | met |
+| 98 | S10r, the split's lines, and 99 | degree 0.49 to 0.86; look swap 0.61 | 0.42 to 0.72; 0.63 | **failed** |
+| 99 | S10r, near: both directions 0.5; *reversed* 0.05 | 0.01; 0.14 | 0.00 to 0.01; 0.15 | **failed** |
+| 100 | LeVJEPA, moves of 1 to 2 patches: way 0.5 or more, and over one frame shown twice | 0.92 [0.91, 0.93]; over it 0.80 [0.77, 0.83] | | met |
+
+**By the rule.**
+- **S10 stays; S12 does not take its place.** 94 misses by one gap on one seed, by 0.01.
+  The line is not moved. *What the formula loses:* a little of how the velocity grows
+  with the speed (lowest near degree 0.79 and 0.84, S10's 0.85 and 0.86). *What it
+  gains:* gaps never trained on, where S10 is off by 0.47 to 0.65 of an octave and S12
+  by 0.14 to 0.17, no more than at the gaps it saw.
+- **"From an encoder that holds displacement" stays in the claim**, and no arm from
+  random weights is run again in this world without a new reason.
+- **100 holds:** the wall at a patch is not a reason to keep S10 from LeVJEPA. That is
+  leave to propose it and not a decision to do it.
+
+**LeVJEPA by distance moved** (patches of 16 px; RoboTAP, 265 videos; the way is a mean
+cosine on videos not fitted on; the token of the pair's last frame).
+
+| patches moved | 0 to 0.25 | 0.25 to 0.5 | 0.5 to 1 | 1 to 2 | 2 to 4 | 4 or more |
+|---|---|---|---|---|---|---|
+| tokens | 46,059 | 34,994 | 34,724 | 20,011 | 4,409 | 608 |
+| way | 0.90 | 0.95 | 0.95 | 0.92 | 0.80 | 0.67 |
+| way, one frame shown twice | 0.10 | 0.10 | 0.12 | 0.12 | 0.16 | 0.28 |
+| distance off by, octaves (median) | 0.25 | 0.20 | 0.20 | 0.23 | 0.39 | 0.71 |
+
+- The small start of this world is at 0.50 at 1 to 1.5 patches and at nothing past
+  that. The released encoder has 0.80 at 2 to 4. So that wall is the start's own and
+  not one every encoder has.
+- What bounds it: a linear readout fitted with the tracks as labels says that the way
+  is there, not that S10's terms would find it; videos of robots on a table; past 4
+  patches there are 608 tokens of 71 videos.
+
+**Seen, and not a verdict.**
+- **What the step reaches hardly hangs on how good the velocity is.** *Speed* reaches
+  0.26 and 0.25 in S10, 0.26 and 0.25 in S12, and 0.24 and 0.25 in S10r, whose speed is
+  off by 0.34 to 0.41 of an octave where the other two are off by 0.15 to 0.17. So with
+  the step S10 has, a better velocity buys little. It does not say that a better step
+  would do by itself: on the laptop's S10 neither helped without the other (§11,
+  2026-12-24, evening).
+- **S10r learned the way along one line only**, not no way: `directions` is the weaker
+  axis over the stronger. Its way has a mean cosine of 0.62 and 0.63 within a patch,
+  where knowing the sign along one axis and nothing across it would give 0.64, and the
+  matrix from its way to the picture has a determinant of 0.00. S1r had none. The terms ask for two numbers that change
+  sign and are not copies of each other; they do not ask that the two be two axes.
+  A map made by hand of that kind, both numbers from the motion across alone and by an
+  amount that hangs on the look, meets the reversed view, the clock and the spread
+  exactly, and has what S10r shows: 0.00 of the weaker axis, a mean cosine of 0.64, and
+  a change of 0.60 with the look (S10r's near look swap: 0.50 to 0.63; S10's: 0.13 at
+  most). So the terms allow it, and S10r looks like it; its tokens were not opened.
+- The stop did not catch it, nor could it: `odd_least` was 0.98 and 0.99, since it asks
+  whether the numbers change sign and not what they say.
+- S12 came out mirrored on seed 1 (determinant -0.36) and not on seed 0. Nothing in S12
+  minds; a step that moves content would.
+- Past a patch S12 ends where S10 does: way 0.74 and 0.73 at 8 to 12 px, 0.14 and 0.15
+  at 12 to 16.
+
+**The runs.** S12 2,436 s and 2,471 s, S10r 1,746 s and 1,729 s, two side by side, with
+the reading of LeVJEPA beside them for a part; so S12's time is not to be held against
+S10's 1,471 s.
 
 ## 12. Order and cost
 

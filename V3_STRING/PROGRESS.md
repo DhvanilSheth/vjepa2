@@ -1252,16 +1252,20 @@ for an encoder without a teacher is not designed.
   before any of its results was seen (two of the released encoder's
   label-free ways need the rate of each clip). World models: nothing
   measured, so nothing said in the paper; a test is designed.
-- **Four questions on S10, 2026-12-24: built, reviewed and screened; predictions 91 to
-  100 and the rule written; nothing run on the server** (protocol §11, 2026-12-24;
-  design, section 17). S11, a step that carries content, and S12, time taken off by a
-  formula and not learned, passed a screen of 400 updates on the laptop; S12 is to run,
-  S11 is put off until its step has been read on the trained S10;
-  S13, the reversed view at short gaps only, did not and is not; S10 from random
-  weights is to run. With no training: how far a point can move before the released
-  LeVJEPA loses its way (`pointtrack-reach`). A review before any run found that S11's
-  step could not follow a way that comes out mirrored, which one of the three seeds did
-  by itself; it can now.
+- **Four questions on S10, 2026-12-24: two answered on the server, one put off, one
+  screened out** (protocol §11 and §11a, 2026-12-24; design, section 17).
+  **LeVJEPA holds which way a point went far past a patch** (way 0.92 at 1 to 2 patches,
+  0.80 at 2 to 4, over a control of 0.12 and 0.16), so the wall at a patch is that of
+  the small start. **S12**, time taken off by a formula, reads gaps never trained on
+  (off by 0.14 to 0.17 of an octave, S10 0.47 to 0.65) with a step as good as S10's, but
+  misses one line on one seed (degree 0.79 where 0.80 was asked): S10 stays. **S10 from
+  random weights fails**: it learns the way along one line only. **With the step S10 has a
+  better velocity buys little**: for how fast it reaches a quarter in all three, though
+  S10r's speed is off by twice as much as the others'. On the laptop a better step buys
+  nothing by itself either; the two together do. Whether that is so on the trained S10
+  is the next run, `leaks.py`, predictions 101 to 106 and the rule written (protocol §11,
+  2026-12-24, evening). S11, a step that carries content, waits for it; S13, the reversed
+  view at short gaps only, did not pass its screen.
 - **S10, scored 2026-12-23: the state splits into a look and a velocity**, in a
   rendered world, for moves of up to a patch between the frames shown, with no
   teacher and no label in the training that splits it; the encoder it began from
