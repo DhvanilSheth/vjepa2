@@ -402,6 +402,20 @@ the rate term in the same two parts, which add up to it. **Scored
 against 4 frames (predicted half or more: failed). The floor of gate
 B2 is of each patch and is not explained.
 
+**Stage D with clips of several lengths (D10), built 2026-12-24, not run**
+(`EVAL_PROTOCOL.md` §11, 2026-12-24, night, later). D9 was shown two
+frames and never more, and at the end of a clip of four its token says
+how far again and not how fast. D10 is D9 with the drawn view made L
+frames, k apart, that end at frame s (L of 2, 3, 4, 6 or 8, one length
+a batch); the reference view and the later frame are as they were, and
+every term is on the tokens of frame s. The rate term then asks for the
+same token of frame s whatever was seen before it. `--lengths` gives any
+arm on patch tokens such views; `--start-from` begins a run from weights
+an earlier one saved (its folder ends in `-warm`); a run shown clips is
+also read on the way at the end of a clip of four frames. Order: what a
+view of 8 and of 16 frames costs; a screen of 3,000 updates from D9's
+weights; then two seeds from the released model. Predictions 118 to 124.
+
 **Stage D trained, 2026-12-20 and 21, and scored, 2026-12-21 and 22**
 (`EVAL_PROTOCOL.md` §11a, the two entries on stage D): the claim is for
 the four terms of D9 and not for the three of D1. Readings on the way, 40 videos:

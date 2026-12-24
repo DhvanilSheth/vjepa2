@@ -1252,6 +1252,56 @@ for an encoder without a teacher is not designed.
   before any of its results was seen (two of the released encoder's
   label-free ways need the rate of each clip). World models: nothing
   measured, so nothing said in the paper; a test is designed.
+- **Direction, 2026-12-24, night (the user's).** The paper is not the aim for now: the
+  idea has to work first, in the model with a teacher and in the one without, and
+  everything is written down as it goes. **One test for every model**: `w14` and D9 had
+  been read with pairs aligned differently and at different lengths of clip; the
+  command that reads them all the same way is in protocol §11 (2026-12-24, night) and is
+  what every trained model is read by from here on. Most urgent, of what was measured
+  on the run without a teacher: it was shown two frames and never more, and it is one
+  seed whose loss of tracking is not understood (D1 lost 0.1, D9 4.2, the baseline D5
+  11.5). Order agreed: the step on real video; a memory that is trained; the model
+  without a teacher trained again; a stream. A size written before a run is a guide: a
+  miss by a hair is given as its figure and not as a failed idea.
+- **The model without a teacher shown clips of several lengths (D10), built 2026-12-24,
+  not run** (protocol §11, 2026-12-24, night, later; predictions 118 to 124). The first
+  of the two urgent gaps. D9 with the drawn view made 2, 3, 4, 6 or 8 frames, evenly
+  spaced, that end at the anchor frame, which are the clips the common test feeds;
+  nothing else changed, and D1, D5, D8, D9 give the numbers they gave, to the last bit.
+  The second gap (one seed) is met by running it on two. **The user's point on
+  tubelets is on record there**: in every reading of Meta's model and of `w14` the
+  pair measured lay inside one token, where LeVJEPA gets its motion by attention in
+  every reading; a reading of `w14` across two tokens is not built. Order of runs: the
+  cost of views of 8 and 16 frames; a screen of 3,000 updates from D9's weights; two
+  seeds from the released model.
+  Two reviews before any run (one independent, one the user brought) found no fault in
+  what is trained on and mended what could have cost a run: a folder of weights written
+  over, memory still held when a reading begins, a reading that is not a number
+  passing the stop rule. **What D10 cannot show**: that more than the last two frames
+  are used; the same token whatever came before is got most cheaply by looking at the
+  frame before alone.
+- **Following things through real video, DAVIS and RoboTAP, 2026-12-24** (protocol §11a;
+  server, commit `609b170`; nothing trained). The two sets agree on every line; the
+  figures here are DAVIS's. On RoboTAP **`w14` follows things as well as the model it began
+  from** (0.60 of the moved frames against 0.59) and **D9 worse than the released
+  LeVJEPA** (0.33 against 0.44). **The look of a thing goes with
+  it** in the released V-JEPA 2.1 and LeVJEPA (`closer` 0.90 and 0.86 at 1 to 2 patches;
+  107 met), and V-JEPA 2.1's tokens say which way it went once it has gone half a patch
+  (0.89 and 0.91 at 1 to 2 and 2 to 4; 109 met). **The pixels do not on real video past
+  half a patch** (0.58 and 0.52 where 0.92 and 0.80 were asked; 108 failed), which the
+  rendered world had not shown. Going back tells a wrong match (0.96; 110 met). **The
+  memory:** one never changed is on the point in 0.69 of the frames, one replaced by the
+  latest look in 0.41, several views held to the first in 0.72. Where the thing looks
+  least as at first the three best memories fall to 0.30 to 0.38 from 0.86 to 0.89, and
+  several views get back 0.05 of that: **111 failed by the size asked** (+0.048 and +0.045 on
+  the two sets where 0.05 was asked; the interval above 0 on both). The user's ruling: the
+  size was chosen by judgement, the gain is small and holds on both sets, and the memory
+  stays in the long-term design as a part to be trained. The
+  velocity adds nothing to a memory (113 failed), and a memory that changes cannot tell
+  that it has left the thing. By the rule: the step that moves content is designed for
+  real video on V-JEPA 2.1, its velocity from pixels under half a patch and tokens over;
+  foreseeing is left out of the memory. **Next, designed and not built:** what is
+  foreseen by carrying (`pointtrack-ahead`, predictions 114 to 117; design, section 23).
 - **What a step stands on, 2026-12-24** (protocol §11 and §11a; design, sections 19 to
   22). *Server.* On the trained S10 (`leaks.py`) the true velocity with a step that moves
   content reaches 0.67 where either alone reaches 0.33 to 0.47 and neither 0.30: 101, 102,

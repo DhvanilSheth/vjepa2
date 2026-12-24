@@ -375,7 +375,9 @@ class OneUpdate(unittest.TestCase):
         self.assertEqual(differs("D5"), {"timed": False, "rate": 0.0, "horizon": "steps"})
         self.assertEqual(differs("D8"), {"prediction": 0.0, "on": "summary"})
         self.assertEqual(differs("D9"), {"difference": "horizon"})
-        self.assertEqual(sorted(stage_d.ARMS), ["D1", "D5", "D8", "D9"])
+        self.assertEqual(differs("D10"), {"difference": "horizon", "lengths": (2, 3, 4, 6, 8)})
+        self.assertEqual(sorted(stage_d.ARMS), ["D1", "D10", "D5", "D8", "D9"])
+        self.assertEqual([arm for arm, setting in stage_d.ARMS.items() if "lengths" in setting], ["D10"])
         self.assertEqual(stage_d.DIFFERENCE_WEIGHT, stage_a.DIFFERENCE_WEIGHT)
 
     def test_the_head_of_an_arm(self):
@@ -892,7 +894,7 @@ class TheRun(unittest.TestCase):
                 report = stage_d.main(argv, log=lines.append)
                 for arm, horizon in (("D5", "steps"), ("D1", "seconds")):
                     with mock.patch.object(video, "VideoMoments", wraps=video.VideoMoments) as made:
-                        stage_d.main(["--arm", arm] + argv[2:], log=lambda *a: None)
+                        stage_d.main(["--arm", arm] + argv[2:] + ["--overwrite"], log=lambda *a: None)
                     self.assertEqual(made.call_args.args[1:3], (32, horizon), arm)
             self.assertEqual(report["ended"], "ran its 4 updates")
             self.assertIn("5 videos of", report["frames"])
@@ -1283,6 +1285,966 @@ class ThroughTheMap(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "'saved' or 'random'"):
                 study._through_map(encoder, weights, "other", 0, torch.device("cpu"))
             self.assertEqual(list((root / "out").glob("*")) if (root / "out").exists() else [], [])
+
+
+def pick_of_two_frames(n_frames, fps, rng, horizon="seconds"):
+    """`video.pick` as it was when every drawn view had two frames, kept here to hold the new one against."""
+    k = video.whole_frames(video.log_uniform(*video.GAPS_S, rng), fps)
+    r = video.whole_frames(video.REFERENCE_S, fps)
+    if horizon == "seconds":
+        h = video.whole_frames(video.log_uniform(*video.HORIZONS_S, rng), fps)
+        told = h / fps
+    else:
+        count = int(video.STEP_HORIZONS[int(rng.integers(len(video.STEP_HORIZONS)))])
+        h, told = count * k, float(count)
+    first, last = max(k, r), n_frames - 1 - h
+    if last < first:
+        return None
+    s = int(rng.integers(first, last + 1))
+    return {"frames": [s - k, s - r, s, s + h], "gap_s": k / fps, "reference_s": r / fps, "horizon_s": h / fps,
+            "told": told, "frames_apart": (k, r, h)}  # fmt: skip
+
+
+class FrameNumbers(torch.nn.Module):
+    """Stands in for an encoder: the token of every patch of frame t of a clip is t (0 for the first)."""
+
+    takes_frame_times, patch_size, gap = True, 8, None
+
+    def __init__(self, per_frame=4, width=3):
+        super().__init__()
+        self.per_frame, self.width, self.calls = per_frame, width, []
+
+    def forward(self, clip, times=None, **how):
+        self.calls.append((clip, times))
+        b, t = clip.shape[0], clip.shape[2]
+        number = torch.arange(t, dtype=torch.float32).repeat_interleave(self.per_frame)
+        return number[None, :, None].expand(b, t * self.per_frame, self.width) + 0.0 * clip.sum()
+
+
+class ClipsOfSeveralLengths(unittest.TestCase):
+    """D10: the drawn view is 2 to 8 frames, evenly spaced, that END at the anchor frame; the reference view stays
+    two frames; a batch is of one length; an arm of two frames does what it did."""
+
+    numbered = TheFramesOfAnExample.numbered
+    which_frames = TheFramesOfAnExample.which_frames
+
+    def test_a_view_of_two_frames_is_picked_as_it_always_was(self):
+        for horizon in ("seconds", "steps"):
+            for n_frames, fps in ((200, 24.0), (9, 24.0), (60, 12.0), (40, 30.0)):
+                old_rng, new_rng, default_rng = (np.random.default_rng(7) for _ in range(3))
+                for _ in range(300):
+                    old = pick_of_two_frames(n_frames, fps, old_rng, horizon)
+                    new = video.pick(n_frames, fps, new_rng, horizon, 2)
+                    self.assertEqual(new, None if old is None else {**old, "length": 2})
+                    self.assertEqual(video.pick(n_frames, fps, default_rng, horizon), new)  # two is the default
+
+    def test_a_longer_view_is_evenly_spaced_and_ends_at_the_anchor_frame(self):
+        for length in (2, 3, 4, 6, 8):
+            rng = np.random.default_rng(length)
+            drawn = [video.pick(400, 24.0, rng, length=length) for _ in range(400)]
+            for p in drawn:
+                k, r, h = p["frames_apart"]
+                s = p["frames"][length]
+                self.assertEqual(len(p["frames"]), length + 2)
+                self.assertEqual(p["frames"][: length - 1], [s - (length - 1 - i) * k for i in range(length - 1)])
+                self.assertEqual(p["frames"][length - 1 :], [s - r, s, s + h])
+                self.assertEqual(p["length"], length)
+                self.assertEqual((p["gap_s"], p["reference_s"], p["horizon_s"]), (k / 24.0, r / 24.0, h / 24.0))
+                self.assertTrue(0 <= min(p["frames"]) and max(p["frames"]) <= 399)
+            gaps = sorted({p["frames_apart"][0] for p in drawn})
+            self.assertEqual(gaps, [1, 2, 3, 4, 5, 6])  # every gap, at any length
+
+    def test_a_video_too_short_for_the_view_gives_none_and_every_frame_of_it_can_be_used(self):
+        # 8 frames 6 apart reach 42 frames back: a video of 30 frames has room for some gaps and not for others
+        seen = {None if (p := video.pick(30, 24.0, np.random.default_rng(seed), length=8)) is None
+                else tuple(p["frames"]) for seed in range(400)}  # fmt: skip
+        self.assertIn(None, seen)
+        for frames in seen - {None}:
+            self.assertTrue(0 <= min(frames) and max(frames) <= 29)
+            self.assertLessEqual(7 * (frames[1] - frames[0]), frames[8])  # the whole view lies inside the video
+        self.assertIn(0, {min(f) for f in seen - {None}})  # the first frame of the video can be the earliest
+        self.assertIn(29, {f[9] for f in seen - {None}})  # and its last frame the later one
+        self.assertIsNone(video.pick(8, 24.0, np.random.default_rng(0), length=8))
+        for bad in (1, 0, 2.5, -3):
+            with self.assertRaises(ValueError):
+                video.pick(100, 24.0, np.random.default_rng(0), length=bad)
+
+    def test_the_views_of_a_batch(self):
+        for length in (2, 3, 6):
+            batch = video.rendered(5, generator(3), length=length)
+            frames = batch["frames"]
+            self.assertEqual(frames.shape, (5, length + 2, 3, world.FRAME, world.FRAME))
+            drawn, drawn_times, reference, reference_times, later = video.views(batch)
+            self.assertEqual(drawn.shape, (5, 3, length, world.FRAME, world.FRAME))
+            self.assertEqual((reference.shape[2], later.shape[2]), (2, 1))
+            for i in range(length - 1):
+                self.assertTrue(torch.equal(drawn[:, :, i], frames[:, i]))
+                self.assertTrue(torch.allclose(drawn_times[:, i], -(length - 1 - i) * batch["gap_s"]))
+            self.assertTrue(torch.equal(drawn[:, :, length - 1], frames[:, length]))  # both views END on the anchor
+            self.assertTrue(torch.equal(reference[:, :, 1], frames[:, length]))
+            self.assertTrue(torch.equal(reference[:, :, 0], frames[:, length - 1]))
+            self.assertTrue(torch.equal(later[:, :, 0], frames[:, length + 1]))
+            self.assertTrue(torch.equal(drawn_times[:, -1], torch.zeros(5)))
+            self.assertTrue(torch.equal(reference_times, torch.stack([-batch["reference_s"], torch.zeros(5)], dim=1)))
+            steps = drawn_times[:, 1:] - drawn_times[:, :-1]  # the seconds each frame is told since the one before
+            self.assertTrue(torch.allclose(steps, batch["gap_s"][:, None].expand_as(steps), atol=1e-6))
+            # and the frames are the scene at those times
+            again = generator(3)
+            torch.randint(2**31, (1,), generator=again)
+            times = torch.cat([drawn_times[:, :-1], -batch["reference_s"][:, None], torch.zeros(5, 1),
+                               batch["horizon_s"][:, None]], dim=1)  # fmt: skip
+            scene = world.render(world.draw_scenes(5, again), times).transpose(1, 2)
+            # a time made by multiplying in 32 bits is a last bit off one made in 64: a few millionths of a pixel value
+            self.assertTrue(torch.allclose(frames, scene, atol=1e-4))
+            other = world.render(world.draw_scenes(5, generator(99)), times).transpose(1, 2)
+            self.assertFalse(torch.allclose(frames, other, atol=1e-2))  # and it is this scene, not any
+        with self.assertRaises(ValueError):
+            video.views({"frames": torch.zeros(2, 3, 3, 8, 8), "gap_s": torch.zeros(2), "reference_s": torch.zeros(2)})
+
+    def test_two_frames_give_the_views_they_always_gave(self):
+        batch = video.rendered(4, generator(1))
+        frames = batch["frames"]
+        drawn, drawn_times, reference, reference_times, later = video.views(batch)
+        zero = torch.zeros_like(batch["gap_s"])
+        self.assertTrue(torch.equal(drawn, torch.stack([frames[:, 0], frames[:, 2]], dim=2)))
+        self.assertTrue(torch.equal(reference, torch.stack([frames[:, 1], frames[:, 2]], dim=2)))
+        for ours, was in ((drawn_times, torch.stack([-batch["gap_s"], zero], dim=1)),
+                          (reference_times, torch.stack([-batch["reference_s"], zero], dim=1))):  # fmt: skip
+            self.assertEqual(ours.numpy().tobytes(), was.numpy().tobytes())  # to the last bit, the sign of zero too
+        self.assertTrue(torch.equal(later, frames[:, 3][:, :, None]))
+
+    def test_an_example_of_a_video_has_the_length_asked_for(self):
+        torch.manual_seed(0)
+        data = video.VideoMoments(["a", "b"], size=16, open_video=self.numbered(n_frames=200))
+        self.assertEqual(len(data), 2)  # the videos; a length is asked for with the video
+        for length in (2, 4, 8):
+            for index in (0, 1):
+                example = data[index, length]
+                self.assertEqual(example["frames"].shape, (length + 2, 3, 16, 16))
+                shown = self.which_frames(example)
+                anchor, gap = shown[length], round(example["gap_s"].item() * 24.0)
+                self.assertEqual(shown[: length - 1], [anchor - (length - 1 - i) * gap for i in range(length - 1)])
+                self.assertEqual(anchor - shown[length - 1], 3)  # the reference view's earlier frame
+                self.assertAlmostEqual(example["horizon_s"].item(), (shown[length + 1] - anchor) / 24.0, places=5)
+                self.assertEqual(example["passed_over"].tolist(), [0, 0])
+        for bad in (2, -1, (2, 4), (-1, 4)):
+            with self.assertRaises(IndexError):
+                data[bad]
+        with self.assertRaises(ValueError):
+            data[0, 1]  # a view of one frame
+        # a video alone is a view of two frames, as it always was
+        self.assertEqual(data[1]["frames"].shape[0], 4)
+        self.assertEqual(sorted(data[1]), ["frames", "gap_s", "horizon_s", "passed_over", "reference_s", "told"])
+
+    def test_an_example_says_how_many_videos_gave_way_to_it(self):
+        torch.manual_seed(0)
+        opened = self.numbered(200, broken=("bad",))  # "short" has 6 frames: too short for any view
+        other = video.VideoMoments(["bad", "good"], size=16, open_video=opened)
+        example = other[0, 6]
+        self.assertEqual(example["frames"].shape[0], 8)  # the length asked for stays
+        too_short, unreadable = example["passed_over"].tolist()
+        self.assertEqual(too_short, 0)
+        self.assertGreaterEqual(unreadable, 1)
+        self.assertEqual(other.unreadable, unreadable)
+        short = video.VideoMoments(["short", "good"], size=16, open_video=opened)
+        too_short, unreadable = short[0, 4]["passed_over"].tolist()
+        self.assertGreaterEqual(too_short, 1)
+        self.assertEqual(unreadable, 0)
+        self.assertEqual(short[1]["passed_over"].tolist(), [0, 0])
+        # a long view with a wide gap is what a short video cannot give: of 30 frames, a view of 8 keeps narrow gaps
+        brief = video.VideoMoments(["a"], size=16, open_video=self.numbered(n_frames=30))
+        gaps, passed = [], 0
+        for _ in range(150):
+            example = brief[0, 8]
+            gaps.append(round(example["gap_s"].item() * 24.0))
+            passed += int(example["passed_over"][0])
+        self.assertLessEqual(max(gaps), 3)
+        self.assertGreater(passed, 0)  # and the example says that it was drawn again
+        # collated, a batch holds the counts of each of its examples
+        batch = next(iter(torch.utils.data.DataLoader(short, batch_sampler=[[(0, 4), (1, 4), (0, 4)]])))
+        self.assertEqual(tuple(batch["passed_over"].shape), (3, 2))
+        self.assertEqual(batch["passed_over"][1].tolist(), [0, 0])
+        report = {}
+        stage_d.count_passed_over(report, 4, torch.tensor([[1, 0], [0, 0], [2, 1]]))
+        stage_d.count_passed_over(report, 4, torch.tensor([[0, 1]]))
+        stage_d.count_passed_over(report, 8, torch.tensor([[3, 0]]))
+        self.assertEqual(report["passed_over"], {
+            "4": {"examples": 4, "too_short": 3, "unreadable": 2},
+            "8": {"examples": 1, "too_short": 3, "unreadable": 0},
+        })  # fmt: skip
+
+    def test_a_batch_is_of_one_length(self):
+        lengths = (2, 4, 8)
+        batches = list(video.BatchesOfOneLength(5, 4, 300, lengths, generator(0)))
+        self.assertEqual((len(batches), len(video.BatchesOfOneLength(5, 4, 300, lengths, generator(0)))), (300, 300))
+        seen, videos = set(), set()
+        for batch in batches:
+            self.assertEqual(len(batch), 4)
+            self.assertEqual(len({length for _, length in batch}), 1)  # one length for the whole batch
+            seen.add(batch[0][1])
+            videos.update(index for index, _ in batch)
+        self.assertEqual((seen, videos), ({2, 4, 8}, {0, 1, 2, 3, 4}))
+        share = np.array([sum(batch[0][1] == length for batch in batches[1:]) for length in lengths]) / 299.0
+        self.assertTrue((share > 0.2).all() and (share < 0.47).all())  # each length about as often as the others
+        self.assertEqual(batches, list(video.BatchesOfOneLength(5, 4, 300, lengths, generator(0))))
+        self.assertNotEqual(batches, list(video.BatchesOfOneLength(5, 4, 300, lengths, generator(1))))
+        # the first batch is of the longest, whatever the seed and the order: a run with no room for it says so at once
+        for seed in range(12):
+            for order in ((2, 4, 8), (8, 2, 4), (4, 8, 2)):
+                first = next(iter(video.BatchesOfOneLength(5, 4, 3, order, generator(seed))))
+                self.assertEqual({length for _, length in first}, {8})
+        self.assertEqual([video.drawn_length((2, 6, 3), 0, generator(seed)) for seed in range(5)], [6] * 5)
+        self.assertEqual({video.drawn_length((2, 6, 3), 1, generator(seed)) for seed in range(40)}, {2, 3, 6})
+        for bad in ((0, 4, 3, lengths), (5, 0, 3, lengths), (5, 4, 0, lengths), (5, 4, 3, ()), (5, 4, 3, (1, 2))):
+            with self.assertRaises(ValueError):
+                video.BatchesOfOneLength(*bad, generator(0))
+        # through a loader the examples of a batch stack, and the batches are of several lengths
+        torch.manual_seed(0)
+        data = video.VideoMoments(list("abcde"), size=16, open_video=self.numbered(n_frames=200))
+        batches = video.BatchesOfOneLength(5, 3, 12, lengths, generator(2))
+        loader = torch.utils.data.DataLoader(data, batch_sampler=batches)
+        shapes = [batch["frames"].shape for batch in loader]
+        self.assertEqual(len(shapes), 12)
+        self.assertEqual({shape[1] for shape in shapes}, {4, 6, 10})
+        self.assertEqual(shapes[0][1], 10)
+        self.assertEqual({(shape[0],) + tuple(shape[2:]) for shape in shapes}, {(3, 3, 16, 16)})
+
+    def test_every_frame_is_read_once_and_in_the_order_of_the_video(self):
+        asked = []
+
+        def read(indices):
+            asked.append(list(indices))
+            return np.stack([np.full((2, 3, 3), i, dtype=np.uint8) for i in indices])
+
+        ordered = video.once_and_in_order(read)
+        for indices in ([40, 37, 43, 37, 40, 52], [5, 5, 5], [9, 8, 7], [3], (10, 4, 10)):
+            frames = ordered(indices)
+            self.assertEqual(frames.shape, (len(indices), 2, 3, 3))
+            self.assertEqual(frames[:, 0, 0, 0].tolist(), list(indices))  # given back in the order asked for
+            self.assertEqual(asked[-1], sorted(set(indices)))  # the decoder went forward, each frame once
+            self.assertTrue(all(isinstance(i, int) for i in asked[-1]))
+        # the frames an example asks for are of this kind: the reference frame lies before the view's last but one
+        picks = [video.pick(200, 24.0, np.random.default_rng(seed), length=4)["frames"] for seed in range(60)]
+        out_of_order = [frames for frames in picks if frames != sorted(frames)]
+        twice = [frames for frames in picks if len(set(frames)) < len(frames)]
+        self.assertTrue(out_of_order and twice)
+        for frames in (out_of_order[0], twice[0]):
+            self.assertEqual(ordered(frames)[:, 0, 0, 0].tolist(), frames)
+            self.assertEqual(asked[-1], sorted(set(frames)))
+
+    def test_the_reader_of_a_video_asks_its_decoder_for_frames_in_order(self):
+        """`open_with_decord`, on a stand-in for decord (which is not on every machine)."""
+        import sys
+        import types
+
+        asked = []
+
+        class Frames:
+            def __init__(self, indices):
+                self.indices = indices
+
+            def asnumpy(self):
+                return np.stack([np.full((2, 3, 3), i, dtype=np.uint8) for i in self.indices])
+
+        class VideoReader:
+            def __init__(self, path, num_threads, ctx):
+                self.made = (path, num_threads, ctx)
+
+            def __len__(self):
+                return 90
+
+            def get_avg_fps(self):
+                return 24.0
+
+            def get_batch(self, indices):
+                if not isinstance(indices, list) or not all(type(i) is int for i in indices):
+                    raise TypeError("a list of whole numbers")
+                asked.append(indices)
+                return Frames(indices)
+
+        stand_in = types.SimpleNamespace(VideoReader=VideoReader, cpu=lambda n: f"cpu{n}")
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(sys.modules, {"decord": stand_in}):
+            path = Path(folder) / "a.mp4"
+            path.write_bytes(b"")
+            n_frames, fps, read = video.open_with_decord(str(path))
+            self.assertEqual((n_frames, fps), (90, 24.0))
+            frames = read([40, 37, 43, 37, 52])
+            self.assertEqual(frames[:, 0, 0, 0].tolist(), [40, 37, 43, 37, 52])
+            self.assertEqual(frames.dtype, np.uint8)
+            self.assertEqual(asked, [[37, 40, 43, 52]])
+            with self.assertRaises(FileNotFoundError):
+                video.open_with_decord(str(Path(folder) / "none.mp4"))
+            # and an example drawn through it holds the frames picked, in the order picked
+            data = video.VideoMoments([str(path)], size=2, open_video=video.open_with_decord)
+            torch.manual_seed(0)
+            example = data[0, 4]
+            self.assertEqual(example["frames"].shape[0], 6)
+            self.assertEqual(asked[-1], sorted(set(asked[-1])))
+
+    def test_a_longer_clip_is_told_the_time_between_its_frames_and_nothing_of_where_it_begins(self):
+        """Eight frames a quarter of a second apart begin 1.75 s before the anchor: what the encoder is told is
+        the 0.25 s between one frame and the next, which is what it was told of two."""
+        encoder = small(True)
+        wake(encoder)
+        clip = torch.randn(2, 3, 8, 32, 32, generator=generator(5))
+        times = torch.tensor([[-0.25 * back for back in range(7, -1, -1)]] * 2)
+        told = []
+        real = encoder.gap.forward
+        with mock.patch.object(encoder.gap, "forward", lambda since: told.append(since.clone()) or real(since)):
+            out = encoder(clip, times)
+            self.assertTrue(torch.allclose(out, encoder(clip, times + 5.0), atol=1e-5))  # where it begins: nothing
+            self.assertFalse(torch.allclose(out, encoder(clip, times * 0.5), atol=1e-5))  # the time between: all
+            # the two frames of a short clip are told what each frame of the eight is told
+            pair = encoder(clip[:, :, -2:], times[:, -2:])
+        self.assertEqual(tuple(told[0].shape), (14,))
+        self.assertTrue(torch.allclose(told[0], torch.full((14,), 0.25)))  # never 1.75
+        self.assertEqual(tuple(told[-1].shape), (2,))
+        self.assertTrue(torch.allclose(told[-1], torch.full((2,), 0.25)))
+        self.assertEqual(pair.shape[1] * 4, out.shape[1])
+
+    def test_the_moment_is_the_last_frame_of_each_view(self):
+        """An encoder whose tokens are the number of their frame: the rate term is that of the last frame of a view
+        of L frames (L - 1) against the last of the reference's two (1), and the difference term is given the anchor
+        frame and the later one."""
+        for length in (3, 4, 8):
+            batch = video.rendered(4, generator(length), length=length)
+            encoder, seen = FrameNumbers(), []
+            head = argparse.Namespace(
+                map=torch.nn.Identity(), predictor=lambda tokens, told: tokens,
+                difference_encoder=lambda anchor, later: seen.append((anchor, later)) or torch.zeros(4, 4, 3),
+                difference_predictor=lambda tokens, told: tokens,
+            )  # fmt: skip
+            parts = stage_d.loss_parts(encoder, head, batch, 4, stage_d.ARMS["D10"], seed=0)
+            there, reference = torch.full((4, 4, 3), float(length - 1)), torch.ones(4, 4, 3)
+            self.assertAlmostEqual(parts["rate"].item(), terms.rate_term(there, reference).item(), places=5)
+            self.assertGreater(parts["rate"].item(), 0)
+            wanted = terms.prediction_term(there, torch.zeros(4, 4, 3))  # the later frame is fed alone: frame 0
+            self.assertAlmostEqual(parts["prediction"].item(), wanted.item(), places=5)
+            drawn, drawn_times, shown_reference, reference_times, later = video.views(batch)
+            (first, first_times), (second, second_times), (third, third_times) = encoder.calls
+            self.assertTrue(torch.equal(first, drawn) and torch.equal(first_times, drawn_times))
+            self.assertTrue(torch.equal(second, shown_reference) and torch.equal(second_times, reference_times))
+            self.assertTrue(torch.equal(third, later) and torch.equal(third_times, torch.zeros(4, 1)))
+            ((anchor, after),) = seen
+            self.assertTrue(torch.equal(anchor, batch["frames"][:, length]))  # the anchor frame, not the one before it
+            self.assertTrue(torch.equal(after, batch["frames"][:, length + 1]))
+
+    def test_the_parts_of_a_longer_view_on_the_small_model(self):
+        setting = stage_d.ARMS["D10"]
+        for length in (2, 4, 6):
+            encoder = small(True)
+            wake(encoder)
+            torch.manual_seed(1)
+            head = stage_d.build_head(32, 8, 16, 64, 8, setting, small=True)
+            batch = video.rendered(4, generator(length), length=length)
+            parts = stage_d.loss_parts(encoder, head, batch, 64, setting, seed=7)
+            drawn, drawn_times, reference, reference_times, later = video.views(batch)
+            at_drawn = head.map(encoder(drawn, drawn_times).reshape(4, length, 64, 32)[:, length - 1])
+            at_reference = head.map(encoder(reference, reference_times).reshape(4, 2, 64, 32)[:, 1])
+            target = head.map(encoder(later))
+            self.assertAlmostEqual(parts["rate"].item(), terms.rate_term(at_drawn, at_reference).item(), places=5)
+            wanted = terms.prediction_term(head.predictor(at_drawn, batch["told"]), target)
+            self.assertAlmostEqual(parts["prediction"].item(), wanted.item(), places=5)
+            shown = (at_drawn, at_reference, target)
+            regulariser = sum(terms.token_regulariser(v, 7 + 100 * i) for i, v in enumerate(shown)) / 3.0
+            weight = stage_a.REGULARISER_PER_FRAME * 4
+            self.assertAlmostEqual(parts["regulariser"].item(), weight * regulariser.item(), places=4)
+            changed = head.difference_encoder(drawn[:, :, -1], later[:, :, 0])
+            guessed = head.difference_predictor(at_drawn, batch["told"])
+            wanted = terms.prediction_term(guessed, changed)
+            self.assertAlmostEqual(parts["difference"].item(), wanted.item(), places=5)
+            self.assertAlmostEqual(parts["rate_frame_mean"].item() + parts["rate_rest"].item(), parts["rate"].item(),
+                                   places=5)  # fmt: skip
+            self.assertGreater(parts["rate"].item(), 0)
+
+    def test_a_longer_view_carries_gradients_as_the_two_frames_do(self):
+        encoder, head, _, setting = parts_of("D1")
+        wake(encoder)
+        batch = video.rendered(4, generator(0), length=4)
+        seen, mapping = [], head.map
+
+        class Map(torch.nn.Module):
+            def forward(self, tokens):
+                out = mapping(tokens)
+                out.retain_grad()
+                seen.append(out)
+                return out
+
+        head.map = Map()
+        zero = lambda tokens, seed, **how: tokens.sum() * 0.0  # noqa: E731
+        with mock.patch.object(terms, "token_regulariser", zero):
+            parts = stage_d.loss_parts(encoder, head, batch, 64, setting, seed=0)
+        stage_d.total_of(parts, setting, 10, 0).backward()
+        at_drawn, at_reference, target = seen
+        for name, tokens in (("drawn", at_drawn), ("reference", at_reference), ("later", target)):
+            self.assertGreater(tokens.grad.abs().sum().item(), 0, name)
+        self.assertGreater(sum(p.grad.abs().sum().item() for p in encoder.gap.parameters()), 0)
+
+    def test_what_a_longer_view_refuses(self):
+        encoder, head, _, setting = parts_of("D1")
+        batch = video.rendered(4, generator(0), length=4)
+        with self.assertRaisesRegex(ValueError, "4 frames gave shape"):
+            stage_d.loss_parts(encoder, head, batch, 60, setting, seed=0)  # not a token a patch of each frame
+        summary_encoder, summary_head, _, on_summary = parts_of("D8")
+        with self.assertRaisesRegex(ValueError, "patch tokens"):
+            stage_d.loss_parts(summary_encoder, summary_head, batch, 64, on_summary, seed=0)
+
+    def lengths_shown(self, folder, arm, *more):
+        shown, real = [], stage_d.loss_parts
+
+        def kept(encoder, head, batch, tokens_per_frame, setting, seed):
+            shown.append(batch["frames"].shape[1] - 2)
+            return real(encoder, head, batch, tokens_per_frame, setting, seed)
+
+        lines = []
+        with mock.patch.object(stage_d, "loss_parts", kept):
+            report = stage_d.main(arguments(folder, arm, steps=40, save_every=40, keep_every=40) + list(more),
+                                  log=lines.append)  # fmt: skip
+        return shown, report, lines
+
+    def test_the_run_is_shown_every_length_and_another_arm_only_two_frames(self):
+        with tempfile.TemporaryDirectory() as folder:
+            shown, report, lines = self.lengths_shown(folder, "D10")
+            self.assertEqual(set(shown), {2, 3, 4, 6, 8})
+            self.assertEqual(shown[0], 8)  # the first batch is of the longest
+            # a mean over every length hides one that does not come down: each line of the log is also by length
+            self.assertEqual(len(report["loss"]), 20)
+            for i, entry in enumerate(report["loss"]):
+                mine = shown[2 * i : 2 * i + 2]
+                parted = entry["by_length"]
+                self.assertEqual(sorted(parted, key=int), [str(n) for n in sorted(set(mine))])
+                self.assertEqual(sum(of["n"] for of in parted.values()), 2)
+                mean = sum(of["n"] * of["rate"] for of in parted.values()) / 2
+                self.assertAlmostEqual(mean, entry["rate"], places=5)
+                mean = sum(of["n"] * of["prediction"] for of in parted.values()) / 2
+                self.assertAlmostEqual(mean, entry["prediction"], places=5)
+            said = [line for line in lines if line.startswith("  by frames of the view, rate / prediction")]
+            self.assertEqual(len(said), 20)
+            first = report["loss"][0]["by_length"]["8"]
+            self.assertIn(f"8: {first['rate']:.4f} / {first['prediction']:.4f} ({first['n']})", said[0])
+            self.assertEqual(report["lengths"], [2, 3, 4, 6, 8])
+            self.assertEqual(report["ended"], "ran its 40 updates")
+            self.assertTrue(any("drawn views of [2, 3, 4, 6, 8] frames" in line for line in lines))
+            self.assertTrue((Path(folder) / "toy-D10-seed0" / "weights_000040.pt").exists())
+            self.assertIsNone(report["started_from"])
+            self.assertTrue(all(math.isfinite(entry["total"]) for entry in report["loss"]))
+            for arm in ("D1", "D9"):
+                shown, report, lines = self.lengths_shown(folder, arm)
+                self.assertEqual((set(shown), report["lengths"]), ({2}, [2]), arm)
+                self.assertFalse(any("by_length" in entry for entry in report["loss"]))  # one length: as it was
+                self.assertFalse(any("by frames of the view" in line for line in lines))
+            shown, report, _ = self.lengths_shown(folder, "D9", "--lengths", "5", "2")  # any arm on patch tokens
+            self.assertEqual((set(shown), report["lengths"], shown[0]), ({2, 5}, [2, 5], 5))
+            shown, report, _ = self.lengths_shown(folder, "D10", "--lengths", "4")
+            self.assertEqual((set(shown), report["lengths"]), ({4}, [4]))
+            for bad in (["--lengths", "1", "4"], ["--lengths", "2", "2"]):
+                with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                    stage_d.main(arguments(folder, "D10") + bad, log=lambda *a: None)
+            with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                stage_d.main(arguments(folder, "D8") + ["--lengths", "2", "4"], log=lambda *a: None)
+
+    def test_the_same_seed_gives_the_same_run(self):
+        def totals(seed):
+            with tempfile.TemporaryDirectory() as folder:
+                report = stage_d.main(arguments(folder, "D10") + ["--seed", str(seed)], log=lambda *a: None)
+            return [entry["total"] for entry in report["loss"]]
+
+        self.assertEqual(totals(3), totals(3))
+        self.assertNotEqual(totals(3), totals(4))
+
+    def test_the_new_arm_trains_the_encoder_and_every_part_of_its_head(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run(folder, "D10", steps=8, save_every=8, keep_every=8, freeze=2)
+            where = Path(folder) / "toy-D10-seed0"
+            first = torch.load(where / "weights_000000.pt", weights_only=True)
+            last = torch.load(where / "weights_000008.pt", weights_only=True)
+        self.assertEqual((last["arm"], last["update"], last["timed"]), ("D10", 8, True))
+        for part in ("encoder", "head"):
+            moved = [name for name in first[part] if not torch.equal(first[part][name], last[part][name])]
+            self.assertTrue(moved, part)
+        was, now = first["head"], last["head"]
+        moved = {name.split(".")[0] for name in was if not torch.equal(was[name], now[name])}
+        self.assertEqual(moved, {"map", "predictor", "difference_encoder", "difference_predictor"})
+
+    def test_a_run_on_a_list_of_videos_is_shown_several_lengths(self):
+        def open_video(path):
+            rng = np.random.default_rng(len(path))
+            frames = rng.integers(0, 255, (120, 40, 48, 3), dtype=np.uint8)
+            return 120, 12.0, lambda index: frames[list(index)]
+
+        with tempfile.TemporaryDirectory() as folder:
+            listed = Path(folder) / "videos.csv"
+            listed.write_text("".join(f"/v/{i}.webm 0\n" for i in range(5)))
+            argv = ["--arm", "D10", "--toy", "--videos", str(listed), "--out", folder, "--size", "32", "--workers",
+                    "0", "--steps", "16", "--batch", "3", "--freeze", "1", "--ramp", "2", "--log-every", "2",
+                    "--save-every", "16", "--keep-every", "16", "--width", "16"]  # fmt: skip
+            shown, real = [], stage_d.loss_parts
+
+            def kept(encoder, head, batch, tokens_per_frame, setting, seed):
+                shown.append(tuple(batch["frames"].shape[:2]))
+                return real(encoder, head, batch, tokens_per_frame, setting, seed)
+
+            decoded = mock.patch.object(video, "open_with_decord", open_video)
+            with decoded, mock.patch.object(stage_d, "loss_parts", kept):
+                lines = []
+                report = stage_d.main(argv, log=lines.append)
+                again = []
+                shown, first = again, shown
+                stage_d.main(argv + ["--overwrite"], log=lambda *a: None)
+            self.assertEqual(report["ended"], "ran its 16 updates")
+            self.assertEqual(len(first), 16)
+            self.assertEqual(first[0][1] - 2, 8)  # the first batch is of the longest
+            self.assertEqual({n for n, _ in first}, {3})  # every batch whole
+            # the videos that gave way are counted by length, in the report and at the end of the log
+            counted = report["passed_over"]
+            self.assertEqual(sorted(counted, key=int), sorted({str(frames - 2) for _, frames in first}, key=int))
+            self.assertEqual(sum(counts["examples"] for counts in counted.values()), 16 * 3)
+            self.assertTrue(all(counts["unreadable"] == 0 for counts in counted.values()))
+            said = [line for line in lines if line.startswith("views of ")]
+            self.assertEqual(len(said), len(counted))
+            self.assertIn(f"views of 8 frames: {counted['8']['examples']} examples; videos that gave way", said[-1])
+            self.assertIn(f"{counted['8']['too_short']} too short for what was drawn, 0 unreadable", said[-1])
+            self.assertGreater(len({frames for _, frames in first}), 2)  # and of several lengths
+            self.assertTrue({frames - 2 for _, frames in first} <= {2, 3, 4, 6, 8})
+            self.assertEqual(first, again)  # the same seed draws the same lengths
+
+    def test_a_run_begins_from_saved_weights(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run(folder, "D9", steps=4, save_every=4, keep_every=4, freeze=1)
+            saved = Path(folder) / "toy-D9-seed0" / "weights_000004.pt"
+            argv = [a for a in arguments(folder, "D10", steps=4, save_every=4, keep_every=4)]
+            for option in ("--freeze", "--ramp"):  # neither is given: a run begun from weights waits for nothing
+                del argv[argv.index(option) : argv.index(option) + 2]
+            lines = []
+            report = stage_d.main(argv + ["--start-from", str(saved)], log=lines.append)
+            self.assertEqual((report["arguments"]["freeze"], report["arguments"]["ramp"]), (0, 0))
+            self.assertTrue(any("wait 0 updates and the rate term comes in over 0 " in line for line in lines))
+            where = Path(folder) / "toy-D10-seed0-warm"  # never the folder of a run from the released model
+            self.assertTrue(where.is_dir() and not (Path(folder) / "toy-D10-seed0").exists())
+            self.assertEqual(report["started_from"], {"path": os.path.abspath(saved), "arm": "D9", "update": 4})
+            self.assertTrue(any(line.startswith(f"begins from {saved}: arm D9 at update 4") for line in lines))
+            source = torch.load(saved, weights_only=True)
+            first = torch.load(where / "weights_000000.pt", weights_only=True)
+            last = torch.load(where / "weights_000004.pt", weights_only=True)
+            for part in ("encoder", "head"):
+                self.assertEqual(sorted(first[part]), sorted(source[part]))
+                for name, value in source[part].items():
+                    self.assertTrue(torch.equal(first[part][name], value), name)  # it begins from what was saved
+                self.assertTrue(any(not torch.equal(last[part][name], value) for name, value in source[part].items()))
+            self.assertEqual(json.loads((where / "report.json").read_text())["started_from"]["arm"], "D9")
+            # the check that the model as built is the released one is still made, before the weights are put in
+            self.assertTrue(any("differs from the released one by 0.00e+00" in line for line in lines))
+            # where they are given, the wait and the ramp are what was asked for
+            with tempfile.TemporaryDirectory() as other:
+                asked = arguments(other, "D10", steps=4, save_every=4, keep_every=4, freeze=3, ramp=2)
+                rates_used, real_rates = [], stage_d.rates
+
+                def kept_rates(update, args):
+                    rates_used.append(real_rates(update, args))
+                    return rates_used[-1]
+
+                with mock.patch.object(stage_d, "rates", kept_rates):
+                    waited = stage_d.main(asked + ["--start-from", str(saved)], log=lambda *a: None)
+            self.assertEqual((waited["arguments"]["freeze"], waited["arguments"]["ramp"]), (3, 2))
+            self.assertEqual([released == 0.0 for _, released in rates_used], [True, True, True, False])
+            not_released = mock.patch.object(stage_d, "starts_as_released", lambda *a: 0.5)
+            with not_released, self.assertRaisesRegex(SystemExit, "does not start as the released"):
+                stage_d.main(argv + ["--start-from", str(saved), "--overwrite"], log=lambda *a: None)
+            # weights of another make are refused, and so is a file that is not there
+            for arm, why in (("D1", "does not fit"), ("D5", "not the make of this arm")):
+                # no difference parts in the head; not told the time
+                with self.assertRaisesRegex(SystemExit, why):
+                    stage_d.main(arguments(folder, arm) + ["--start-from", str(saved)], log=lambda *a: None)
+            with self.assertRaisesRegex(SystemExit, "no such file"):
+                stage_d.main(argv + ["--start-from", str(Path(folder) / "none.pt")], log=lambda *a: None)
+            # a run cannot begin from a file of the folder it writes into: it would write over it
+            mine = where / "weights_000004.pt"
+            before = mine.read_bytes()
+            with self.assertRaisesRegex(SystemExit, "holds the weights of a run already"):
+                stage_d.main(argv + ["--start-from", str(mine)], log=lambda *a: None)
+            self.assertEqual(mine.read_bytes(), before)
+            # what is recorded is what the file says of itself, not what was asked for
+            with tempfile.TemporaryDirectory() as other:
+                more = arguments(other, "D10", steps=4, save_every=4, keep_every=4, freeze=0, ramp=0)
+                again = stage_d.main(more + ["--start-from", str(mine)], log=lambda *a: None)
+            self.assertEqual((again["started_from"]["arm"], again["started_from"]["update"]), ("D10", 4))
+            # and any arm that begins from saved weights says so in its folder
+            was = saved.read_bytes()
+            stage_d.main(arguments(folder, "D9") + ["--start-from", str(saved)], log=lambda *a: None)
+            self.assertTrue((Path(folder) / "toy-D9-seed0-warm" / "report.json").exists())
+            self.assertEqual(saved.read_bytes(), was)  # the file begun from is as it was
+            plain = stage_d.main(arguments(folder, "D10"), log=lambda *a: None)
+            self.assertIsNone(plain["started_from"])
+            # a run from the released model, told neither, waits and ramps as it always did
+            with tempfile.TemporaryDirectory() as other:
+                bare = [a for a in arguments(other, "D9")]
+                for option in ("--freeze", "--ramp"):
+                    del bare[bare.index(option) : bare.index(option) + 2]
+                usual = stage_d.main(bare, log=lambda *a: None)
+                self.assertEqual((usual["arguments"]["freeze"], usual["arguments"]["ramp"]), (900, 1000))
+                self.assertEqual((stage_d.FREEZE, stage_d.RAMP), (900, 1000))
+                for bad in (["--freeze", "-1"], ["--ramp", "-1"]):  # the released weights would never be trained
+                    with self.assertRaisesRegex(SystemExit, "0 or more"):
+                        stage_d.main(bare + bad + ["--overwrite"], log=lambda *a: None)
+
+    def test_it_is_also_read_at_the_end_of_a_clip_of_four_frames(self):
+        reader = stage_d.PointTrackReading("/m/LeVJEPA", "/d/robotap", "/o/readings", in_a_clip=True)
+        args = study.build_parser().parse_args(reader.command("/o/weights_000500.pt", 500)[3:])
+        self.assertEqual((args.anchor, args.layouts, args.past_tokens), ("last", ["alone", "past"], 2))
+        self.assertEqual((args.every, args.size, args.max_videos, args.tag), (12, 256, 40, "update000500"))
+        self.assertEqual(pointtrack.past_frames(10, 2, args.past_tokens, args.past_stride).tolist(), [6, 8, 10, 12])
+        plain = stage_d.PointTrackReading("/m/LeVJEPA", "/d/robotap", "/o/readings")
+        self.assertEqual(study.build_parser().parse_args(plain.command("/o/w.pt", 500)[3:]).layouts, ["alone"])
+
+        def fitted(share, sensitivity):
+            return {"readout": {str(pair): {"sensitivity": {"value": sensitivity}, "share": {"value": share}}
+                                for pair in (1, 2, 4, 6)}}  # fmt: skip
+
+        with tempfile.TemporaryDirectory() as folder:
+            out = os.path.join(folder, "readings")
+
+            def ran(report):
+                def run(command, stdout, stderr):
+                    update = command[command.index("--tag") + 1]
+                    Path(out, f"g0_pointtrack_x_{update}.json").write_text(json.dumps(report))
+                    return argparse.Namespace(returncode=0)
+
+                return run
+
+            both = ran({"alone": fitted(0.3, 0.6), "past": fitted(0.8, 0.7)})
+            found = stage_d.PointTrackReading("/m", "/d", out, run=both, in_a_clip=True)("/o/w.pt", 500)
+            self.assertEqual((found["share"]["4"], found["in_a_clip"]["share"]["4"]), (0.3, 0.8))
+            # the lone token's sensitivity is what the stop rule reads: never the clip's in its place
+            self.assertEqual((found["sensitivity"]["4"], found["in_a_clip"]["sensitivity"]["4"]), (0.6, 0.7))
+            self.assertAlmostEqual(stage_d.mean_sensitivity(found), 0.6)
+            self.assertNotIn("in_a_clip", stage_d.PointTrackReading("/m", "/d", out, run=both)("/o/w.pt", 1000))
+            for report in ({"alone": fitted(0.3, 0.6)}, {"alone": fitted(0.3, 0.6), "past": None}):
+                with self.assertRaises(KeyError):  # asked for and not there: never passed over
+                    stage_d.PointTrackReading("/m", "/d", out, run=ran(report), in_a_clip=True)("/o/w.pt", 1500)
+                Path(out, "g0_pointtrack_x_update001500.json").unlink()
+
+    def test_the_tests_own_command_gives_both_readings_in_one_file(self):
+        """The real point-track command, whole, with what `PointTrackReading` asks of it for a run shown clips, on a
+        stand-in that gives a token a frame and is told the time: one file, both layouts read, and the longer clip
+        is four frames, evenly spaced, that end at the label."""
+        torch.manual_seed(0)
+        inner = timed.TimedPatchTokens(timed.SmallReleased(dim=32, patch=16, depth=1), 32, 16, timed=True).eval()
+        wake(inner)
+        encoder = Keeps(inner)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            with open(root / "tapvid.pkl", "wb") as handle:
+                pickle.dump(_with_still_points(_moving_patch_file(n_frames=60)), handle)
+            reader = stage_d.PointTrackReading("/m/L", str(root / "tapvid.pkl"), str(root / "out"), 4, 1, 64,
+                                               in_a_clip=True)  # fmt: skip
+            asked = reader.command("/r/w.pt", 500)
+            options = asked[asked.index("--anchor") :]
+            options = [o for i, o in enumerate(options) if o not in ("--out", "--size") and options[i - 1] not in (
+                "--out", "--size")]  # fmt: skip
+            BackIntoTheEvaluations._command(self, root, "pointtrack", options, encoder)
+            found = list((root / "out").glob("g0_pointtrack_*_update000500.json"))
+            self.assertEqual(len(found), 1)
+            alone, clip = stage_d.read_report(found[0]), stage_d.read_report(found[0], "past")
+            for reading in (alone, clip):
+                self.assertEqual(sorted(reading["sensitivity"], key=int), ["1", "2", "4", "6"])
+                self.assertTrue(math.isfinite(stage_d.mean_sensitivity(reading)))
+            self.assertNotEqual(alone["sensitivity"], clip["sensitivity"])  # two readings, not one twice
+            with self.assertRaises(KeyError):
+                stage_d.read_report(found[0], "clip")  # a layout that was not run
+        frames = {given[0].shape[2] for given, _ in encoder.calls}
+        self.assertEqual(frames, {2, 4})
+        for given, how in encoder.calls:
+            times = how["frame_times"]
+            if given[0].shape[2] == 4:
+                steps = times[:, 1:] - times[:, :-1]
+                self.assertTrue(torch.allclose(steps, steps[:, :1].expand_as(steps), atol=1e-6))  # evenly spaced
+                self.assertTrue((steps > 0).all())
+
+    def test_the_most_memory_is_reported_where_there_is_a_gpu(self):
+        cpu, gpu = torch.device("cpu"), torch.device("cuda:0")
+        self.assertIsNone(stage_d.gpu_memory_gb(cpu))
+        self.assertEqual(stage_d.memory_note(cpu), "")
+        in_use = mock.patch.object(torch.cuda, "max_memory_allocated", lambda device: 3 * 2**30)
+        held = mock.patch.object(torch.cuda, "max_memory_reserved", lambda device: 4 * 2**30)
+        with in_use, held:
+            self.assertEqual(stage_d.gpu_memory_gb(gpu), (3.0, 4.0))  # what is held is what a reading cannot have
+            self.assertEqual(stage_d.memory_note(gpu), "  GPU 3.0 GB in use, 4.0 held at most")
+        with tempfile.TemporaryDirectory() as folder:
+            report, lines = run(folder, "D10")
+        self.assertIsNone(report["most_gpu_memory_gb"])
+        self.assertFalse(any("GPU" in line for line in lines))
+        # every line of the log ends with it, so that a run that dies has said it
+        with tempfile.TemporaryDirectory() as folder:
+            with mock.patch.object(stage_d, "memory_note", lambda device: "  GPU note"):
+                _, lines = run(folder, "D10")
+        printed = [line for line in lines if line.startswith("update")]
+        self.assertTrue(printed and all(line.endswith("waiting for frames)  GPU note") for line in printed))
+
+    def test_what_is_held_and_not_in_use_is_given_back_before_a_reading(self):
+        with mock.patch.object(torch.cuda, "empty_cache") as emptied:
+            stage_d.free_for_a_reading(torch.device("cpu"))
+            self.assertEqual(emptied.call_count, 0)
+            stage_d.free_for_a_reading(torch.device("cuda:0"))
+            self.assertEqual(emptied.call_count, 1)
+        order = []
+
+        def read(path, update):
+            order.append("read")
+            return reading(0.8)
+
+        with tempfile.TemporaryDirectory() as folder:
+            with mock.patch.object(stage_d, "free_for_a_reading", lambda device: order.append("freed")):
+                run(folder, "D10", read=read, steps=6, save_every=3, keep_every=6)
+        self.assertEqual(order, ["freed", "read"] * 3)
+
+    def test_the_folder_says_what_was_run_and_no_run_writes_over_another(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            run(folder, "D9")
+            kept = {path.name: path.read_bytes() for path in (root / "toy-D9-seed0").iterdir() if path.is_file()}
+            self.assertIn("weights_000006.pt", kept)
+            for arm, more, name in (
+                ("D10", [], "toy-D10-seed0"),
+                ("D10", ["--lengths", "8"], "toy-D10-seed0-len8"),
+                ("D10", ["--lengths", "2", "3", "4", "6", "8"], "toy-D10-seed0-again"),  # the arm's own: no tag
+                ("D9", ["--lengths", "2", "4"], "toy-D9-seed0-len2-4"),
+                ("D9", ["--lengths", "2"], "toy-D9-seed0-again"),
+                ("D1", ["--lengths", "3", "2"], "toy-D1-seed0-len2-3"),  # in order, whatever order is typed
+                ("D1", ["--lengths", "2", "3"], "toy-D1-seed0-again"),
+                ("D10", ["--lengths", "8", "4", "2", "6", "3"], "toy-D10-seed0-again"),
+            ):
+                if name.endswith("-again"):  # the folder of a run before it, which holds weights: refused
+                    with self.assertRaisesRegex(SystemExit, "holds the weights of a run already"):
+                        stage_d.main(arguments(folder, arm) + more, log=lambda *a: None)
+                    continue
+                report = stage_d.main(arguments(folder, arm) + more, log=lambda *a: None)
+                self.assertEqual(report["ended"], "ran its 6 updates", name)
+                self.assertTrue((root / name / "weights_000006.pt").exists(), name)
+            saved = root / "toy-D9-seed0" / "weights_000006.pt"
+            warm = arguments(folder, "D10") + ["--lengths", "8", "--start-from", str(saved)]
+            stage_d.main(warm, log=lambda *a: None)
+            self.assertTrue((root / "toy-D10-seed0-len8-warm" / "weights_000006.pt").exists())
+            # through all of it the first run's folder is as it was, to the byte
+            now = {path.name: path.read_bytes() for path in (root / "toy-D9-seed0").iterdir() if path.is_file()}
+            self.assertEqual(now, kept)
+            # asked to, a run writes over one
+            again = stage_d.main(arguments(folder, "D9") + ["--overwrite"], log=lambda *a: None)
+            self.assertEqual(again["ended"], "ran its 6 updates")
+            # a folder with no weights in it is written into (a run that ended before its first save)
+            (root / "toy-D5-seed0").mkdir()
+            (root / "toy-D5-seed0" / "report.json").write_text("{}")
+            self.assertEqual(stage_d.main(arguments(folder, "D5"), log=lambda *a: None)["ended"], "ran its 6 updates")
+        setting = stage_d.ARMS["D10"]
+        own = (2, 3, 4, 6, 8)
+        for lengths, start, tag in ((own, None, ""), ((8,), None, "-len8"), ((16, 8), "/w.pt", "-len16-8-warm"),
+                                    (own, "/w.pt", "-warm")):  # fmt: skip
+            self.assertEqual(stage_d.folder_tag(argparse.Namespace(start_from=start), setting, lengths), tag)
+
+    def test_an_arm_of_two_frames_draws_what_it_drew(self):
+        """Through the command: the frames a two-frame arm is shown are those of the old way of drawing them, with
+        no draw of a length between, and its loader of a list of videos is made as it was."""
+        for arm in ("D1", "D9", "D5"):
+            shown, real = [], stage_d.loss_parts
+
+            def kept(encoder, head, batch, tokens_per_frame, setting, seed):
+                shown.append(batch["frames"].clone())
+                return real(encoder, head, batch, tokens_per_frame, setting, seed)
+
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(stage_d, "loss_parts", kept):
+                stage_d.main(arguments(folder, arm) + ["--seed", "3"], log=lambda *a: None)
+            again = torch.Generator().manual_seed(1000 + 3)
+            for frames in shown:
+                wanted = video.rendered(4, again, stage_d.ARMS[arm]["horizon"])["frames"]
+                self.assertTrue(torch.equal(frames, wanted), arm)
+            self.assertEqual(len(shown), 6)
+
+    def loaders_made(self, arm, workers, *more):
+        """The arguments the loader of a run on a list of videos was made with (the loader itself runs in this
+        program, whatever number of workers was asked for)."""
+        made, real = [], torch.utils.data.DataLoader
+
+        def loader(dataset, **how):
+            made.append(dict(how))
+            return real(dataset, **{**how, "num_workers": 0, "persistent_workers": False})
+
+        def open_video(path):
+            frames = np.random.default_rng(len(path)).integers(0, 255, (120, 40, 48, 3), dtype=np.uint8)
+            return 120, 12.0, lambda index: frames[list(index)]
+
+        with tempfile.TemporaryDirectory() as folder:
+            listed = Path(folder) / "videos.csv"
+            listed.write_text("".join(f"/v/{i}.webm 0\n" for i in range(5)))
+            argv = ["--arm", arm, "--toy", "--videos", str(listed), "--out", folder, "--size", "32", "--workers",
+                    str(workers), "--steps", "4", "--batch", "3", "--freeze", "1", "--ramp", "2", "--log-every", "2",
+                    "--save-every", "4", "--keep-every", "4", "--width", "16", *more]  # fmt: skip
+            with mock.patch.object(video, "open_with_decord", open_video):
+                with mock.patch.object(torch.utils.data, "DataLoader", loader):
+                    stage_d.main(argv, log=lambda *a: None)
+        (how,) = made
+        return how
+
+    def test_the_loader_of_a_list_of_videos(self):
+        for arm in ("D1", "D9", "D5"):
+            how = self.loaders_made(arm, 3)
+            self.assertEqual(sorted(how), ["batch_size", "drop_last", "num_workers", "persistent_workers",
+                                           "pin_memory", "sampler"], arm)  # fmt: skip
+            self.assertEqual((how["batch_size"], how["drop_last"], how["num_workers"]), (3, True, 3))
+            self.assertEqual((how["persistent_workers"], how["pin_memory"]), (True, False))  # no GPU here
+            sampler = how["sampler"]
+            self.assertIsInstance(sampler, torch.utils.data.RandomSampler)
+            self.assertEqual((sampler.replacement, sampler.num_samples), (True, 4 * 3))
+            self.assertIsInstance(sampler.generator, torch.Generator)  # the run's own, so that a seed is a run
+        how = self.loaders_made("D1", 0)
+        self.assertEqual((how["num_workers"], how["persistent_workers"]), (0, False))
+        for arm, more, lengths in (("D10", [], (2, 3, 4, 6, 8)), ("D9", ["--lengths", "6", "2"], (2, 6))):
+            how = self.loaders_made(arm, 3, *more)
+            self.assertEqual(sorted(how), ["batch_sampler", "num_workers", "persistent_workers", "pin_memory"], arm)
+            self.assertEqual((how["num_workers"], how["persistent_workers"], how["pin_memory"]), (3, True, False))
+            batches = how["batch_sampler"]
+            self.assertIsInstance(batches, video.BatchesOfOneLength)
+            self.assertEqual((batches.n_videos, batches.batch, batches.steps), (5, 3, 4))
+            self.assertEqual(batches.lengths, lengths)
+            self.assertIsInstance(batches.generator, torch.Generator)
+
+    def test_an_arm_that_is_told_no_time_is_told_none_with_a_longer_view(self):
+        setting = stage_d.ARMS["D5"]
+        encoder = Keeps(small(False))
+        torch.manual_seed(1)
+        head = stage_d.build_head(32, 8, 16, 64, 8, setting, small=True)
+        batch = video.rendered(4, generator(0), setting["horizon"], length=4)
+        parts = stage_d.loss_parts(encoder, head, batch, 64, setting, seed=0)
+        self.assertTrue(math.isfinite(parts["prediction"].item()))
+        self.assertEqual([given[0].shape[2] for given, _ in encoder.calls], [4, 2, 1])
+        for given, how in encoder.calls:
+            self.assertEqual((len(given), how), (1, {}))  # the clip and nothing else
+        with tempfile.TemporaryDirectory() as folder:
+            report = stage_d.main(arguments(folder, "D5") + ["--lengths", "2", "4"], log=lambda *a: None)
+        self.assertEqual((report["ended"], report["lengths"]), ("ran its 6 updates", [2, 4]))
+
+    def test_the_reference_frame_of_a_longer_view_lies_inside_the_video(self):
+        """With three frames one apart the view reaches two frames back and the reference three: the anchor frame
+        may not come before the third."""
+        seen = [video.pick(20, 24.0, np.random.default_rng(seed), length=3) for seed in range(600)]
+        seen = [p for p in seen if p is not None]
+        self.assertTrue(any(2 * p["frames_apart"][0] < p["frames_apart"][1] for p in seen))  # the case in question
+        for p in seen:
+            self.assertGreaterEqual(min(p["frames"]), 0, p)
+        earliest_is_the_reference = [p for p in seen if p["frames"][2] == 0 and p["frames"][0] > 0]
+        self.assertTrue(earliest_is_the_reference)  # and the first frame of the video can be the reference frame
+
+    def test_the_readings_of_a_run_shown_clips_are_printed_and_kept(self):
+        def read(path, update):
+            return {**reading(0.8), "in_a_clip": reading(0.7, share=0.4)}
+
+        with tempfile.TemporaryDirectory() as folder:
+            report, lines = run(folder, "D10", read=read, steps=6, save_every=3, keep_every=6)
+        self.assertEqual([entry["in_a_clip"]["share"]["4"] for entry in report["along"]], [0.4, 0.4, 0.4])
+        clip_lines = [line for line in lines if "at the end of a clip of 4 frames" in line]
+        self.assertEqual(len(clip_lines), 3)
+        self.assertIn("0.70 / +0.40", clip_lines[0])
+        # the rule that stops a run still reads the lone token
+        with tempfile.TemporaryDirectory() as folder:
+            falls = iter([0.8, 0.6])
+            read = lambda path, update: {**reading(next(falls)), "in_a_clip": reading(0.9)}  # noqa: E731
+            report, _ = run(folder, "D10", read=read, steps=6, save_every=3, keep_every=6)
+        self.assertIn("stopped at update 3", report["ended"])
+
+    def test_a_reading_that_is_not_a_number_stops_the_run(self):
+        nan = float("nan")
+        self.assertTrue(stage_d.fallen(reading(0.8), reading(nan), 0.15))
+        self.assertTrue(stage_d.fallen(reading(nan), reading(0.8), 0.15))
+        one_pair = {"sensitivity": {"1": 0.5, "2": 0.8, "4": nan, "6": 0.8}}
+        self.assertTrue(stage_d.fallen(reading(0.8), one_pair, 0.15))  # one pair of the three the rule reads
+        other_pair = {"sensitivity": {"1": nan, "2": 0.8, "4": 0.8, "6": 0.8}}
+        self.assertFalse(stage_d.fallen(reading(0.8), other_pair, 0.15))  # the pair it does not read
+        with tempfile.TemporaryDirectory() as folder:
+            given = iter([0.8, nan])
+            report, lines = run(folder, "D10", read=lambda path, update: reading(next(given)), steps=9, save_every=3,
+                                keep_every=9)  # fmt: skip
+            self.assertEqual(report["ended"], "stopped at update 3: the sensitivity read is not a number")
+            self.assertIn(report["ended"], lines)
+            self.assertTrue((Path(folder) / "toy-D10-seed0" / "weights_000003.pt").exists())  # its weights are kept
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(RuntimeError, "the first reading is not a number"):
+                run(folder, "D10", read=lambda path, update: reading(nan))
+        with tempfile.TemporaryDirectory() as folder:  # at the last update there is nothing to stop: it is said
+            given = iter([0.8, 0.8, nan])
+            report, _ = run(folder, "D10", read=lambda path, update: reading(next(given)), steps=6, save_every=3)
+            self.assertEqual(report["ended"], "ran its 6 updates; the last sensitivity read is not a number")
+            given = iter([0.8, 0.8, 0.8])
+            report, _ = run(folder, "D9", read=lambda path, update: reading(next(given)), steps=6, save_every=3)
+            self.assertEqual(report["ended"], "ran its 6 updates")
+        with tempfile.TemporaryDirectory() as folder:  # the old arms too: the rule is theirs
+            given = iter([0.8, 0.8, nan])
+            report, _ = run(folder, "D9", read=lambda path, update: reading(next(given)), steps=9, save_every=3)
+            self.assertEqual(report["ended"], "stopped at update 6: the sensitivity read is not a number")
+
+    def test_what_an_update_held_is_let_go_before_a_reading(self):
+        """A reading is another program on the same GPU.  When it is made nothing of the last update is held:
+        no gradient of any weight, and (seen through the batch) nothing of what the update was given."""
+        import gc
+        import weakref
+
+        held, real_parts = [], stage_d.loss_parts
+        state = {}
+
+        def parts(encoder, head, batch, tokens_per_frame, setting, seed):
+            state["encoder"], state["head"] = encoder, head
+            state["frames"] = weakref.ref(batch["frames"])
+            out = real_parts(encoder, head, batch, tokens_per_frame, setting, seed)
+            state["rate"] = weakref.ref(out["rate"])
+            return out
+
+        def read(path, update):
+            if update:
+                gc.collect()
+                grads = [p.grad for part in ("encoder", "head") for p in state[part].parameters()]
+                held.append((update, sum(g is not None for g in grads), state["frames"]() is None,
+                             state["rate"]() is None))  # fmt: skip
+            return reading(0.8)
+
+        for arm in ("D10", "D9"):
+            held.clear()
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(stage_d, "loss_parts", parts):
+                run(folder, arm, read=read, steps=6, save_every=3, keep_every=6, freeze=0)
+            self.assertEqual(held, [(3, 0, True, True), (6, 0, True, True)], arm)
+
+    def test_the_command_asks_for_the_clip_reading_only_of_a_run_shown_clips(self):
+        made = []
+
+        class Reading:
+            def __init__(self, *given, **how):
+                made.append(how.get("in_a_clip"))
+
+            def __call__(self, path, update):
+                return reading(0.8)
+
+        def toy_encoder(args, setting, device, log):
+            return small(setting["timed"]).train().to(device), 32, "stand-in"
+
+        with tempfile.TemporaryDirectory() as folder:
+            listed = Path(folder) / "videos.csv"
+            listed.write_text("".join(f"/v/{i}.webm 0\n" for i in range(4)))
+
+            def open_video(path):
+                frames = np.random.default_rng(len(path)).integers(0, 255, (120, 40, 48, 3), dtype=np.uint8)
+                return 120, 12.0, lambda index: frames[list(index)]
+
+            for arm, wanted in (("D10", True), ("D9", False)):
+                argv = ["--arm", arm, "--levjepa", "/m/stand-in", "--videos", str(listed), "--out", folder,
+                        "--size", "64", "--workers", "0", "--steps", "2", "--batch", "2", "--freeze", "1",
+                        "--ramp", "1", "--log-every", "1", "--save-every", "2", "--keep-every", "2",
+                        "--width", "16", "--tapvid", "/d/robotap"]  # fmt: skip
+                small_head = lambda *a, **k: real_head(*a, **{**k, "small": True})  # noqa: E731
+                with mock.patch.object(video, "open_with_decord", open_video), \
+                        mock.patch.object(stage_d, "build_encoder", toy_encoder), \
+                        mock.patch.object(stage_d, "build_head", small_head), \
+                        mock.patch.object(stage_d, "PointTrackReading", Reading):
+                    stage_d.main(argv, log=lambda *a: None)
+                self.assertEqual(made.pop(), wanted, arm)
+
+
+real_head = stage_d.build_head
 
 
 if __name__ == "__main__":

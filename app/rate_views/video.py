@@ -45,6 +45,7 @@ CROP_SCALE = (0.5, 1.0)  # share of the frame's area one crop keeps
 CROP_RATIO = (3.0 / 4.0, 4.0 / 3.0)
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)  # ImageNet's, as every evaluation here feeds
 TRIES = 20  # other videos tried when one cannot be read or is too short
+LENGTHS = (2, 3, 4, 6, 8)  # frames of the drawn view, for an arm that is shown clips of several lengths
 
 
 def whole_frames(seconds, fps):
@@ -56,20 +57,25 @@ def log_uniform(low, high, rng):
     return float(math.exp(rng.uniform(math.log(low), math.log(high))))
 
 
-def pick(n_frames, fps, rng, horizon="seconds"):
-    """Which four frames of a video of `n_frames` at `fps` make an example,
-    or None if the video is too short for what was drawn.
+def pick(n_frames, fps, rng, horizon="seconds", length=2):
+    """Which frames of a video of `n_frames` at `fps` make an example, or
+    None if the video is too short for what was drawn.
 
-    Returns {"frames": [s - k, s - r, s, s + h], "gap_s", "reference_s",
-    "horizon_s" (real seconds, from the frames), "told": what the predictor
-    is told, "frames_apart": (k, r, h)}.  horizon "seconds": h frames from a
-    time drawn in seconds, and the predictor is told the seconds.  "steps"
-    (the baseline arm): h is 1 to 4 times k, and the predictor is told that
-    count, which says nothing of the frame rate."""
+    Returns {"frames": [s - (length - 1) k, ..., s - k, s - r, s, s + h],
+    "gap_s", "reference_s", "horizon_s" (real seconds, from the frames),
+    "told": what the predictor is told, "frames_apart": (k, r, h), "length"}.
+    The drawn view is `length` frames k apart that END at s; with a length
+    of 2 the frames are [s - k, s - r, s, s + h].  horizon "seconds": h
+    frames from a time drawn in seconds, and the predictor is told the
+    seconds.  "steps" (the baseline arm): h is 1 to 4 times k, and the
+    predictor is told that count, which says nothing of the frame rate."""
     if horizon not in ("seconds", "steps"):
         raise ValueError(f"horizon is 'seconds' or 'steps', got {horizon!r}")
     if not fps > 0:
         raise ValueError(f"a frame rate above 0 is needed, got {fps}")
+    if int(length) != length or length < 2:
+        raise ValueError(f"the drawn view is two frames or more, got {length!r}")
+    length = int(length)
     k = whole_frames(log_uniform(*GAPS_S, rng), fps)
     r = whole_frames(REFERENCE_S, fps)
     if horizon == "seconds":
@@ -78,17 +84,18 @@ def pick(n_frames, fps, rng, horizon="seconds"):
     else:
         count = int(STEP_HORIZONS[int(rng.integers(len(STEP_HORIZONS)))])
         h, told = count * k, float(count)
-    first, last = max(k, r), n_frames - 1 - h
+    first, last = max((length - 1) * k, r), n_frames - 1 - h
     if last < first:
         return None
     s = int(rng.integers(first, last + 1))
     return {
-        "frames": [s - k, s - r, s, s + h],
+        "frames": [s - back * k for back in range(length - 1, 0, -1)] + [s - r, s, s + h],
         "gap_s": k / fps,
         "reference_s": r / fps,
         "horizon_s": h / fps,
         "told": told,
         "frames_apart": (k, r, h),
+        "length": length,
     }
 
 
@@ -138,9 +145,14 @@ def read_list(path):
 
 
 class VideoMoments(torch.utils.data.Dataset):
-    """Examples from the videos of a list.  Item i is drawn from video i; a
-    video that cannot be read, or is too short for what was drawn, gives way
-    to another, drawn at random (`TRIES` times at most)."""
+    """Examples from the videos of a list.  Item i is drawn from video i,
+    with a drawn view of two frames; item (i, L) from video i with a drawn
+    view of L frames, which is how `BatchesOfOneLength` asks for a batch
+    whose examples stack.  A video that cannot be read, or is too short for
+    what was drawn, gives way to another, drawn at random (`TRIES` times at
+    most), and the example says how many did ("passed_over": too short,
+    unreadable), since a long view with a wide gap is the one a short video
+    cannot give."""
 
     def __init__(self, paths, size=224, horizon="seconds", seed=0, open_video=None):
         self.paths, self.size, self.horizon, self.seed = list(paths), int(size), horizon, int(seed)
@@ -162,16 +174,68 @@ class VideoMoments(torch.utils.data.Dataset):
 
     def __getitem__(self, index):
         rng = self._generator()
+        index, length = index if isinstance(index, tuple) else (index, 2)
+        index, too_short, unreadable = int(index), 0, 0
+        if not 0 <= index < len(self.paths):
+            raise IndexError(f"video {index} of {len(self.paths)}")
+        if int(length) != length or length < 2:  # said here: below, an error is taken for a video that cannot be read
+            raise ValueError(f"the drawn view is two frames or more, got {length!r}")
         for _ in range(TRIES):
             try:
                 n_frames, fps, read = self.open_video(self.paths[index])
-                picked = pick(n_frames, fps, rng, self.horizon)
+                picked = pick(n_frames, fps, rng, self.horizon, length)
                 if picked is not None:
-                    return as_example(one_crop(read(picked["frames"]), self.size, rng), picked)
+                    example = as_example(one_crop(read(picked["frames"]), self.size, rng), picked)
+                    example["passed_over"] = torch.tensor([too_short, unreadable])
+                    return example
+                too_short += 1
             except Exception:  # an unreadable file is passed over, as the repository's loaders do
                 self.unreadable += 1
+                unreadable += 1
             index = int(rng.integers(len(self.paths)))
         raise RuntimeError(f"{TRIES} videos in a row could not be used; the last was {self.paths[index]!r}")
+
+
+class BatchesOfOneLength(torch.utils.data.Sampler):
+    """`steps` batches of `batch` items (video, length) of a `VideoMoments`
+    of `n_videos` videos: videos drawn with replacement, and one of `lengths`
+    drawn for each batch, so that every example of a batch has a drawn view
+    of the same number of frames and the batch stacks.  The first batch is of
+    the longest length: a run that has no room for it says so at once."""
+
+    def __init__(self, n_videos, batch, steps, lengths, generator):
+        self.lengths = tuple(int(length) for length in lengths)
+        if min(n_videos, batch, steps) < 1 or not self.lengths or min(self.lengths) < 2:
+            raise ValueError("videos, batch and steps: 1 or more of each; lengths: two frames or more")
+        self.n_videos, self.batch, self.steps, self.generator = int(n_videos), int(batch), int(steps), generator
+
+    def __len__(self):
+        return self.steps
+
+    def __iter__(self):
+        for step in range(self.steps):
+            length = drawn_length(self.lengths, step, self.generator)
+            videos = torch.randint(self.n_videos, (self.batch,), generator=self.generator)
+            yield [(int(video), length) for video in videos]
+
+
+def drawn_length(lengths, step, generator):
+    """The length of the drawn view of batch `step`: the longest for the first, one drawn evenly after it."""
+    if step == 0:
+        return max(lengths)
+    return lengths[int(torch.randint(len(lengths), (1,), generator=generator))]
+
+
+def once_and_in_order(read):
+    """`read(indices)` for a decoder that is quicker going forward: every frame is asked for once, in the order
+    the frames lie in the video, and given back in the order asked for.  The frames of an example are not in
+    order (s - r can lie before s - k) and can hold one twice (r equal to k)."""
+
+    def ordered(indices):
+        unique, back = np.unique(np.asarray(list(indices), dtype=np.int64), return_inverse=True)
+        return np.asarray(read(unique.tolist()))[back]
+
+    return ordered
 
 
 def open_with_decord(path):
@@ -181,35 +245,44 @@ def open_with_decord(path):
     if not os.path.exists(path):
         raise FileNotFoundError(path)
     reader = VideoReader(path, num_threads=1, ctx=cpu(0))
-    return len(reader), float(reader.get_avg_fps()), lambda indices: reader.get_batch(list(indices)).asnumpy()
+    read = once_and_in_order(lambda indices: reader.get_batch(indices).asnumpy())
+    return len(reader), float(reader.get_avg_fps()), read
 
 
-def rendered(batch, generator, horizon="seconds", fps=24.0, n_frames=10_000):
+def rendered(batch, generator, horizon="seconds", fps=24.0, n_frames=10_000, length=2):
     """A batch of examples from the rendered world of stage A, in the form
     `VideoMoments` gives after collation: the anchor frame is at time 0."""
     rng = np.random.default_rng(int(torch.randint(2**31, (1,), generator=generator)))
-    picked = [pick(n_frames, fps, rng, horizon) for _ in range(batch)]
+    picked = [pick(n_frames, fps, rng, horizon, length) for _ in range(batch)]
     scenes = world.draw_scenes(batch, generator)
     times = torch.tensor(
-        [[-p["gap_s"], -p["reference_s"], 0.0, p["horizon_s"]] for p in picked], dtype=torch.float32
+        [
+            [-back * p["gap_s"] for back in range(length - 1, 0, -1)] + [-p["reference_s"], 0.0, p["horizon_s"]]
+            for p in picked
+        ],
+        dtype=torch.float32,
     )
-    frames = world.render(scenes, times).transpose(1, 2)  # [B, 4, 3, H, W]
+    frames = world.render(scenes, times).transpose(1, 2)  # [B, length + 2, 3, H, W]
     told = [as_example(None, p) for p in picked]
     return {"frames": frames, **{key: torch.stack([t[key] for t in told]) for key in told[0] if key != "frames"}}
 
 
 def views(batch):
-    """What one update shows, from a collated batch: (drawn [B, 3, 2, H, W],
-    its times [B, 2], reference, its times, later [B, 3, 1, H, W]).  The
-    anchor frame is at time 0 in both views."""
-    frames = batch["frames"]  # [B, 4, 3, H, W]: s - k, s - r, s, s + h
+    """What one update shows, from a collated batch: (drawn [B, 3, L, H, W],
+    its times [B, L], reference [B, 3, 2, H, W], its times [B, 2], later
+    [B, 3, 1, H, W]).  L is the length of the drawn view, read off the number
+    of frames; both views END at the anchor frame, which is at time 0."""
+    frames = batch["frames"]  # [B, L + 2, 3, H, W]: s - (L - 1) k, ..., s - k, s - r, s, s + h
+    length = frames.shape[1] - 2
+    if length < 2:
+        raise ValueError(f"{frames.shape[1]} frames an example: four or more are needed")
     zero = torch.zeros_like(batch["gap_s"])
-    drawn = torch.stack([frames[:, 0], frames[:, 2]], dim=2)
-    reference = torch.stack([frames[:, 1], frames[:, 2]], dim=2)
+    drawn = torch.stack([frames[:, i] for i in range(length - 1)] + [frames[:, length]], dim=2)
+    reference = torch.stack([frames[:, length - 1], frames[:, length]], dim=2)
     return (
         drawn,
-        torch.stack([-batch["gap_s"], zero], dim=1),
+        torch.stack([-back * batch["gap_s"] for back in range(length - 1, 0, -1)] + [zero], dim=1),
         reference,
         torch.stack([-batch["reference_s"], zero], dim=1),
-        frames[:, 3][:, :, None],
+        frames[:, length + 1][:, :, None],
     )

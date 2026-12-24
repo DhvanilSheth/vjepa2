@@ -4731,6 +4731,14 @@ of frames it is read on is given with it. The memory is of tokens of 16 pixels. 
 square of 256 pixels; the tracking scores above were at 480. Several videos are of one
 rig, so they are not as many as they seem and the intervals are too narrow by that.
 
+**DAVIS beside RoboTAP, added 2026-12-24 at night, before any output of either was seen.** The
+user's point: robots on a table and sliding textures are no fair test of the idea. The 30
+DAVIS videos of TAP-Vid are filmed outdoors and in, with cars that turn, animals, people
+and bicycles, and their point tracks are on the server. The same command, every frame a
+start, the same lines 107 to 113 and the same rule. **Where the two sets differ, DAVIS is
+the one that counts for things that turn (111 to 113)**; intervals there are wide, for 30
+videos. The rendered world is evidence for nothing about real video and is not used as such.
+
 **Changed before any run, after a review of the code** (the entry above is as changed).
 As first built the match was called sure by a floor taken from the first look alone. That
 stopped `first` and hardly ever the memories that change (on films made by hand, with a
@@ -4750,6 +4758,245 @@ on the laptop), the share of frames still on the thing, foreseen, where it goes 
 encoder a first look that never changes was as good as any memory there, unlike the
 memory by pixels of the design, section 22: such an encoder already knows much of a thing
 from another side.
+
+### 2026-12-24, night: what is foreseen by carrying (`pointtrack-ahead`), with predictions before any run
+
+Design, section 23. Not built. By the rule of the entry above (107 and 109 hold on both
+sets) the step that moves content is designed for real video. Before any step is trained
+this asks, with **nothing trained and no readout fitted**, what moving alone is worth
+there: is a thing where its velocity says it will be, and is its look there?
+
+**What is read.** The released V-JEPA 2.1 (ViT-B), each frame alone, 256 pixels; `w14` at
+epoch 90 beside it. The people's tracks say what is right and are used for nothing else.
+For a point seen in the frames t - g, t and t + h (g of 2 and 4 frames; h of 1, 2, 4, 6,
+12 and 24):
+- **its velocity**, four ways. `true`: from the track, over the g frames before t.
+  `tokens` and `pixels`: where it was g frames before, found as in the match of
+  `follow.py`. `both`: the pixels' answer where going back comes within 4 px of where it
+  set out, else the tokens' where going back comes within 16 px, else the point is
+  taken to stay.
+- **the place foreseen:** where it is at t and h times that velocity.
+- `on`: the share of rows in which that place is within 16 px of where the point is at
+  t + h; `off by`, the median in pixels.
+- `carried`: how alike its look at t is to the look at t + h at the place foreseen;
+  `watched`, at the place it was (nothing moved); `followed`, at the place it truly is.
+  `gets`: `carried` less `watched` over `followed` less `watched`, of the sums.
+- by how far the point goes from t to t + h, in patches, and by h. Intervals from
+  resampling videos.
+
+**Seen before this was written.** All of the entry above and its results (§11a). On
+DAVIS, for points that went 1 to 2 patches, `followed` 0.73 and `watched` 0.47; a place
+wrong by under half a patch costs the look next to nothing (`over` 0.01 at 0.25 to 0.5
+of a patch). The match over one to six frames: by token, way 0.89 and 6.5 px off at 1
+to 2 patches; by pixels 2.3 px off there and wrong in 0.46. Nothing of a place foreseen.
+
+**Predictions**, V-JEPA 2.1, for points that go 1 to 2 patches from t to t + h, h of 6
+frames at most, g of 4. The odds are my own.
+114. **A thing keeps its velocity that long.** `true`: `on` 0.80 or more. (Near 7 in 10.)
+115. **And the velocity can be measured.** `both`: `on` 0.60 or more. (Near 5 in 10.)
+116. **And its look is there.** `both`: `gets` 0.50 or more. (Near 5 in 10.)
+117. **A second ahead it is not enough.** `true`, h of 24, points that go 2 patches or
+     more: `on` under 0.50. (Near 6 in 10.) No line of the rule hangs on it; it says how
+     far ahead a step that learns is asked to be better than carrying.
+
+**The rule, fixed now.** DAVIS decides, as for 111 to 113; RoboTAP is given beside it, and
+a line that holds on one and misses on the other by 0.10 or more is said with the claim.
+- **114 fails:** things in real video do not keep their velocity for a quarter of a
+  second well enough to be carried by it. No step that carries by a velocity is built,
+  and what is left to publish is the real-video part by itself.
+- **114 holds, 115 or 116 fails:** carrying is right and the velocity is not found this
+  way. Which of tokens, pixels and going back loses it is read off the same rows; no
+  step is trained before that is known.
+- **114 to 116 hold:** the trained step of the design, section 23, is built, with
+  predictions of its own written before it is run. `carried` as scored here is the
+  plain rival it has to beat, beside a step that is told the time and moves nothing.
+- None of it enters the present paper.
+
+**Limits.** A frame is the unit of time and the frame rates of the two sets are not
+read here. Points marked by people are on things that stand out; the velocity of a
+whole picture is not asked. Nothing is put into a grid: where two things land on one
+place, and what is left behind, are the trained step's to answer. The memory is not in
+it: it is a part to be trained later (§11a, the ruling on 111).
+
+### 2026-12-24, night: one test for every model (pairs that end at the label; clips of 2, 4, 6 and 8 frames); nothing trained
+
+**Why.** The user: the test cannot change with the model. It has. Meta's model and `w14`
+were scored with pairs that start at the label, alone and at the end of a clip of 8
+frames; the released LeVJEPA and D9 with pairs that end at it, D9 at 2, 4, 6 and 8
+frames (§11a, "Not compared", 2026-12-22). So "holds its share in a clip" has been said
+of `w14` and "loses it with four frames" of D9 from readings that are not the same.
+
+**What is run.** One command for all, RoboTAP, every 12th frame, 256 pixels:
+`run pointtrack --anchor last --layouts alone past --past-tokens 2`, then `--layouts past
+--past-tokens 3` and `4`, on Meta's V-JEPA 2.1 (ViT-B), `w14` at epoch 90 and the
+released LeVJEPA (ViT-L), into `$L/common`. D9 has these four lengths from this command
+already (§11a, 2026-12-24, 4 and 6 frames; stage D, 2 and 8), and the command has not
+changed since. The pair is read by the token of the frame the pair ends at, at the
+patch that holds the point there, for every model.
+
+**Expected, written before the run; no claim hangs on it.** Share at 2, 4 and 6 frames
+apart, at every length of clip:
+- Meta 0.70 or more (near 8 in 10). The released LeVJEPA 0.80 or more (near 8 in 10).
+- `w14` 0.20 or under (near 7 in 10). Seen with pairs that start at the label: -0.19 to
+  +0.10 alone, -0.29 to +0.02 at the end of a clip of 8. It was trained on clips of 16.
+- **If `w14` does not hold at some length**, that is said, and the model with a teacher
+  has the gap that D9 has.
+
+**From here on** every model that is trained is read by this command, at these four
+lengths, and no two models are set beside each other from readings that differ.
+
+### 2026-12-24, night, later: the model without a teacher shown clips of several lengths (D10); predictions before any run
+
+**Why.** D9 was shown two frames and never more. Read alone its token says how fast
+(share 0.38, 0.31, 0.28 at 2, 4 and 6 frames apart on RoboTAP); read at the end of a
+clip of 4, 6 or 8 frames it says how far again (0.76 to 0.80 at 4 and 6 frames apart;
+§11a, 2026-12-24). `w14` was trained on clips of 16 frames. The user (2026-12-24,
+night): this, and that it is one seed of a short run whose loss of tracking is not
+accounted for, are the two gaps to close first, and the model without a teacher is to
+be brought to where `w14` is, read by the same test.
+
+**The user's point on tubelets, and what follows from it.** V-JEPA 2.1 makes one
+token of every two frames. In every reading of Meta's model and of `w14`, alone or at
+the end of a clip, the pair that is measured lay inside one such token: the move is
+in the token before any attention. LeVJEPA makes a token of every frame, so its
+motion is got by attention in every reading, with two frames as with eight. Two
+things follow. D9's fall with four frames is not a step from one level to the other:
+it is the same level with more frames to attend to, which it was never shown; that
+is what D10 changes. And `w14` has never been asked for the speed of a move that
+lies between two of its tokens. A reading that asks it (each frame shown twice, so
+that the move lies only between tokens) is not built; what `w14` is to be told of
+the time there has to be settled first, and it is designed once the common test is
+read.
+
+**What D10 is.** D9 with one thing changed. The drawn view is L frames, k apart,
+that END at frame s, with L drawn for each batch from 2, 3, 4, 6 and 8 (one length a
+batch, so that a batch stacks), and the encoder is told the seconds between them. The
+reference view stays the two frames (s - r, s) and the later frame stays s + h. Every
+term is D9's, on the tokens of frame s. The rate term then asks that the token of
+frame s be the same whether one frame was seen before it or seven. These are the
+clips the common test feeds a model with a token a frame: frames evenly k apart that
+end at the label. `app/rate_views/stage_d.py` (`--arm D10`, `--lengths`,
+`--start-from`) and `app/rate_views/video.py`. D1, D5, D8 and D9 give the numbers
+they gave, to the last bit: 8 updates each on the small model, on rendered frames and
+through the loader of a list of videos, under the last commit's code and under this
+one, every loss and the saved weights the same. A view of two frames is picked as it
+was (held against a copy of the old picker in the tests). That is with a stand-in for
+the decoder. With decord the frames of an example are now asked for once each and in
+the order they lie in the video: the same frames if decord gives the frame asked for
+whatever the order, which one command on the server checks before the cost run.
+
+**Where what is trained on and what the test feeds are not the same** (an independent
+review, before any run; none of it is new with D10 but the third):
+- The gaps. The test reads pairs 1, 2, 4 and 6 frames apart, as many of each. Training
+  draws the gap evenly in the logarithm of seconds, as D9's did: at 24 frames a second
+  6 frames is drawn in about 1 example in 20, and 3 or 5, which are never read, in
+  about 3 in 10.
+- The picture. The test feeds the centre square of the whole frame at 256 pixels;
+  training a random crop, mirrored half the time, at 224.
+- The lengths. Training also shows 3 frames.
+- The time. The test counts from the first frame of a clip, training from the last;
+  only the time between frames is used, so they agree. RoboTAP's seconds are those of
+  the rate the test takes it to have.
+The frames, their order, which is last and the token read are the same.
+
+**What a run can no longer do** (found by the review, mended before any run). The
+folder of a run says the lengths where they are not the arm's own, and that it began
+from saved weights (`-len8`, `-len2-4`, `-warm`); and a folder that holds the weights
+of a run is not written into without `--overwrite`. Before this, `--arm D9 --lengths
+2 4` would have written over the folder that holds D9's weights, which the screen
+begins from. Every line of the log ends with the GPU memory in use and held so far,
+so that a run that dies has said it; and what is held and not in use is given back
+before a reading, which is another program on the same GPU.
+
+**An outside review the user brought, 2026-12-24, before any run; what holds of it and
+what was done.**
+- *Does `--past-tokens 2` feed four frames to a model with a token a frame?* It does:
+  four frames, evenly spaced, that end at the label (the real command is run whole on
+  a stand-in in the tests and the clips it feeds are counted).
+- *What an update held was still held when a reading began*: the gradient of every
+  weight and the graph of the last batch, which emptying the cache cannot give back.
+  They are let go now as soon as the update is made.
+- *A sensitivity that is not a number passed the rule that stops a run.* It stops it
+  now, in every arm, and a first reading that is not a number is refused.
+- *The time told to a view of eight frames.* Only the time between one frame and the
+  next is used, 0.25 s at most as with two frames, never the 1.75 s the view reaches
+  back; held in a test.
+- *A short video cannot give a long view with a wide gap*, and the gap is drawn again
+  with the video, so that long views could be of narrower gaps than was drawn for.
+  Every example now says how many videos gave way to it, the run counts them by
+  length of view, and the count is read in the cost run before anything is said of
+  the gaps of long views.
+- *The first batch is of the longest length*, so that a run with no room for it says
+  so at the first update and not hours in.
+- *Frames are read once each and in the order they lie in the video* (the reference
+  frame lies before the view's last but one, and is the same frame where r equals k).
+- *A run begun from weights waits for nothing* unless told to: its head is trained
+  and its terms are in. `--lengths` are put in order, so that one run has one folder.
+- *The rate and prediction terms are also logged by length of view*: a mean over every
+  length hides one that does not come down.
+- **What D10 cannot show, and no line of it stands for.** The cheapest way to give
+  the same token of frame s whatever came before is to attend to the frame before it
+  and to nothing older. So if 118 to 120 hold, the speed is counted in time at any
+  length of clip; nothing is known from it of whether more than the last two frames
+  are put to use. That is the memory of the design's section 23, a part still to be
+  trained.
+
+**Not in it.** 16 frames, the length the tracking test feeds and the released model
+was made for: what it costs on the GPU is not measured, and the first run below
+measures it. A length held back: 3 is trained on and not tested; 2, 4, 6 and 8 are
+both; whether a length never shown does as well is not asked here.
+
+**The runs, in order; each waits for the one before.**
+1. *Cost* (not measured yet): 20 updates with views of 8 frames only, then 20 with 16
+   only, at D9's batch of 32, with `--freeze 0` and a reading at update 10. Read:
+   seconds an update, the GPU memory in use and held, and what a reading takes. With
+   the default wait the released weights would get no gradient in 20 updates and the
+   optimiser would hold nothing for them, so that the memory read would be under what
+   the run holds from update 900 on; and the first reading of a run is taken before
+   training holds anything. It sets the batch and whether 16 goes in.
+2. *Screen*: D10 begun from D9's weights at update 9,000 (seed 0), 3,000 updates, no
+   wait and no ramp, read every 500 updates on 40 videos of RoboTAP, alone and at the
+   end of a clip of 4 frames. Its reading at update 0 is D9's own, and the rule that
+   stops a run reads the fall from there. The two readings are not on the same
+   labels: with every 12th frame the lone token is read from frame 12 and the clip
+   from frame 24; each is held against its own value at update 0.
+3. *The run that is claimed*: D10 from the released model, D9's recipe, 9,000
+   updates, seeds 0 and 1; read by the common test (2, 4, 6, 8 frames), tracking and
+   `pointtrack-follow`.
+
+**Predictions** for run 3, each seed, on RoboTAP by the common test. A size is a guide
+(the user's ruling of 2026-12-24): a miss by a hair is given as its figure.
+- **118.** At the end of clips of 4, 6 and 8 frames the share at 4 and 6 frames apart
+  is 0.50 or under (D9: 0.76 to 0.80; the released model: 1.0 or more). Near 6 in 10.
+- **119.** The lone token keeps it: share at 2, 4 and 6 frames apart 0.50 or under
+  (D9: 0.38, 0.31, 0.28). Near 7 in 10.
+- **120.** The token says the same whatever came before: at 4 and 6 frames apart the
+  share at 4, 6 and 8 frames is within 0.15 of the lone token's. Near 5 in 10.
+- **121.** The motion is not dropped: at every length, and at 2, 4 and 6 frames apart,
+  sensitivity is no more than 0.15 under the released model's at that length (the
+  common test gives the released model's). Near 7 in 10.
+- **122.** Tracking is no worse than D9's 53.5 (released 57.7). Near 6 in 10. Why D9
+  lost 4.2 is not known; the tracking test feeds clips of 16 frames, which neither D9
+  nor D10 is shown. No rule hangs on it.
+- **123.** The two seeds agree: their shares are within 0.10 of each other at every
+  length. Near 6 in 10.
+
+For the screen (run 2), on its own readings:
+- **124.** By update 3,000 the share at the end of a clip of 4 frames, at 4 and 6
+  frames apart, is under its value at update 0 by 0.20 or more, and the lone token's
+  is over its value at update 0 by 0.10 at most. Near 6 in 10.
+
+**The rule.**
+- *Screen.* 124 holds: run 3 is begun. The share at the end of a clip does not fall
+  (by under 0.05): run 3 is not begun, and how the rate term goes for long views is
+  read first. Between the two: run 3 is begun and this is said.
+- *Run 3.* 118, 119 and 121 hold on both seeds: the model without a teacher is where
+  `w14` is on this test; next are the reading across tokens for `w14`, views of 16
+  frames, and the step on real video (`pointtrack-ahead`). 118 fails where 124 held:
+  one thing is changed, a longer run or a heavier rate term. 119 fails: the long
+  views took the two-frame behaviour away, and more of the batches are given two
+  frames. 121 fails: the motion was dropped (failure F1), which the run's own stop
+  rule is there for.
 
 ## 11a. Results
 
@@ -8459,6 +8706,156 @@ frames apart; the first and last rows are stage D's, from §11a.
   lengths that end at the same frame and ask for the same token. No training is begun
   on this alone.
 - 33 and 45 minutes, one after the other.
+
+### Following things through real video by their look, on DAVIS, scored 2026-12-24 (server, commit `609b170`, `pointtrack-follow --every 1 --tag davis`; the released V-JEPA 2.1 ViT-B and LeVJEPA ViT-L; nothing trained, no readout fitted)
+
+Predictions 107 to 113 and the rule: §11, 2026-12-24, last. The 30 DAVIS videos of
+TAP-Vid, every frame a start, 256 pixels. The run on RoboTAP ended later the same
+evening and is below, after DAVIS; DAVIS is the set that counts for 111 to 113. In brackets: LeVJEPA where the prediction was made of V-JEPA 2.1.
+
+| | Asked | V-JEPA 2.1 | LeVJEPA | |
+|---|---|---|---|---|
+| 107 | `closer` 0.70 or more at 1 to 2 patches, interval above 0.5, both | 0.90 [0.88, 0.92] | 0.86 [0.84, 0.88] | met |
+| 108 | pixels: way 0.92 at 1 to 2 patches and 0.80 at 2 to 4 | 0.58 [0.50, 0.67]; 0.52 [0.37, 0.66] | | **failed** |
+| 109 | V-JEPA 2.1 by its token: way 0.80 at 2 to 4 patches | 0.91 [0.88, 0.95] | (0.84 [0.78, 0.88]) | met |
+| 110 | pixels: going back tells a match off by over 4 px, 0.80 | 0.96 [0.95, 0.97] | | met |
+| 111 | `changed`: `views, foreseen` over the better of `first, foreseen` and `fixed, foreseen` by 0.05, interval above 0, and by more than on `unchanged` | over `fixed, foreseen` (the better, 0.328 against 0.319): **+0.048** [+0.004, +0.099]; `unchanged` +0.013 [-0.029, +0.061] | (+0.07 [+0.03, +0.11]; -0.01 [-0.03, +0.01]) | **failed**, by 0.002 |
+| 112 | the same over `latest, foreseen`: 0.02, interval above 0, and by more than on `unchanged` | +0.18 [+0.12, +0.25]; `unchanged` +0.43 [+0.36, +0.49] | (+0.20 [+0.13, +0.27]; +0.43 [+0.37, +0.50]) | **failed** |
+| 113 | `views, foreseen` over `views`, after the point was hidden: 0.02, interval above 0 | +0.01 [-0.02, +0.04] | (+0.00 [-0.03, +0.02]) | **failed** |
+
+**The match, V-JEPA 2.1**, way by how far the point moved (patches):
+
+| | 0 to 0.25 | 0.25 to 0.5 | 0.5 to 1 | 1 to 2 | 2 to 4 | 4 or more |
+|---|---|---|---|---|---|---|
+| by its token (wrong is over 16 px) | 0.27 | 0.51 | 0.77 | 0.89 | 0.91 | 0.88 |
+| by the 16 x 16 pixels about it (over 4 px) | 0.84 | 0.78 | 0.69 | 0.58 | 0.52 | 0.32 |
+| pixels, share wrong | 0.12 | 0.23 | 0.33 | 0.46 | 0.54 | 0.70 |
+
+Going back tells a wrong match: pixels 0.96, tokens 0.84 (LeVJEPA 0.85). LeVJEPA by its
+token: way 0.22, 0.43, 0.69, 0.81, 0.84, 0.76.
+
+**The memory**, share of frames in which the point followed is within 16 px of the true
+one (5,973 frames; 4,401 a patch or more from where it was given; 1,467 in each third;
+869 after it was hidden). V-JEPA 2.1 / LeVJEPA:
+
+| | all | moved | `changed` | `unchanged` | after hidden | says it is sure where it is off the thing |
+|---|---|---|---|---|---|---|
+| `first` | 0.69 / 0.62 | 0.62 / 0.54 | 0.30 / 0.22 | 0.89 / 0.82 | 0.54 / 0.48 | 0.39 / 0.37 |
+| `fixed` | 0.69 / 0.63 | 0.64 / 0.57 | 0.34 / 0.28 | 0.87 / 0.83 | 0.51 / 0.45 | 0.37 / 0.38 |
+| `latest` | 0.41 / 0.35 | 0.33 / 0.25 | 0.19 / 0.14 | 0.45 / 0.39 | 0.14 / 0.07 | 0.87 / 0.84 |
+| `blended` | 0.58 / 0.52 | 0.52 / 0.44 | 0.30 / 0.28 | 0.70 / 0.63 | 0.30 / 0.23 | 0.81 / 0.81 |
+| `views` | 0.72 / 0.65 | 0.66 / 0.60 | 0.37 / 0.33 | 0.88 / 0.82 | 0.55 / 0.44 | 0.89 / 0.89 |
+| `views, foreseen` | 0.72 / 0.65 | 0.66 / 0.59 | 0.38 / 0.34 | 0.88 / 0.81 | 0.56 / 0.44 | 0.90 / 0.88 |
+| `still` (never moves) | 0.26 | 0.00 | 0.00 | 0.00 | 0.22 | |
+
+**By the rule.**
+- **107 holds, and 109.** The look of a thing goes with it in both encoders on real video,
+  and the tokens say which way it went once it has gone half a patch or more. The step
+  that moves content is designed for real video, on V-JEPA 2.1 (the larger `closer`),
+  with predictions of its own and a step that is told the time and moves nothing as what
+  it has to beat.
+- **Its velocity comes from neither alone.** The rule said whichever of pixels and tokens
+  finds the way better. Under half a patch that is the pixels (0.84 and 0.78 against
+  0.27 and 0.51); over it the tokens (0.77 to 0.91 against 0.69 to 0.32).
+- **108 failed, and the rendered world had said otherwise.** On real video the pixels
+  about a point are wrong by more than 4 px in 0.46 of the moves of 1 to 2 patches.
+  Section 20 of the design (0.54 against 0.21) was of sliding textures.
+- **110 holds:** going back may say what is written into a memory. But a memory that
+  changes cannot tell that it has left the thing: it calls itself sure in 0.81 to 0.90
+  of the frames in which it is off it, where the first look does in 0.37 to 0.39.
+- **112 failed as it was written to be able to.** `latest` loses more where the thing
+  looks as at first (0.43) than where it does not (0.18): it drifts off, which is not
+  forgetting. What stands without a prediction: a memory replaced by each latest look is
+  the worst of all (0.41 of all frames against 0.69 for one never changed).
+- **113 failed:** the velocity adds nothing to any memory here (0.00 to 0.01 everywhere).
+  By the rule foreseeing is left out of the memory.
+- **111 failed, on both sets, by the size asked** (read off the report files to four
+  places: +0.048 on DAVIS and +0.045 on RoboTAP where 0.05 was asked). Its two other
+  parts hold on both: the interval is above 0 and the gain is larger than on
+  `unchanged`. So several views do gain where a thing looks otherwise and nowhere else,
+  and the gain is under what was asked before the run. **By the rule the idea is not
+  claimed on this evidence and the simplest memory is used**: the first look, which
+  always answers. Between `unchanged` and `changed` the first look loses 0.57 (0.89 to
+  0.32, foreseen) and several views get back 0.05 of it; in LeVJEPA 0.07 to 0.12 of
+  0.60. Most of what is lost when a thing looks otherwise is not got back by any memory
+  made of these tokens. That is of tokens no one taught to be remembered by; it says
+  nothing of an encoder that is.
+- **The user's ruling, the same night.** The 0.05 was a size chosen by judgement, and
+  0.048 is not another result than 0.05. The line as written before the run is left
+  above as it was. What is recorded as the finding is the figure: a gain of 0.045 to
+  0.048, on both sets, its interval above 0, only where the thing looks otherwise. The
+  idea is not called failed and **the memory stays in the long-term design, as a part
+  to be trained**. Nothing more than that figure is claimed of it from frozen tokens,
+  and the step below is built without it.
+- None of it enters the present paper.
+
+**Limits.** 30 videos, so the intervals are wide and one video can move a line. The third
+called `changed` is by how alike the encoder's own token at the true place is to the
+first: it holds turning, but also blur, shade and a thing partly covered. One square of
+256 pixels. No run time was in what was pasted.
+
+**RoboTAP, in the same evening** (265 videos, every 12th frame a start, `=== FOLLOW DONE`;
+D9 at 9,000 updates and `w14` at epoch 90 read beside, in brackets where the prediction
+was of another model). The two sets agree on every line.
+
+| | Asked | V-JEPA 2.1 | LeVJEPA | D9 | `w14` | |
+|---|---|---|---|---|---|---|
+| 107 | `closer` 0.70 at 1 to 2 patches, both | 0.93 [0.92, 0.93] | 0.86 [0.85, 0.87] | (0.84 [0.83, 0.85]) | (0.93 [0.92, 0.93]) | met |
+| 108 | pixels: way 0.92 and 0.80 | 0.79 [0.76, 0.80]; 0.67 [0.63, 0.71] | | | | **failed** |
+| 109 | token: way 0.80 at 2 to 4 patches | 0.90 [0.88, 0.92] | (0.79 [0.75, 0.82]) | (0.69 [0.66, 0.73]) | (0.92 [0.90, 0.93]) | met |
+| 110 | pixels: going back 0.80 | 0.94 [0.93, 0.94] | | | | met |
+| 111 | `changed`, over the better of the two first looks by 0.05, more than on `unchanged` | over `fixed, foreseen` (0.301 against 0.171): **+0.045** [+0.024, +0.068]; `unchanged` +0.007 [-0.012, +0.029] | (+0.05 [+0.04, +0.06]; -0.02) | (+0.02 [+0.02, +0.04]; -0.01) | (+0.03 [+0.02, +0.05]; +0.01) | **failed**, by 0.005 |
+| 112 | over `latest, foreseen`, more than on `unchanged` | +0.23 [+0.21, +0.25]; `unchanged` +0.50 [+0.47, +0.53] | (+0.14; +0.44) | (+0.05; +0.40) | (+0.23; +0.51) | **failed** |
+| 113 | over `views`, after hidden, 0.02 | +0.00 [-0.00, +0.01] | (-0.00) | (-0.00) | (-0.00) | **failed** |
+
+The memory on RoboTAP, share of frames within 16 px, `moved` / `changed` / `unchanged`
+(166,735 frames a patch or more from where the point was given; 55,579 in each third).
+Six frames in ten of all are of points still within 16 px of where they were given
+(`still` 0.60), so `all` says little here.
+
+| | V-JEPA 2.1 | LeVJEPA | D9 | `w14` |
+|---|---|---|---|---|
+| `first` | 0.45 / 0.16 / 0.79 | 0.43 / 0.19 / 0.68 | 0.25 / 0.07 / 0.49 | 0.47 / 0.16 / 0.79 |
+| `fixed` | 0.58 / 0.31 / 0.82 | 0.44 / 0.19 / 0.68 | 0.32 / 0.10 / 0.56 | 0.59 / 0.32 / 0.83 |
+| `latest` | 0.22 / 0.12 / 0.32 | 0.15 / 0.10 / 0.20 | 0.11 / 0.07 / 0.16 | 0.22 / 0.12 / 0.32 |
+| `blended` | 0.34 / 0.18 / 0.51 | 0.24 / 0.15 / 0.34 | 0.18 / 0.09 / 0.28 | 0.33 / 0.18 / 0.49 |
+| `views` | 0.59 / 0.34 / 0.82 | 0.44 / 0.23 / 0.64 | 0.33 / 0.12 / 0.55 | 0.60 / 0.35 / 0.83 |
+
+- **Both sets say the same**, on robots at a table and on things filmed out of doors:
+  the look goes with the thing; tokens find the way past half a patch and pixels under
+  it; several views gain 0.05 where the thing looks otherwise and nothing where it does
+  not; a memory replaced by the latest look is the worst; the velocity adds nothing.
+- **`w14` follows things as well as the model it began from** (0.60 / 0.35 / 0.83
+  against 0.59 / 0.34 / 0.82; way 0.92 against 0.90 at 2 to 4 patches). No prediction was
+  made of it. Being taught speed has cost it nothing here.
+- **D9 follows them worse than the released LeVJEPA** (0.33 / 0.12 / 0.55 against 0.44 /
+  0.23 / 0.64), and its tokens of two points of one video are far more alike (0.73
+  against 0.35 at 1 to 2 patches). No prediction was made of it.
+- **A first look that answers only when sure does worse than one that always answers**
+  on RoboTAP (`first` 0.16 on `changed`, `fixed` 0.31), and not on DAVIS (0.30, 0.34).
+- **What `foreseen` could show is narrow.** A point is looked for within 2.5 patches of
+  where it is foreseen, more for each frame it is lost, and few points go further than
+  that in a frame; after it was hidden is where a velocity could tell, and it did not.
+
+**Where the point followed is when the thing is lost** (read off the saved rows the same
+night, no GPU, no prediction; V-JEPA 2.1, `views` / `fixed`; pixels of the 256-pixel
+square from the true place):
+
+| | frames | within 16 | 16 to 32 | 32 to 64 | over 64 | median patches from its start, frames after it |
+|---|---|---|---|---|---|---|
+| DAVIS, `changed` | 1,467 | 0.37 / 0.34 | 0.25 / 0.24 | 0.20 / 0.20 | 0.18 / 0.22 | 4.1, 40 |
+| DAVIS, `unchanged` | 1,467 | 0.88 / 0.87 | 0.06 / 0.04 | 0.03 / 0.02 | 0.04 / 0.07 | 2.3, 24 |
+| RoboTAP, `changed` | 55,579 | 0.34 / 0.31 | 0.25 / 0.20 | 0.19 / 0.20 | 0.22 / 0.29 | 5.0, 160 |
+| RoboTAP, `unchanged` | 55,579 | 0.82 / 0.82 | 0.07 / 0.05 | 0.04 / 0.03 | 0.07 / 0.10 | 2.9, 116 |
+
+- Where the thing looks otherwise a quarter of the frames are one to two patches off,
+  which is on the thing or beside it, and four in ten are further than two patches,
+  which is on something else.
+- **The third called `changed` is also later and further from where the point was
+  given** (4.1 patches and 40 frames on DAVIS where `unchanged` has 2.3 and 24), so it is
+  not of the look alone. Time alone does not make the loss: of the moved frames `views`
+  is on the point in 0.77, 0.64, 0.63 and 0.64 on DAVIS at up to 12, 24, 48 and more
+  frames after its start, and in 0.79, 0.76, 0.72 and 0.55 on RoboTAP.
 
 ## 12. Order and cost
 

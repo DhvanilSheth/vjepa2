@@ -1129,3 +1129,47 @@ trained, whether the look goes with the thing (section 19), whether matching fin
 it went and knows its mistakes (section 20), and which memory stays on a thing that has
 moved and looks otherwise (this section). Predictions 107 to 113 and the rule: protocol,
 §11, 2026-12-24, last.
+
+## 23. The step on real video: what moving alone is worth, then a step that learns (2026-12-24, night)
+
+**What real video said today** (protocol §11a; DAVIS and RoboTAP, nothing trained, the two
+agree). The look of a thing goes with it in the released encoders. Tokens say which way
+it went once it has gone half a patch, pixels under that, and going back tells a wrong
+match. A memory replaced by the latest look drifts off the thing; several views held to
+the first gain 0.05 where it looks otherwise, a hair under the size written before the
+run and on both sets, so the memory of section 22 is **a part to be trained** and not
+one that frozen tokens give; this step is built without it. The velocity adds nothing to a
+memory. Matching by pixels alone, which served in the rendered world (section 20),
+fails on real video past half a patch.
+
+**So one thing is left of sections 19 to 22 to build on: the look goes with the thing.**
+A step that foretells the next frame by moving what each place holds to where it is
+going is the part of the idea that this supports. It is taken in two parts, the cheap
+one first.
+
+**First, nothing trained: `pointtrack-ahead`.** For points people tracked: where two
+frames say a point is going, is it there a little later, and is its look there? With
+the true velocity that says how steady real motion is; with the measured one, whether it
+can be found. Predictions 114 to 117 and the rule: protocol §11, 2026-12-24, night. If
+moving alone gets little, no step is built on it.
+
+**Then, if it holds: a step that learns, against one that moves nothing.** Not specified
+further until the first part is read. What is fixed now:
+- **Seen:** the frozen encoder's tokens of two frames, each frame alone. **Asked:** its
+  tokens of a later frame. The times are told in seconds. The targets are frozen, so
+  there is nothing to collapse.
+- **Four ways.** `stays`: the last frame's tokens. `carried`: every place's token moved
+  to where its measured velocity puts it, weights that land on one place made to sum to
+  one, a place nothing lands on keeping what it had; nothing learned. `told`: a small
+  network over the tokens of both frames with the times, nothing moved by hand, which is
+  DINO-world's kind. `carried, then put right`: the same network, given the carried
+  tokens as well.
+- **Trained** on real video with no labels, the list `w14` was trained on. **Scored** on
+  the rows of the first part, people's tracks, never seen in training: `gets`, and
+  whether the thing is found where it truly is in the frame foretold.
+- **What would be claimed:** `carried, then put right` over `told` and over `carried`,
+  by sizes written after the first part is read and before anything is trained. If it
+  does not beat both, moving content by hand is not a contribution on real video.
+- **Not in it:** the memory of section 22, foreseeing inside a memory, and training the
+  encoder. `w14` is read beside V-JEPA 2.1: it follows things as well (0.60 against 0.59
+  of the moved frames on RoboTAP).
