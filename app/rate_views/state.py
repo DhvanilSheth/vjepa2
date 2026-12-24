@@ -200,14 +200,22 @@ def gain_on(x, found):
     return out
 
 
+def split_at(model, tokens, frames):
+    """(a, m) of tokens whose two frames were told to be `frames` apart: S12 has to know, the others cannot."""
+    if not getattr(model, "formula", False):
+        return model.split(tokens)
+    return model.split(tokens, torch.full((len(tokens),), frames / readings.FPS, device=tokens.device))
+
+
 def two_steps(model, tokens, device, batch=200, alone=None):
     """{seconds: {"a", "m", "both"}, "mean": the same}, distance over size; tokens [n, P, D] at `STEP_FROM` frames.
     `alone`: the tokens the look is taken from, if not those."""
     out = {}
     with torch.no_grad():
-        a, m = (torch.cat(part) for part in zip(*(model.split(t.to(device)) for t in tokens.split(batch))))
+        parts = [split_at(model, t.to(device), STEP_FROM) for t in tokens.split(batch)]
+        a, m = (torch.cat(part) for part in zip(*parts))
         if alone is not None:
-            a = torch.cat([model.split(t.to(device))[0] for t in alone.split(batch)])
+            a = torch.cat([model.look(t.to(device)) for t in alone.split(batch)])
         spreads = [np.float64(split.spread(part)) for part in (a, m)]  # one of 0 then gives no number, and no error
 
         def step(state, seconds):
@@ -231,36 +239,36 @@ def read(model, flicker=None, device="cpu", n_scenes=600, per_scene=4, n_boot=50
     """{"tokens": reading, and for a model with a split state "a", "m" and "two_steps"}."""
     found = collect(model, flicker, device, n_scenes, per_scene, seed)
     where, quiet = found["moving"], found["still"]
-    parts = {"tokens": lambda x: x}
+    parts = {"tokens": lambda x, gap: x}
     if hasattr(model, "split"):
 
         paced = getattr(model, "pace", False)
 
-        def velocity(x):
+        def velocity(x, gap):
             with torch.no_grad():
-                m = model.split(x.to(device))[1]
+                m = split_at(model, x.to(device), gap)[1]
                 return (model.velocity(m) if paced else m).cpu()
 
         def part(which):
-            def of(x):
+            def of(x, gap):
                 with torch.no_grad():
-                    return model.split(x.to(device))[which].cpu()
+                    return split_at(model, x.to(device), gap)[which].cpu()
 
             return of
 
         parts.update(a=part(0), m=velocity)
         if paced:
-            parts["way_and_speed"] = lambda x: model.way_and_speed(part(1)(x))
+            parts["way_and_speed"] = lambda x, gap: model.way_and_speed(part(1)(x, gap))
     out, rows = {}, {}
     for name, of in parts.items():
-        rows[name] = {gap: of(value[where]).numpy() for gap, value in found["tokens"].items()}
-        other = {gap: of(value).numpy() for gap, value in found["other"].items()}
+        rows[name] = {gap: of(value[where], gap).numpy() for gap, value in found["tokens"].items()}
+        other = {gap: of(value, gap).numpy() for gap, value in found["other"].items()}
         out[name] = read_part(rows[name], other, found, n_boot)
         if name == "m":
             others = other
     if "m" in out:
         m, scenes = rows["m"], [index[0].numpy() for index in (where, quiet)]
-        resting = {gap: parts["m"](value[quiet]).numpy() for gap, value in found["tokens"].items()}
+        resting = {gap: parts["m"](value[quiet], gap).numpy() for gap, value in found["tokens"].items()}
         out["m"]["still"] = {
             str(gap): still_over_moving(m[gap], resting[gap], *scenes, n_boot=n_boot) for gap in readings.PAIRS
         }

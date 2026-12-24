@@ -6,7 +6,7 @@
 
 """A state split into look and motion, and a step in seconds: arms S1 to S5 of
 V3_STRING/STATE_AND_STEP_DESIGN.md, sections 3 and 5, S6 to S9 of its
-section 14, and S10 of its section 16.
+section 14, S10 of its section 16, and S11 to S13 of its section 17.
 
 Two linear maps of a token, neither told any time: the look `a` (32 numbers)
 and the motion `m` (8 numbers).  One update shows the encoder four views of
@@ -127,6 +127,31 @@ They are on the speed and not on the pace because a way is short where it is not
 sure, and it is least sure of what moves fast: with the pace alone held to them the
 velocity fell behind by what the way had lost.
 
+THREE QUESTIONS ON S10, one thing changed in each (section 17).
+
+  S11   `carry`: the step moves what a patch holds and does not have to find out
+        that content moves.  move = W velocity(m) h, in patches, W two by two and
+        learned; what the patch holds goes, through fixed matrices whose weights
+        hang on where a cell lies from where the patch lands and on nothing else
+        (`Carry`), into the 16 cells about that place:
+          a' = a + Carry(a, move) - Carry(a, 0) + G(a, h) - G(a, 0)
+          m' = m + Carry'(m, move) - Carry'(m, 0)
+        The difference term keeps its network.  No term says which numbers of the
+        way are across and down, nor which hand they have, and W cannot be trained
+        from one hand to the other.  So while the terms on views come in W is set,
+        every fifth update: the fit of the velocity to how the pixels of a patch are
+        seen to move between the reference view's two frames (`seen_to_move`), four
+        numbers, from no label and with no gradient to anything.  From then on it is
+        trained.
+  S12   `formula`: the encoder is told no time.  The last number read from a token
+        is the logarithm of a distance, and pace = it - log2(gap told).  Another
+        told gap then asks nothing, so that view and its terms are left out.
+  S13   `back_most`: the terms that use the back view, and C, are over the scenes
+        whose drawn gap is that at most (always the one with the shortest), where
+        motion has to be steady for twice as long and no more.  What says where
+        something moves is then the mean of the way at the drawn and the reference
+        gap, for every scene.
+
 S6 AND S9 are not repairs.  They ask what in the loss of S3 keeps motion in the
 token: S6 is S3 without the terms on m itself, and S9 is S6 with a later view
 of one frame, as A8 has it.
@@ -149,7 +174,8 @@ FAINT = 0.3  # the other scene's frame is mixed in at a share drawn from 0 to th
 # two_steps: the term of S4.  on_motion (S6, S9): False leaves out every term on m itself, agree, step_m and held; m is
 # then only what the step is told times the horizon.  back, clock, each (S7, S8), alone (S8): the
 # repair above; numbers: of m.  later (S9): "frame", the later view has one frame, and there is no m to aim at.
-# pace (S10): the last of the numbers is a logarithm, and the velocity made of the way and it.
+# pace (S10): the last of the numbers is a logarithm, and the velocity made of the way and it.  carry (S11), formula
+# (S12), back_most (S13, seconds): the three questions above.
 ARMS = {
     "S1": dict(told="product", still="partly", two_steps=False),
     "S2": dict(told="apart", still="partly", two_steps=False),
@@ -164,6 +190,9 @@ ARMS = {
         told="product", still=None, two_steps=False, back=True, clock=True, each=True, numbers=3, alone=True, pace=True
     ),
 }
+ARMS["S11"] = dict(ARMS["S10"], carry=True)
+ARMS["S12"] = dict(ARMS["S10"], clock=False, formula=True)
+ARMS["S13"] = dict(ARMS["S10"], back_most=1.0 / 16.0)
 PURPOSE = {
     "S1": "look and motion apart, a step told motion x horizon",
     "S2": "S1 with the horizon told apart from the motion",
@@ -175,6 +204,9 @@ PURPOSE = {
     "S8": "S7 with the look taken from the anchor frame alone",
     "S9": "S6 with a later view of one frame",
     "S10": "S8 with motion as a way and the logarithm of the speed",
+    "S11": "S10 with a step that carries what a patch holds to where it goes",
+    "S12": "S10 with the gap taken off by a formula, the encoder told no time",
+    "S13": "S10 with the reversed view counted at short gaps alone",
 }
 
 
@@ -189,6 +221,7 @@ MOST_PACE = 10.0
 # of each of the four terms on the speed.  Chosen on the first 400 updates with pictures, not to be raised lightly: at
 # 1 still patches, which flicker, kept a way 0.8 to 1.0 as long as moving ones, at 0.2 0.5 to 0.7, at this 0.4 to 0.6
 PACE_WEIGHT = 0.07
+SET_EVERY = 5  # updates between two settings of S11's W while the terms on views come in
 LOG_FLOOR = 1e-6  # the same inside the logarithm of `held`: small beside the other, and 1 + it is not 1 in 32 bits
 ON_MOTION = ("agree", "rest", "elsewhere", "step_m", "held")  # the terms S6 leaves out; it has no rest and elsewhere
 FLOOR = 1e-6  # added to V: m the same everywhere has a V of 0, whose square root has no gradient
@@ -223,16 +256,62 @@ class Fade(nn.Module):
         return nn.functional.pad(a, (0, 1), value=1.0) @ matrix.transpose(1, 2)
 
 
+class Carry(nn.Module):
+    """What patches hold, put where they go.  Patch j of a grid lands at q = p_j +
+    move_j, in patches (across, down); each of the 16 cells about q gets
+
+      C(cell - q) x_j,   C(r) = window(r) sum_k w_k(r) B_k,
+
+    B_k `rank` fixed matrices, w_k(r) smooth in r (products of the first four waves
+    across and down).  Linear in x: what is carried does not say where to.  It
+    begins at 0.  What lands outside the picture is lost."""
+
+    WAVES = 4
+    FAR = 20.0  # patches: a move is held to this, past the picture on every side
+
+    def __init__(self, given, out, grid, rank=24):
+        super().__init__()
+        self.grid, self.out = grid, out
+        self.matrices = nn.Parameter(torch.randn(rank, out, given) / given**0.5)
+        self.weights = nn.Parameter(torch.zeros((1 + 2 * self.WAVES) ** 2, rank))
+        down, across = torch.meshgrid(torch.arange(grid), torch.arange(grid), indexing="ij")
+        self.register_buffer("place", torch.stack([across, down], dim=2).view(-1, 2).float(), persistent=False)
+        near = torch.arange(-1.0, 3.0)
+        near = torch.stack(torch.meshgrid(near, near, indexing="ij"), dim=2).view(-1, 2)
+        self.register_buffer("near", near, persistent=False)
+
+    def forward(self, x, move):
+        """x [B, P, given], move [B, P, 2] -> [B, P, out]."""
+        n, p, _ = x.shape
+        lands = self.place + move.clamp(-self.FAR, self.FAR)
+        cell = lands.floor()[:, :, None] + self.near  # [B, P, 16, 2]
+        away = cell - lands[:, :, None]  # within -2 and 2
+        waves = [torch.ones_like(away)]
+        for k in range(1, self.WAVES + 1):
+            waves += [(torch.pi * k * away / 2).sin(), (torch.pi * k * away / 2).cos()]
+        waves = torch.stack(waves, dim=4) * (torch.pi * away / 4).cos().square()[..., None]
+        across, down = waves.unbind(dim=3)  # [B, P, 16, waves]
+        weights = (across[..., :, None] * down[..., None, :]).flatten(3) @ self.weights  # [B, P, 16, rank]
+        each = (x @ self.matrices.flatten(0, 1).T).view(n * p, -1, self.out)
+        put = weights.flatten(0, 1) @ each  # [B P, 16, out]
+        inside = ((cell >= 0) & (cell <= self.grid - 1)).all(dim=3)
+        cell = cell.clamp(0, self.grid - 1).long()
+        index = cell[..., 1] * self.grid + cell[..., 0] + p * torch.arange(n, device=x.device)[:, None, None]
+        put = put.view(-1, self.out) * inside.view(-1, 1)
+        return x.new_zeros(n * p, self.out).index_add(0, index.view(-1), put).view(n, p, self.out)
+
+
 class Model(nn.Module):
-    """An encoder of a token per frame that is told the times of its frames,
-    the two maps of the state, the step, and the difference term's networks."""
+    """An encoder of a token per frame that is told the times of its frames (but
+    in S12), the two maps of the state, the step, and the difference term's networks."""
 
     def __init__(self, arm, frame=world.FRAME, patch=8, dim=128, depth=4, heads=4, width=32):
         super().__init__()
         self.kind, self.arm, self.width = "frame", arm, width
         self.alone, self.pace = ARMS[arm].get("alone", False), ARMS[arm].get("pace", False)
         self.apart, numbers = ARMS[arm]["told"] == "apart", ARMS[arm].get("numbers", MOTION)
-        self.encoder = toy.ENCODERS["frame"](frame=frame, patch=patch, dim=dim, depth=depth, heads=heads, timed=True)
+        self.formula, timed = ARMS[arm].get("formula", False), not ARMS[arm].get("formula", False)
+        self.encoder = toy.ENCODERS["frame"](frame=frame, patch=patch, dim=dim, depth=depth, heads=heads, timed=timed)
         self.tokens_per_step = self.encoder.grid**2
         self.look, self.motion = nn.Linear(dim, width), nn.Linear(dim, numbers)
         with_motion = width + (WAY if self.pace else numbers) + int(self.apart)
@@ -240,21 +319,40 @@ class Model(nn.Module):
         def moves(out):
             return toy.Predictor(with_motion, self.encoder.grid, dim=dim, heads=heads, width_out=out, told=False)
 
-        self.moves, self.fades = moves(width + numbers), Fade(width, width, dim)  # F and G
+        if ARMS[arm].get("carry", False):
+            self.moves, self.where = None, nn.Parameter(torch.eye(WAY))  # W
+            self.carries = nn.ModuleList([Carry(size, size, self.encoder.grid) for size in (width, numbers)])
+            self.register_buffer("met", torch.zeros(2 * WAY, WAY), persistent=False)  # what W is set from
+            self.fades = Fade(width, width, dim)
+        else:
+            self.moves, self.fades = moves(width + numbers), Fade(width, width, dim)  # F and G
         self.difference_encoder = toy.DifferenceEncoder(frame, patch, dim=dim, heads=heads, width=width)
         self.difference_moves, self.difference_fades = moves(width), Fade(width, width, dim)
 
     def features(self, clip, times):
         """The encoder's tokens of the moment `clip` shows, [B, P, D]."""
+        times = times if self.encoder.takes_frame_times else None
         return toy.moment_tokens(self.encoder(clip, times), self.tokens_per_step)
 
-    def split(self, tokens):
-        """(a, m) of tokens [B, P, D]: no time is given and none can be."""
-        return self.look(tokens), self.motion(tokens)
+    def split(self, tokens, gap=None):
+        """(a, m) of tokens [B, P, D]: no time is given and none can be, but in
+        S12, where the gap told [B], in seconds, comes off the last number of m."""
+        a, m = self.look(tokens), self.motion(tokens)
+        if self.formula:
+            if gap is None:
+                raise ValueError(f"{self.arm} takes the gap told off a logarithm: it has to be given")
+            gap = torch.log2(gap).view(-1, *[1] * (m.ndim - 1))
+            m = torch.cat([m[..., :WAY], m[..., WAY:] - gap], dim=-1)
+        return a, m
+
+    def of_one_token(self, clip, times):
+        """(a, m) of the moment `clip` shows, both from the tokens that saw its frames."""
+        gap = times[:, -1] - times[:, -2] if self.formula else None
+        return self.split(self.features(clip, times), gap)
 
     def state(self, clip, times):
         """(a, m) of the moment `clip` shows, as the step is trained on them: in S8 a is of its last frame alone."""
-        a, m = self.split(self.features(clip, times))
+        a, m = self.of_one_token(clip, times)
         if self.alone:
             a = self.look(self.features(clip[:, :, -1:], times[:, -1:]))
         return a, m
@@ -270,6 +368,18 @@ class Model(nn.Module):
         way, pace = m[..., :WAY], m[..., WAY:]
         return torch.cat([way, pace + octaves(way)], dim=-1)
 
+    @torch.no_grad()
+    def set_where(self, m, seen, much, gap):
+        """W from the velocities of m [B, P, 3] and the moves seen [B, P, 2], in
+        patches over `gap` [B] seconds, each patch counted by `much` [B, P, 1]: the
+        least squares over this update and those before it, each at 0.95 of the next."""
+        told = (self.velocity(m) * gap[:, None, None]).flatten(0, 1)
+        weighed = much.flatten(0, 1) * told
+        self.met.mul_(0.95).add_(torch.cat([weighed.T @ told, weighed.T @ seen.flatten(0, 1)]))
+        same, with_seen = self.met.split(WAY)
+        floor = 1e-6 * same.diagonal().mean().clamp_min(1e-12) * torch.eye(WAY, device=same.device)
+        self.where.copy_(torch.linalg.solve(same + floor, with_seen).T)
+
     def _with_motion(self, a, m, horizon):
         horizon = horizon[:, None, None]
         if self.apart:
@@ -279,6 +389,10 @@ class Model(nn.Module):
     def step(self, a, m, horizon):
         """The state `horizon` [B] seconds later."""
         now = torch.zeros_like(horizon)
+        if self.moves is None:
+            move = (self.velocity(m) * horizon[:, None, None]) @ self.where.T
+            look, motion = (carry(x, move) - carry(x, 0.0 * move) for carry, x in zip(self.carries, (a, m)))
+            return a + look + self.fades(a, horizon) - self.fades(a, now), m + motion
         moved = self.moves(self._with_motion(a, m, horizon)) - self.moves(self._with_motion(a, m, now))
         faded = self.fades(a, horizon) - self.fades(a, now)
         return a + moved[..., : self.width] + faded, m + moved[..., self.width :]
@@ -286,6 +400,28 @@ class Model(nn.Module):
     def difference(self, a, m, horizon):
         """The embedded difference between the frame `horizon` later and the anchor, guessed from the state."""
         return self.difference_moves(self._with_motion(a, m, horizon)) + self.difference_fades(a, horizon)
+
+
+def seen_to_move(earlier, now, patch, far=12):
+    """[B, P, 2] pixels (across, down) that what is on each patch of `now` [B, 3, H, W]
+    has moved since `earlier`: of the whole moves up to `far` either way, the one
+    after which the two pictures differ least on the patch.  Moves that would come
+    from outside the picture are not among them."""
+    b, _, height, width = now.shape
+    shifts = [(x, y) for y in range(-far, far + 1) for x in range(-far, far + 1)]
+    outside = torch.full((b, 1, height, width), 1e3, device=now.device, dtype=now.dtype)
+    least = torch.full((b, height // patch * (width // patch)), float("inf"), device=now.device, dtype=now.dtype)
+    best = torch.zeros(b, least.shape[1], 2, device=now.device, dtype=now.dtype)
+    for x, y in shifts:  # what is at p now was at p - (x, y)
+        to = (slice(None), slice(None), slice(max(y, 0), height + min(y, 0)), slice(max(x, 0), width + min(x, 0)))
+        of = (slice(None), slice(None), slice(max(-y, 0), height + min(-y, 0)), slice(max(-x, 0), width + min(-x, 0)))
+        apart = outside.clone()
+        apart[to] = (now[to] - earlier[of]).square().mean(dim=1, keepdim=True)
+        missed = nn.functional.avg_pool2d(apart, patch).flatten(1)
+        closer = missed < least
+        least = torch.where(closer, missed, least)
+        best = torch.where(closer[..., None], best.new_tensor([x, y]), best)
+    return best
 
 
 def draw(n, generator, frame=world.FRAME):
@@ -390,7 +526,9 @@ def step_loss(model, scenes, drawn, step, ramp_steps, device, seed):
         slower = (other / gap)[:, None, None]  # c
         clips.append(frames[:, :, pairs[0]])
         told.append(torch.stack([-other, torch.zeros_like(other)], dim=1))
-    a, m = model.split(model.features(torch.cat(clips), torch.cat(told)))
+    told = torch.cat(told)
+    tokens = model.features(torch.cat(clips), told)
+    a, m = model.split(tokens, told[:, 1] - told[:, 0]) if setting.get("formula", False) else model.split(tokens)
     a, m = a.split(n), m.split(n)
     whole_m = m[0]  # what the step is given; below, m is the way alone where there is a pace
     if setting.get("pace", False):
@@ -406,8 +544,11 @@ def step_loss(model, scenes, drawn, step, ramp_steps, device, seed):
         looks = a[0], a[1], then
     else:
         now, then, looks = a[0], a[2], a[:3]
+    counted_back = slice(None)  # the scenes the terms on the back view are over
+    if setting.get("back_most") is not None:
+        counted_back = (gap <= setting["back_most"]) | (gap == gap.min())
     if setting.get("each", False):
-        odd = odd_spread(m[0], m[at_back])
+        odd = odd_spread(m[0][counted_back], m[at_back][counted_back])
         one = torch.eye(len(odd), device=odd.device)
         shared = odd + EACH_FLOOR * one
         inverse = torch.linalg.inv(shared)
@@ -429,8 +570,9 @@ def step_loss(model, scenes, drawn, step, ramp_steps, device, seed):
     if setting["still"] == "partly":
         ramped["elsewhere"] = mean_over(squares(m[3] - m[0]), moving) / over
     if back:
-        ramped["back"] = squares((m[0] + m[at_back]) / 2.0).mean() / over  # of the part that does not change sign
-        ramped["look_back"] = terms.rate_term(now, a[at_back])
+        even = (m[0] + m[at_back])[counted_back] / 2.0  # the part that does not change sign
+        ramped["back"] = squares(even).mean() / over
+        ramped["look_back"] = terms.rate_term(now[counted_back], a[at_back][counted_back])
     if setting.get("clock", False):
         if setting.get("pace", False):
             ramped["clock"] = squares(m[at_clock] - m[0]).mean() / over
@@ -446,10 +588,15 @@ def step_loss(model, scenes, drawn, step, ramp_steps, device, seed):
         def paced(missed, much):
             return PACE_WEIGHT * (much * missed.square()).sum() / much.sum().clamp_min(1.0)
 
-        here = moving_much((m[0] - m[at_back]) / 2.0)
+        here = moving_much((m[0] - m[at_back]) / 2.0 if setting.get("back_most") is None else (m[0] + m[1]) / 2.0)
+        if setting.get("carry", False) and step < ramp_steps and step % SET_EVERY == 0:
+            seen = seen_to_move(frames[:, :, 1], frames[:, :, 2], model.encoder.patch_size)
+            raw = torch.cat([m[1], pace[1]], dim=2)
+            model.set_where(raw, seen / model.encoder.patch_size, here, torch.full_like(gap, arms.REFERENCE_GAP))
         ramped["agree_pace"] = paced(speed[0] - speed[1], here)
-        ramped["back_pace"] = paced(speed[0] - speed[at_back], here)
-        ramped["clock_pace"] = paced(speed[at_clock] - speed[0] + torch.log2(slower), here)
+        ramped["back_pace"] = paced((speed[0] - speed[at_back])[counted_back], here[counted_back])
+        if setting.get("clock", False):
+            ramped["clock_pace"] = paced(speed[at_clock] - speed[0] + torch.log2(slower), here)
 
     def missed(state):
         of_look = terms.prediction_term(state[0], then)

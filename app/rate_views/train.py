@@ -17,7 +17,7 @@ the one being trained.
 
 With --flicker the scenes flicker, in training and where the arm is read, the
 folder's name says so (`folder_name`), and what the parts of the state hold
-is read too (`state.py`).  The arms S1 to S10 (`split.py`) have a state in two
+is read too (`state.py`).  The arms S1 to S13 (`split.py`) have a state in two
 parts and are read the same way with a flicker or without.
 """
 

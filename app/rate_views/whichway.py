@@ -146,7 +146,7 @@ def read(model, flicker=None, device="cpu", n_scenes=600, n_boot=500, one_token=
     model.eval()
 
     def state_of(clip, told):
-        return model.split(model.features(clip, told)) if one_token else model.state(clip, told)
+        return model.of_one_token(clip, told) if one_token else model.state(clip, told)
 
     def shown(which):
         """(frames [n, 3, K, H, W], look, motion, the later looks) of the scenes or of their twins."""

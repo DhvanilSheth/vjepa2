@@ -22,7 +22,7 @@ from app.rate_views import arms, gate, readings, several, split, start, state, t
 
 SMALL = dict(dim=32, depth=1, heads=2, width=8)
 PATCHES = 64  # of a frame
-FIRST = ("S1", "S2", "S3", "S4", "S5")  # S6 to S10 have tests of their own, test_split_repaired.py
+FIRST = ("S1", "S2", "S3", "S4", "S5")  # S6 to S13 have tests of their own, test_split_repaired.py
 
 
 def generator(seed=0):
@@ -867,11 +867,11 @@ class TheCommand(unittest.TestCase):
             for patch in unread:
                 patch.start()
                 self.addCleanup(patch.stop)
-            for arm in ("S6", "S7", "S9", "A12"):
+            for arm in ("S6", "S7", "S9", "S11", "S12", "S13", "A12"):
                 train.main(["--arm", arm, "--out", folder, *size, *self.FLICKER], log=lambda line: None)
                 model, _ = train.saved_model(Path(folder) / f"frame-{arm}-flicker0.5-memory62.5ms-seed0")
                 if arm in split.ARMS:
-                    self.assertEqual(model.motion.out_features, 2 if arm == "S7" else 8)
+                    self.assertEqual(model.motion.out_features, {"S6": 8, "S7": 2, "S9": 8}.get(arm, 3))
 
     def test_a_reading_that_fails_does_not_lose_the_model(self):
         """The state is read after the last update and not before."""

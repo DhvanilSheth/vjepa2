@@ -36,6 +36,9 @@ SETS
               starts, in the same world.
   pace        S10, motion as a way and the logarithm of the speed, from the
               same starts (protocol 11, 2026-12-23, night).
+  questions   four on S10, one thing changed in each (protocol 11, 2026-12-24):
+              S11, S12 and S13 from the same starts, S10 from random weights.
+              `--arm` picks some of them.
   reference   S3 from random weights, to be read beside A8 and S1 of the split
               set (same entry).  It says whether `keeps` has anything to ask.
   keeps       which part of S3's loss keeps the motion that A8 does not: S3
@@ -89,6 +92,11 @@ SETS["repair"] = {
     "world": SETS["split"]["world"],
 }
 SETS["pace"] = dict(SETS["repair"], runs=[("frame", "S10", seed, True) for seed in SEEDS])
+SETS["questions"] = dict(
+    SETS["repair"],
+    runs=[("frame", arm, seed, True) for arm in ("S11", "S12", "S13") for seed in SEEDS]
+    + [("frame", "S10", seed, False) for seed in SEEDS],
+)
 SETS["reference"] = {
     "starts": [],
     "runs": [("frame", "S3", seed, False) for seed in SEEDS],
@@ -238,10 +246,16 @@ def main(argv=None, go=None, log=print):
     parser.add_argument("--out", required=True)
     parser.add_argument("--at-once", type=int, default=2, help="runs going at one time")
     parser.add_argument("--starts", default=None, help="the folder of the starts, if not --out (flickering sets)")
+    parser.add_argument("--arm", action="append", default=None, help="run this arm of the set; may be given again")
     args = parser.parse_args(argv)
     if args.at_once < 1:
         parser.error("--at-once is 1 or more")
     chosen, out = SETS[args.which], Path(args.out)
+    if args.arm:
+        unknown = set(args.arm) - {arm for _, arm, _, _ in chosen["runs"]}
+        if unknown:
+            parser.error(f"the {args.which} set has no {', '.join(sorted(unknown))}")
+        chosen = dict(chosen, runs=[item for item in chosen["runs"] if item[1] in args.arm])
     world = chosen.get("world")
     if args.starts is not None and world is None:
         parser.error("--starts is for the sets in the world that flickers")

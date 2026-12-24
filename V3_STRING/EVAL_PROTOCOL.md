@@ -4472,20 +4472,43 @@ from random weights. S11, S12 and S13 have to pass a screen on the laptop first
 
 **Seen before this was written.** S10's own scores (§11a) and its readings by pixels
 and outside the range trained on. A step without fault with a velocity as unsure as
-S10's would reach 0.63 to 0.77 (made-up errors on scenes of a ground alone; no model).
-On states made by hand, one seed, the step of S11 came to an error of 0.45 and F to
-0.62. No arm of these has been built.
+S10's is at each distance moved would reach 0.57 for *reversed* and 0.52 for *speed*
+(made-up errors on scenes of a ground alone, the review's estimate; no model; 0.63 to
+0.77 stood here, from the errors of near moves for all). On states made by hand, one seed, the step of S11
+came to an error of 0.45 and F to 0.62.
+
+**Changed on 2026-12-24 after the arms were built, screened and reviewed, before any
+has run on the server.** Said where it is: the odds of 91; 93 hangs on 91; 98 asks
+what S10's claim asked; 100 asks for more than appearance, names its command and its
+frame; the rule has a stop, an answer where 91 fails, and one for S13. S11's W is
+set while the terms on views come in (design, section 17). What was seen by then:
+the screen (design, section 17), in which on seeds read once **S11 and S12 passed and
+S13 did not, so S13 is not run**.
+
+**S11 is put off (the same day, before any run).** A second review found two faults in
+its step: it adds what lands on a patch to what is there and cannot put it in its
+place, and it carries the pace, a logarithm, as if two of them could be added, which is
+likely why its two half steps are so far from one. And what its run would show can be
+read in minutes on the trained S10, frozen, by training steps alone with the truth put
+in the place of one part at a time; that reading comes first. 91 to 93 stand as written
+for if S11 is run as it is. **S12 and S10r are run now**: neither hangs on the step's
+make. The number one could reach is not 1 but 0.87: some of what is seen later comes
+from outside the picture or from behind the object (counted on rendered scenes, the true
+velocity, no model).
 
 **Predictions.** On both seeds, or not met. The odds are my own. *The split's lines*
 are 84, 85, 89 and the colour and near look swap of 88, as S10 met them.
 
 *S11*
 91. **It uses what m holds.** *Reversed* and *speed* reach 0.40 or more (S10: 0.25 and
-    0.26; 0.26 and 0.25). (Near 4 in 10.)
+    0.26; 0.26 and 0.25). (Near 2 in 10; it was 4. The review trained S11's step on
+    looks held fixed: 0.53 with the true velocity, 0.24 with errors like S10's. So a
+    miss would more likely be the state's than the step's.)
 92. **The split survives it.** The split's lines. (Near 6 in 10: the step now pulls on m
     harder than anything did.)
-93. **Two half steps are nearly one.** `two_steps` 0.30 or less (S10: 0.47 and 0.44).
-    (Near 4 in 10. Nothing in the loss asks for it.)
+93. **Two half steps are nearly one.** Read only if 91 holds, since a step that does
+    nothing meets it: `two_steps` 0.30 or less (S10: 0.47 and 0.44), a and m given
+    apart. (Near 1 in 10: 0.71 and 0.79 in the screen.)
 
 *S12*
 94. **The split is as good.** The split's lines. (Near 7 in 10.)
@@ -4499,9 +4522,12 @@ are 84, 85, 89 and the colour and near look swap of 88, as S10 met them.
 97. **The long reversed views are not needed.** The split's lines. (Near 6 in 10.)
 
 *S10r*
-98. **It needs no start.** Lines 85 and 84. (Near 1 in 10.)
+98. **It needs no start.** The split's lines, and 99. (Near 1 in 10.)
 99. **It learns which way.** Near: both directions 0.5 or more at all four gaps, and
     *reversed* reaches 0.05 or more (S1r: 0.02 and 0.01). (Near 2 in 10.)
+
+**The stop**, for every arm: `odd_least` under 0.5 on either seed for the updates 401
+to 500. Then that arm's two runs are stopped and nothing of them is read.
 
 **The rule, fixed now.**
 - **91 and 92 hold:** S11's step is the step from there on, and the step test is built
@@ -4509,16 +4535,21 @@ are 84, 85, 89 and the colour and near look swap of 88, as S10 met them.
   a stream.
 - **91 holds and 92 fails:** the step is better and spoils what it stands on. It is
   tried once more with no pull from the step on m, with its own predictions.
-- **91 fails:** what it reached is given. Before any other step is designed it is read
-  what the same step reaches with the true velocity in the place of m, which says
-  whether the step or the state is short.
+- **91 fails:** what it reached is given. If S11 still reaches more than S10 of the same
+  seed on both twins and both seeds, and 92 holds, its step is kept as the better one
+  and the step test is built on it; otherwise the step test waits. Either way, before
+  another step is designed, S11's step is trained and read with the true velocity in
+  the place of m, everything else as it was, which says whether the step or the state
+  is short.
 - **94, 95 and 96 hold:** the formula takes the place of the learned clock in every
   state read from two frames, being simpler, and it is said that the learned clock
   was not needed there. **94 or 96 fails:** S10 stays, and what the formula loses is
   named. **94 and 96 hold and 95 fails:** no claim beyond the range; the reason is
   looked for first.
-- **97 holds:** the short reversed view is the one taken to video. **Fails:** S10 stays,
-  and that it needs steady motion over half a second is said wherever it is claimed.
+- **97 holds:** the short reversed view is the one taken to video. **Fails, or S13 does
+  not pass the screen:** S10 stays. It is said that S10's reversed view takes motion to
+  be steady over up to half a second and that this form of doing without lost the speed
+  at the longest gap; not that nothing else would do.
 - **98 holds:** "no label" is said of the whole. **98 fails and 99 holds:** it learns
   which way and not a velocity without the start. **99 fails:** "from an encoder that
   holds displacement" stays in the claim, and no arm from random weights is run again
@@ -4532,14 +4563,18 @@ arm hangs on it).
 100. **It holds the way past a patch.** The two frames are shown as the point-track
     test shows them, 1, 2, 4 and 6 frames apart, all four together. For points that
     moved 1 to 2 of the model's patches between them, a linear readout of the token
-    gives the way with a mean cosine of 0.5 or more on videos it was not fitted on.
-    (Near 6 in 10.) **If it fails**, S10 has the same wall there and is not taken to LeVJEPA
+    gives the way with a mean cosine of 0.5 or more on videos it was not fitted on,
+    **and** by more than a readout of one frame shown twice does, with an interval over
+    videos above 0: which way things tend to go can be guessed from what they are. The
+    token is that of the pair's last frame, at the patch the point is on then
+    (`pointtrack-reach --levjepa ... --anchor last --every 12`). (Near 6 in 10.) **If it fails**, S10 has the same wall there and is not taken to LeVJEPA
     at gaps where points move further than that.
 
 **Where each is read.** 91, 96 `whichway.json`, `all.reaches`; 92, 94, 97, 98
-`state_headline` as for 84 to 89; 93 `two_steps`; 95 and 100 by modules still to be
-written, whose output is fixed before they are run on a trained model; 99
-`near_directions` and `whichway.json`.
+`state_headline` as for 84 to 89; 93 `two_steps`; 99
+`near_directions` and `whichway.json`, both in the folder `random`. 95 `limits.json`,
+`outside`, the first two, `off`; 100 `g0_pointtrack_reach_*.json`, `reach.by_move`, from
+1 to 2, `way` and `over`.
 
 **Limits.** Those of S10's entries. S13 cannot show a gain, only that nothing is lost.
 Two seeds. S10 is the yardstick and was itself chosen in this world. How long S11 takes

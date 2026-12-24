@@ -749,7 +749,7 @@ what a model on a stream stands on. Section 6 and predictions 57 to 63 were
 written for S1 and have to be written again for S10, with the step that carries
 content (section 13) as the one to beat.
 
-## 17. Four questions on S10 (2026-12-24): design only, nothing built
+## 17. Four questions on S10 (2026-12-24)
 
 S10 met its lines. Before it is taken further: does its step have to be so weak,
 does its clock have to be learned, does it need motion steady over half a second,
@@ -761,8 +761,8 @@ protocol, §11, 2026-12-24.
 is not for want of a velocity: a step without fault, moving each patch by a
 velocity as unsure as S10's is on moves of a patch at most (way off by 11 to 20
 degrees, speed by a quarter to a third of an octave), would reach 0.63 to 0.77
-(ground alone, pictures; somewhat less over all patches, since the fastest have no
-way). The network F has to find out by itself that content moves; on states made
+(ground alone, pictures); with the errors S10 has at each distance moved, 0.57 and
+0.52, since the fastest have no way. The network F has to find out by itself that content moves; on states made
 by hand it came to an error of 0.62 where a step built to move content came to 0.45
 (section 13). *What.*
 
@@ -780,6 +780,15 @@ by hand it came to an error of 0.62 where a step built to move content came to 0
   it from the identity, two more ways are tried on the laptop and listed here: a
   higher rate for W, and W begun from a fit of v to the way content is seen to move
   between the reference view's two frames (no label). No third.
+  *What was found, and done.* The size is no trouble: the pace finds it. **The hand
+  is.** No term says whether the two numbers of the way are across and down or their
+  mirror image; it hangs on the random map. A mirrored way needs a W of negative
+  determinant, W begins at the identity and does not get there: a mirrored start
+  reached half as much, and a rate 20 and 100 times higher did not help (the review's
+  runs). So the second way: while the terms on views come in, every fifth update, W is
+  set to the fit of the velocity to how each patch of the anchor is seen to have moved
+  since the frame 1/8 s before, by where in that frame it is best found again. Four
+  numbers, no label, no gradient to anything but W. After that W is trained.
 
 **S12: time by a formula.** *Why.* S10 is off by about half an octave at gaps it was
 never told, and by nothing much at speeds it never saw: what does not go further is
@@ -822,6 +831,37 @@ the server only if on seed 2: *S11* reaches 0.06 or more on *reversed*, twice S1
 0.03 there, and its near share is within 0.2; *S12* and *S13* have a near share within
 0.2 and a lowest near degree no more than 0.15 under S10's 0.59. S10r is not screened:
 400 updates from nothing say nothing.
+
+**The screen, as it came out (2026-12-24).** 400 updates, laptop, pictures. The seed
+an arm is judged on was read once, after its last change. S11 was changed after the
+review (W set), so its judge is a seed not used before, 3.
+
+| | seed | near: share | near: lowest degree | still over moving | two half steps | *reversed* reaches | *speed* reaches | speed off at 1/3 s, 1/64 s |
+|---|---|---|---|---|---|---|---|---|
+| S10 | 0 | 0.08 to 0.13 | 0.62 | 0.21 to 0.34 | 0.53 | 0.036 | 0.053 | 0.73, 0.83 |
+| S10 | 2 | 0.02 to 0.03 | 0.59 | 0.24 to 0.36 | 0.56 | 0.034 | 0.055 | 0.75, 0.83 |
+| S11, W from the identity | 0 | -0.01 | 0.50 | 0.34 to 0.49 | 0.79 | 0.118 | 0.050 | 0.67, 0.79 |
+| the same | 2 | -0.03 to -0.02 | 0.52 | 0.37 to 0.56 | 0.71 | 0.133 | 0.063 | 0.70, 0.88 |
+| S11, W set | 0 | 0.08 to 0.15 | 0.56 | 0.24 to 0.37 | 0.86 | 0.124 | 0.066 | 0.72, 0.84 |
+| the same, begun mirrored | 0 | 0.08 to 0.16 | 0.55 | 0.24 to 0.37 | 0.83 | 0.120 | 0.061 | 0.74, 0.90 |
+| **S11, W set** | **3** | 0.02 to 0.04 | 0.57 | 0.22 to 0.35 | 0.70 | **0.123** | 0.062 | 0.68, 0.86 |
+| S12 | 0 | -0.08 to -0.05 | 0.69 | 0.29 to 0.46 | 0.56 | 0.015 | 0.047 | 0.35, 0.23 |
+| **S12** | **2** | -0.03 to -0.02 | **0.69** | 0.31 to 0.43 | 0.47 | 0.021 | 0.045 | 0.33, 0.22 |
+| S13 | 0 | not given | 0.14 | 0.30 to 0.46 | 0.63 | 0.021 | 0.036 | 0.82, 0.74 |
+| **S13** | **2** | **not given** | **0.01** | 0.32 to 0.46 | 0.73 | 0.024 | 0.041 | 0.76, 0.74 |
+
+- **S11 passes.** Its step reaches three to four times S10's of *reversed*, and about as
+  much as S10's of *speed*. Seed 3 came out mirrored by itself (determinant of W
+  below 0), so the trap was not only on paper. Its two half steps are further from
+  one step than S10's.
+- **S12 passes.** At gaps never told its speed is off by about what it is at the others
+  (0.27 to 0.29). Its step is behind S10's so early, at 0.4 to 0.6 of it for
+  *reversed*, and 96 asks for 0.9: the screen had no mark for that.
+- **S13 does not, and is not run.** What it loses is the speed at the longest gap; the
+  way changes sign there all the same. A likely part of the reason, not shown: C is
+  set by the short gaps alone, and nothing holds the length of the way at the long
+  ones. A miss at 400 updates is not a miss at 2,500, and another form of the same idea
+  is not judged by it.
 
 **To be built with them.** (1) The readings of 2026-12-23 by pixels moved and outside
 the range trained on, made on the server by hand, become a module with tests. (2) A

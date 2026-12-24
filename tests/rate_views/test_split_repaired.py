@@ -92,7 +92,7 @@ class WhatDiffers(unittest.TestCase):
         def differs(arm, base):
             return {key: value for key, value in split.ARMS[arm].items() if value != split.ARMS[base].get(key)}
 
-        self.assertEqual(sorted(split.ARMS, key=lambda arm: int(arm[1:])), [f"S{i}" for i in range(1, 11)])
+        self.assertEqual(sorted(split.ARMS, key=lambda arm: int(arm[1:])), [f"S{i}" for i in range(1, 14)])
         self.assertEqual(set(split.ARMS), set(split.PURPOSE))
         self.assertEqual(differs("S6", "S3"), {"on_motion": False})
         self.assertEqual(differs("S7", "S3"), {"back": True, "clock": True, "each": True, "numbers": 2})

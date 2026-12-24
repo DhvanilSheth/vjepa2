@@ -49,6 +49,7 @@ from evals.input_format_study import (
     formats,
     kinematics,
     pointtrack,
+    reach,
     probes,
     realvideo,
     stimuli,
@@ -1056,6 +1057,68 @@ def run_pointtrack_told(args):
     return reports
 
 
+def run_pointtrack_reach(args):
+    """How far a point can move between two frames before the token loses which way it
+    went and how far (`reach.py`), on the lone tokens of R3.  No label but the tracks."""
+    data, fold, order, _, videos, counts = _point_labels(args)
+    encoder, geometry, stem, device = load_encoder(args, args.size)
+    student, raw = _pair_student(encoder, geometry, args)
+    if raw is not None and args.anchor != "last":
+        raise SystemExit(
+            "a token per frame describes its own frame: with --anchor first it would be read at the patch the point "
+            "has left, which looks like a wall at a patch. Give --anchor last"
+        )
+
+    def load(video):
+        return pointtrack.square_frames(data[video]["video"], args.size).to(device)
+
+    per_frame = _per_frame_tokens(raw, load(videos[0][0]), args) if raw is not None else None
+    start = time.time()
+    rows = pointtrack.collect(
+        student, videos, load, bool(getattr(encoder, "takes_frame_times", False)),
+        (args.size // args.patch_size) ** 2, args.batch_size, log=logger.info, layouts=("alone",), anchor=args.anchor,
+    )  # fmt: skip
+    names, rows = rows["videos"], rows["alone"]
+    tracks = []
+    for name in names:
+        height, width = data[name]["video"].shape[1:3]
+        tracks.append(pointtrack.to_square(data[name]["points"], width, height, args.size, order))
+    move = reach.moves(tracks, rows, -1 if args.anchor == "last" else 1)
+    widest = move[:, pointtrack.PAIR_FRAMES.index(pointtrack.CANONICAL_FRAMES)]
+    if not np.allclose(widest, np.stack([rows["dx"], rows["dy"]], axis=1), atol=1e-3):
+        raise RuntimeError("the moves read off the tracks are not the labels: the rows and the tracks do not match")
+    found, each = reach.read(
+        rows, move, np.array([fold[names[v]] for v in rows["video"]]), args.patch_size, seed=args.seed
+    )
+    for line in reach.format_report(found).split("\n"):
+        logger.info(line)
+    report = {
+        "settings": {
+            "checkpoint": args.checkpoint if args.run else None,
+            "dtype": args.dtype,
+            "tapvid": os.path.abspath(args.tapvid),
+            "max_videos": args.max_videos,
+            "labels_at_every_nth_frame": args.every,
+            "size": args.size,
+            "point_order": order,
+            "per_frame_tokens": per_frame,
+            "pairs_share_their": f"{args.anchor} frame",
+            "pair_frames": list(pointtrack.PAIR_FRAMES),
+            **geometry,
+        },
+        "reach": found,
+        "videos": counts,
+        "seconds": time.time() - start,
+    }
+    stem += "_anchorlast" if args.anchor == "last" else ""
+    stem += f"_every{args.every}" if args.every > 1 else ""
+    stem += f"_first{args.max_videos}" if args.max_videos else ""  # a quick check never takes a full run's name
+    path = write_report(args, "pointtrack_reach", stem + (f"_{args.tag}" if args.tag else ""), without_nan(report))
+    np.savez_compressed(path.replace(".json", "_rows.npz"), names=np.array(names), **each)
+    logger.info(f"wrote {path.replace('.json', '_rows.npz')}: one number a token and pair")
+    return report
+
+
 def run_pointtrack_still(args):
     """Moving against still, on the lone tokens of R3: the test's readouts,
     fitted on the moving labels as in the test, also answer the labels of
@@ -2024,6 +2087,19 @@ def build_parser():
         help="frames between the tokens of the past clip, in pairs: 2 is an even frame rate, 1 shows each frame twice",
     )
     p.set_defaults(fn=run_pointtrack)
+
+    p = sub.add_parser("pointtrack-reach", help="how far a point can move before a token loses which way (reach.py)")
+    common(p)
+    p.add_argument("--tapvid", required=True, help="a TAP-Vid file, or a folder `tapvid.py --unpack` wrote")
+    p.add_argument("--every", type=int, default=1, help="as for pointtrack: labels that start at every Nth frame")
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--patch-size", type=int, default=16)
+    p.add_argument("--batch-size", type=int, default=8)
+    p.add_argument("--max-videos", type=int, help="first N videos by name (a quick check)")
+    p.add_argument("--tag", help="added to the name of the file written")
+    p.add_argument("--point-order", choices=("xy", "yx"), help="only used when the check on the pixels cannot tell")
+    p.add_argument("--anchor", choices=pointtrack.ANCHORS, default="first", help="as for pointtrack")
+    p.set_defaults(fn=run_pointtrack_reach)
 
     p = sub.add_parser("pointtrack-still", help="R3, lone tokens: the readouts' answers on points that do not move")
     common(p)

@@ -1252,12 +1252,16 @@ for an encoder without a teacher is not designed.
   before any of its results was seen (two of the released encoder's
   label-free ways need the rate of each clip). World models: nothing
   measured, so nothing said in the paper; a test is designed.
-- **Four questions on S10, 2026-12-24: designed, predictions 91 to 100 and the rule
-  written, nothing built** (protocol §11, 2026-12-24; design, section 17). A step that
-  carries content (S11), time taken off by a formula and not learned (S12), the
-  reversed view at short gaps only (S13), S10 from random weights (S10r); and, with no
-  training, how far a point can move before the released LeVJEPA loses its way. S11 to
-  S13 have to pass a short screen on the laptop before any GPU time.
+- **Four questions on S10, 2026-12-24: built, reviewed and screened; predictions 91 to
+  100 and the rule written; nothing run on the server** (protocol §11, 2026-12-24;
+  design, section 17). S11, a step that carries content, and S12, time taken off by a
+  formula and not learned, passed a screen of 400 updates on the laptop; S12 is to run,
+  S11 is put off until its step has been read on the trained S10;
+  S13, the reversed view at short gaps only, did not and is not; S10 from random
+  weights is to run. With no training: how far a point can move before the released
+  LeVJEPA loses its way (`pointtrack-reach`). A review before any run found that S11's
+  step could not follow a way that comes out mirrored, which one of the three seeds did
+  by itself; it can now.
 - **S10, scored 2026-12-23: the state splits into a look and a velocity**, in a
   rendered world, for moves of up to a patch between the frames shown, with no
   teacher and no label in the training that splits it; the encoder it began from
