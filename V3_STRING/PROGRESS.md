@@ -1252,6 +1252,18 @@ for an encoder without a teacher is not designed.
   before any of its results was seen (two of the released encoder's
   label-free ways need the rate of each clip). World models: nothing
   measured, so nothing said in the paper; a test is designed.
+- **What a step stands on, 2026-12-24** (protocol §11 and §11a; design, sections 19 to
+  22). *Server.* On the trained S10 (`leaks.py`) the true velocity with a step that moves
+  content reaches 0.67 where either alone reaches 0.33 to 0.47 and neither 0.30: 101, 102,
+  105 met, 103, 104, 106 failed. By the rule S11 is not run in the rendered world and the
+  step that moves content goes to real video. The trained LeVJEPA reads distance again as
+  soon as it is shown four frames: it was trained on two. *Laptop, no claim.* At a fixed
+  place the look of a moving thing turns back on itself within half a patch; along the
+  thing it hardly changes. A velocity found by matching the pixels of two frames, with
+  nothing learned but from foretelling frames, gives the step 0.54 where the model's own
+  gives 0.21 and the true one 0.61. A thing that turns is lost by a memory that is not
+  kept up to date. **Built and not run:** `pointtrack-follow`, which asks all three on real
+  video; predictions 107 to 113 written.
 - **Four questions on S10, 2026-12-24: two answered on the server, one put off, one
   screened out** (protocol §11 and §11a, 2026-12-24; design, section 17).
   **LeVJEPA holds which way a point went far past a patch** (way 0.92 at 1 to 2 patches,

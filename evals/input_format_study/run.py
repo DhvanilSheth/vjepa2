@@ -46,6 +46,7 @@ from evals.input_format_study import (
     arrow,
     clockcurve,
     clocksign,
+    follow,
     formats,
     kinematics,
     pointtrack,
@@ -1119,6 +1120,115 @@ def run_pointtrack_reach(args):
     return report
 
 
+def run_pointtrack_follow(args):
+    """Following things through real video by what they look like (`follow.py`): the look along a point's own path,
+    the match between two frames, and memories of a point that are and are not kept up to date.  Nothing is
+    trained and no readout is fitted."""
+    os.makedirs(args.out, exist_ok=True)  # a folder that cannot be made is known now and not hours from now
+    data, _, order, _, videos, counts = _point_labels(args)
+    if len(videos) < 2:
+        raise SystemExit("two videos or more: the mean token of a place is taken from the others")
+    encoder, geometry, stem, device = load_encoder(args, args.size)
+    student, raw = _pair_student(encoder, geometry, args)
+    timed = bool(getattr(encoder, "takes_frame_times", False))
+    tokens = (args.size // args.patch_size) ** 2
+
+    def looks_of(frames):
+        """The tokens of every frame alone (shown twice), [T, P, D]."""
+        return pointtrack._alone(
+            student, frames, np.arange(len(frames)), pointtrack.STATIC, timed, args.batch_size, tokens
+        )
+
+    name_of = stem + (f"_size{args.size}" if args.size != 256 else "")
+    name_of += f"_every{args.every}" if args.every > 1 else ""
+    name_of += f"_first{args.max_videos}" if args.max_videos else ""  # a quick check never takes a full run's name
+    name_of += f"_{args.tag}" if args.tag else ""
+    rows_path = os.path.join(args.out, f"g0_pointtrack_follow_{name_of}_rows.npz")
+    parts = {"path": [], "tokens": [], "pixels": [], "memory": []}
+
+    def together():
+        """The rows of the videos so far: the last axis of every one but the moves."""
+        return {
+            key: {
+                name: np.concatenate([part[name] for part in several], axis=-1 if name in ("error", "sure") else 0)
+                for name in several[0]
+            }
+            for key, several in parts.items()
+            if several
+        }
+
+    def save(rows):
+        flat = {
+            f"{key}_{name}": value.astype(np.float32) if value.dtype == np.float64 else value
+            for key, part in rows.items()
+            for name, value in part.items()
+        }
+        np.savez_compressed(rows_path, names=np.array([name for name, _ in videos]), **flat)
+
+    start = time.time()
+    middles = []
+    for name, _ in videos:
+        video = data[name]["video"]
+        middle = len(video) // 2
+        middles.append(looks_of(pointtrack.square_frames(video[middle : middle + 1], args.size).to(device))[0])
+    place = follow.places(torch.stack(middles))
+    logger.info(f"the mean token of every place: a frame of each of {len(videos)} videos, {time.time() - start:.0f} s")
+    generator = np.random.default_rng(args.seed)
+    for number, (name, labels) in enumerate(videos):
+        record = data[name]
+        height, width = record["video"].shape[1:3]
+        tracks = pointtrack.to_square(record["points"], width, height, args.size, order)
+        seen = ~np.asarray(record["occluded"], dtype=bool)
+        seen = seen & (tracks >= 0).all(axis=2) & (tracks < args.size).all(axis=2)
+        frames = pointtrack.square_frames(record["video"], args.size).to(device)
+        plain = looks_of(frames).to(device)
+        looks, raw_looks = follow.as_looks(plain, place[number].to(device)), follow.as_looks(plain, 0.0)
+        with torch.no_grad():
+            found = follow.of_video(
+                looks, frames, tracks, seen, labels, args.patch_size, args.every, generator, raw_looks,
+                pixels=not args.no_pixels,
+            )  # fmt: skip
+        for key, rows in (("path", found["path"]), *found["match"].items(), ("memory", found["memory"])):
+            if rows is not None and len(rows["alike" if key != "path" else "lag"]):
+                size = len(rows["alike" if key != "path" else "lag"])
+                parts[key].append({**rows, "video": np.full(size, number, dtype=np.int32)})
+        logger.info(f"{number + 1}/{len(videos)} {name}: {len(frames)} frames, {time.time() - start:.0f} s")
+        if (number + 1) % 25 == 0:
+            save(together())  # a run that stops late has not lost what it saw
+    asked = [key for key in parts if not (key == "pixels" and args.no_pixels)]
+    if any(not parts[key] for key in asked):
+        raise SystemExit(f"nothing to read for {[key for key in asked if not parts[key]]}")
+    rows = together()
+    save(rows)
+    logger.info(f"wrote {rows_path}: one number a row")
+    found = {"path": follow.read_path(rows["path"], seed=args.seed), "match": {}}
+    for name in ("tokens", "pixels"):
+        if name in rows:
+            found["match"][name], _ = follow.read_match(rows[name], follow.WRONG[name], seed=args.seed)
+    found["memory"] = follow.read_memory(rows["memory"], seed=args.seed)
+    for line in follow.format_report(found).split("\n"):
+        logger.info(line)
+    report = {
+        "settings": {
+            "checkpoint": args.checkpoint if args.run else None,
+            "dtype": args.dtype,
+            "tapvid": os.path.abspath(args.tapvid),
+            "max_videos": args.max_videos,
+            "every_nth_frame": args.every,
+            "size": args.size,
+            "point_order": order,
+            "one_token_a_frame": raw is not None,
+            "takes_frame_times": timed,
+            **geometry,
+        },
+        "follow": found,
+        "videos": counts,
+        "seconds": time.time() - start,
+    }
+    write_report(args, "pointtrack_follow", name_of, without_nan(report))
+    return report
+
+
 def run_pointtrack_still(args):
     """Moving against still, on the lone tokens of R3: the test's readouts,
     fitted on the moving labels as in the test, also answer the labels of
@@ -2100,6 +2210,19 @@ def build_parser():
     p.add_argument("--point-order", choices=("xy", "yx"), help="only used when the check on the pixels cannot tell")
     p.add_argument("--anchor", choices=pointtrack.ANCHORS, default="first", help="as for pointtrack")
     p.set_defaults(fn=run_pointtrack_reach)
+
+    p = sub.add_parser("pointtrack-follow", help="following things by their look: path, match and memory (follow.py)")
+    common(p)
+    p.add_argument("--tapvid", required=True, help="a TAP-Vid file, or a folder `tapvid.py --unpack` wrote")
+    p.add_argument("--every", type=int, default=12, help="starts of the path and labels of the match: every Nth frame")
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--patch-size", type=int, default=16)
+    p.add_argument("--batch-size", type=int, default=32, help="frames per forward pass")
+    p.add_argument("--max-videos", type=int, help="first N videos by name (a quick check)")
+    p.add_argument("--tag", help="added to the name of the file written")
+    p.add_argument("--point-order", choices=("xy", "yx"), help="only used when the check on the pixels cannot tell")
+    p.add_argument("--no-pixels", action="store_true", help="leave out the match by pixels: it is no encoder's")
+    p.set_defaults(fn=run_pointtrack_follow, anchor="last")  # the rows of `pointtrack-reach --anchor last`
 
     p = sub.add_parser("pointtrack-still", help="R3, lone tokens: the readouts' answers on points that do not move")
     common(p)

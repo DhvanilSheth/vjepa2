@@ -930,3 +930,202 @@ and by the spectrum of rendered scenes; no encoder.
   correction, being linear, reaches about a patch. So the first form should correct
   with a two-frame reading. It needs a step that works first.
 
+## 19. The path a moving thing takes in the look, and what SIGReg does to it (2026-12-24)
+
+The user's point: speed, way and step are one thing seen from several sides, SIGReg
+pulls on them, and the shape of the path a moving thing takes in latent space is where
+to look for why it fails. MotionJEPA (arXiv 2609.23881) measures that path, which our
+notes on it had left out: its length over the distance between its ends is 1 for a
+straight one. In its three small games a model with SIGReg along time bends it most (10
+to 39), SIGReg over the batch, the kind used here, bends it less (4.8 to 8.5), and a
+model with no such term is nearly straight in two of the three. Read here on the laptop: S10 of 400 updates, one
+seed, SIGReg at 0.3, 1 and 3 times its weight. No claim.
+
+**The path of one patch of the grid while the picture slides over it.** Ground alone,
+even speed, no flicker.
+
+| slid by, patches | 1/8 | 1/4 | 1/2 | 1 | 2 |
+|---|---|---|---|---|---|
+| like the look at the start (correlation) | 0.98 | 0.92 | 0.80 | 0.64 | 0.55 |
+| the same, read where the content has gone | | | | 0.99 | 0.99 |
+| turn from one stretch to the next, degrees | 47 | 71 | 95 | 112 | 127 |
+| going straight on, share of the change it gets | 0.31 | -0.39 | -1.17 | -1.74 | -2.21 |
+| length over reach | | 1.12 | 1.39 | 2.09 | 3.82 |
+
+- **At a place the path turns back on itself within half a patch**, and from a quarter
+  on going straight on is worse than standing still. **Followed with the content it
+  hardly changes at all.** So the shape is bent by where it is looked at from: the grid
+  stays and the thing moves. That is one reason under several failures: a step that
+  works at a place has to learn a path that turns, and a velocity is of use only to a
+  step that follows (section 17; `leaks.py`).
+
+**What SIGReg does.** It is on the look and on the difference, not on m; it acts on m
+through the encoder they share.
+
+| SIGReg | length over reach at 2 patches | near degree | speed off, near (octaves) | *reversed*, *speed* reach |
+|---|---|---|---|---|
+| 0.3 | 3.59 | 0.61 to 0.90 | 0.29 | 0.006, 0.047 |
+| 1 | 3.82 | 0.59 to 0.94 | 0.35 | 0.034, 0.055 |
+| 3 | 4.14 | 0.14 to 0.68 | 0.51 | 0.030, 0.031 |
+
+- After 400 updates its pull on the encoder is against the step's (cosine -0.64, of
+  about the same size) and hardly against the speed's or the way's (0.11, 0.03). Terms
+  in balance pull against each other, so this alone shows no harm.
+- The more of it, the more the path bends and the worse the speed is read, in order
+  over the three. The step does not follow: with less of it, it does worse. **So it is
+  part of the trade and not the one cause, and its weight alone mends nothing.**
+
+**What follows.** The path along a tracked point, against the path at a fixed patch, is
+to be read on the released LeVJEPA, D9 and `w14` before a step is made for real video:
+it says whether there too the look goes with the content. Not built.
+
+## 20. Motion measured by matching and not encoded: a proposal, and what was tried of it (2026-12-24)
+
+**Proposed from outside.** Leave the encoder on one frame at a time. Find where what a
+patch held has gone by comparing the patches of two frames; divide by the time between
+them; move the content by that and compare with a third frame. No terms on speed, way,
+clock or reversal, no SIGReg on what moves; on a stream, predict and correct.
+
+**Tried on the laptop** (S10 of 400 updates, one seed, the step that moves content
+trained for 1,000 updates on 4,000 scenes; `leaks.py` with the velocity swapped). No
+label in any matching. No claim.
+
+| velocity given to the step | of the true one, within a patch | past a patch | *reversed* / *speed* reach |
+|---|---|---|---|
+| the model's own | 0.75 | 0.04 | 0.18 / 0.10 |
+| pixels matched, every whole move up to 25 px tried | 0.30 | **0.76** | **0.45 / 0.42** |
+| pixels matched, every second pixel and then finer | -1.13 | 0.59 | 0.43 / 0.43 |
+| that one past 3/4 of a patch, the model's own under it | -1.22 | 0.59 | 0.30 / 0.34 |
+| looks of single frames matched as they are | -6.39 | -1.27 | 0.02 / 0.11 |
+| the true one (section 17; 6,000 scenes) | 1 | 1 | 0.57 / 0.56 |
+
+- **Matching gives the velocity past a patch, where the model has none**, and takes the
+  step most of the way to what the true velocity gives. It fixes the hand, the axes and
+  the scale by itself, being in patches of the grid.
+- **It makes gross mistakes on small moves** (a wrong match, over a short time, is a
+  great speed). Putting the two together by the size of the move alone did worse than
+  matching by itself. It needs to say how sure it is.
+- This small encoder's looks cannot be matched as they are. A released encoder's can:
+  that is what the tracking score measures.
+- This world is kind to matching: rigid and textured, on a grid of 8 patches by 8.
+
+**What does not hold in the reasons given.**
+- *That SIGReg bends the paths.* The pixels' own path is more bent (length over reach
+  5.9 at 2 patches) than the look's (3.6 to 4.1 at any weight): the encoder unbends it.
+  What bends it is the place it is read from (section 19).
+- *That many small steps make the step exact.* They make it agree with itself and blur
+  it: with weights that add to one, a move of a patch keeps all of a rough picture in
+  one step, half of it in two and 0.4 of it in eight. One step for the whole time.
+- *That the speed score would then go from 0.24 to 0.85.* It would go to 1 whatever was
+  matched: a distance divided by its time has a share of 0 by arithmetic. Such a
+  velocity has to be judged by how far off it is, against tracks.
+- *That it is new.* MC-JEPA (arXiv 2307.12698, 2023) learns optical flow and content
+  in one JEPA encoder. What it does not have, as far as its abstract says, is time in
+  seconds, a step of any length and a state on a stream. To be read in full before
+  anything is claimed.
+
+**What it changes.** It answers another question than the paper's. There the encoder is
+to hold speed; here speed is worked out beside it. It serves the end goal.
+
+**Next, if agreed: read, not trained.** On RoboTAP, for the released V-JEPA 2.1, the
+released LeVJEPA, D9 and `w14`: (1) the path of the token along a tracked point against
+the path at a fixed patch (section 19); (2) where matching the tokens of single frames
+says a point went, against its track, by how far it moved, beside what the linear
+readout says. One pass over the videos serves both.
+
+**Tried again the same day, and learned.** Section 20's matching was made by hand. Now each
+patch, in a window of 16 pixels, is looked for in the earlier frame at every whole move
+up to 25 pixels, how far off it is being taken over the patch's own spread, and the best
+place found to a part of a pixel. What is learned, **from nothing but how well the later
+and the earlier frame's looks are foretold**: how sharply to trust a match, how likely
+each speed is (so that the moves thought likely shrink with the time between the
+frames), and which neighbours a patch believes. No label, no term on speed, way, clock
+or reversal, no SIGReg. Encoder frozen (S10 of 400 updates). 4,000 scenes, 1,500 updates,
+laptop, no claim.
+
+| velocity | of the true one, within a patch / past | way, by pixels moved: 2 to 4, 8 to 12, 16 to 25 | *reversed* / *speed* reach |
+|---|---|---|---|
+| the model's own | 0.75 / -0.06 | 0.95, 0.45, -0.24 | 0.21 / 0.13 |
+| matched, nothing learned yet | 0.89 / 0.89 | 0.98, 0.96, 0.93 | |
+| **matched, learned, seed 0** | **0.94 / 0.94** | 1.00, 0.99, 0.97 | **0.54 / 0.54** |
+| the same after 500 updates, seeds 0 and 1 | 0.93 / 0.96; 0.90 / 0.63 | 1.00, 0.99, 0.98; 1.00, 0.95, 0.87 | 0.52 / 0.52; 0.51 / 0.51 |
+| the same after 1,500, seed 1 | 0.92 / 0.71 | 1.00, 0.96, 0.89 | 0.54 / 0.54 |
+| the same without the use of the time between the frames, 1,500, seed 0 | 0.94 / 0.97 | 1.00, 1.00, 0.99 | 0.55 / 0.54 |
+| the true one | 1 / 1 | 1 | 0.61 / 0.59 |
+
+- **What did it is the matching on fine pixels.** Weighing moves by the speed they would
+  mean made no difference to the step and helped only moves under 2 pixels (0.5 of an
+  octave off against 0.95). Learning adds little to the velocity (0.89 to 0.94).
+
+- Distances from 2 pixels on are right to 0.01 to 0.04 of an octave (S10 on the server:
+  0.15 to 1.0). Under 2 pixels they are off by 0.5, where S10's own is better.
+- A first form that compared the encoder's tokens and learned the matching from nothing did
+  not work: after 750 updates it had no way for small moves (0.05). A patch is too coarse.
+- **Spoiled on purpose** (second frame, nothing trained again): holds under noise of a
+  quarter of the picture's spread, blur, a shadow, contrast at 0.6, a wobble of 1 pixel
+  (way 0.97 or more). Breaks under noise as great as the spread, contrast at 0.3 and a
+  wobble of 3 pixels. Shown another picture altogether it still names a velocity: **it
+  does not say when it does not know**, and has to before it is used on real video.
+
+## 21. What others have done near this, read 2026-12-24
+
+Read through a tool that fetches pages: MC-JEPA in full; of the others the main text and
+summaries of the rest. To be read again at the source before any of it is cited.
+
+| Work | What it has | What it has not |
+|---|---|---|
+| FloWM (arXiv 2601.01075) and the flow-equivariant RNN under it (2507.14793) | a memory that moves with the content, each of a set of velocities in a channel of its own; no labels; without the moving memory its error over 150 frames is 0.033 where with it it is 0.002 | velocities are whole cells a step from a small set, never measured; no seconds, no uneven times; encoder trained with it; made-up worlds (KTH, 32 by 32, in the older one); constant velocity, no occlusion |
+| MC-JEPA (2307.12698) | flow and content in one encoder, features warped by the flow and compared, no labels in the losses it lists | neighbouring frames only: no time, no velocity, no later frame foretold, no stream; training blew up without care |
+| DINO-world (2507.19468) | a frozen encoder of single frames, the time of every frame in seconds, any later time asked for | no velocity, no matching, nothing moved: attention has to find it; blurs towards 1 s |
+| Tracking by contrastive random walks (2409.16288) | matching learned from video without labels, better than earlier ones without | no time, no foretelling; on DAVIS its score falls from 41.8 to 23.5 when matching goes from every pixel to every fourth |
+| Frozen image encoders on point tracks (2408.13575) | matching their tokens as they are works, and better the finer the grid: 24.9 on 16 by 16, 48.5 on 64 by 64 | no video encoder tried |
+| SD-JEPA (2605.31111) | SIGReg kept off one part of the state | a term that straightens paths, added to SIGReg, made its planning worse |
+
+**What this says for us.**
+- That content should be followed and not watched from a place is not our idea alone, and
+  has worked where the world is made up. FloWM's own ablation is the same finding as
+  section 19 by another road.
+- What none of them has together: a velocity in **patches a second**, measured, from
+  uneven times; a step over **any** time by it; on a **released encoder** and real
+  video. That is the room there is.
+- Matching has to be **fine**. A token of 16 pixels is too coarse for slow motion.
+- Straightening paths by a term of its own is not taken up.
+- DINO-world is the baseline a step on real video has to beat: a frozen encoder, told
+  seconds, and no motion made explicit.
+
+## 22. A memory of a thing that is kept up to date (the user's idea, 2026-12-24)
+
+**The idea.** Following a thing through a video needs a memory of it that is always being
+updated. A truck that turns is the same truck seen from another side; that it moved
+there is what tells the model so.
+
+**A first look, by hand** (pixels; a textured disc over a textured ground with noise, 60
+frames, 20 films a case; written and set once by hand, no claim). Found again in each
+frame by likeness to the memory; "followed" is within 6 pixels at the last frame.
+
+| memory | goes straight | turns 6 degrees a frame, a full circle |
+|---|---|---|
+| the first look, never changed; with its velocity | 100% | 5% |
+| the latest look only; with its velocity | 100% | 15% |
+| one look, a little of the new mixed in; with its velocity | 100% | 40% |
+| **every look unlike those known, kept as one more view; with its velocity** | 100% | **60%** |
+| the same without its velocity | 100% | 0% |
+
+- A memory that is not updated loses a thing that turns, at once. One that is replaced
+  drifts off it. Keeping the views, and foreseeing where it goes, does best, and neither
+  without the other.
+- Hidden for 8 of the 60 frames, none holds (25% at best). To go on by the velocity alone
+  is not enough on a bend.
+
+**What it asks of the state.** Three parts that change at three rates: what it is (hardly
+at all), how it looks from here (as it turns), how it moves (at any time); and how sure
+each is, so that nothing is written into the memory when it is not seen. The link
+between the views needs no label: it is the path itself. That is also the only part of
+this that teaches an encoder that two looks are one thing.
+
+**Built the same day, not run:** `evals/input_format_study/follow.py` (`run
+pointtrack-follow`), which asks on real video, on the people's tracks and with nothing
+trained, whether the look goes with the thing (section 19), whether matching finds where
+it went and knows its mistakes (section 20), and which memory stays on a thing that has
+moved and looks otherwise (this section). Predictions 107 to 113 and the rule: protocol,
+§11, 2026-12-24, last.

@@ -4668,6 +4668,89 @@ clip leaves room for more labels, so the rows are not quite those of the 8 frame
 - Either way no training is begun on this alone: it is one run of one model, and that
   design gets its own predictions.
 
+### 2026-12-24, last: following things through real video by their look (`follow.py`), with predictions before any run
+
+Design, sections 19 to 22. In the rendered world the look of a thing goes with it, a
+velocity found by matching serves the step nearly as well as the true one, and a thing
+that turns is lost by a memory that is not kept up to date. That world is kind to all
+three. This asks whether they hold on real video. **Nothing is trained and no readout is
+fitted**; the people's tracks of RoboTAP say what is right. `run pointtrack-follow`, 265
+videos, frames alone, 256 pixels.
+
+**Models.** The released V-JEPA 2.1 (ViT-B) and the released LeVJEPA (ViT-L) carry the
+predictions. D9 and `w14` at epoch 90 are read beside them.
+
+**Seen before this was written.** Sections 19 to 22 (laptop, rendered). For the released
+LeVJEPA, from two frames and with a readout fitted on labels: way 0.92 at 1 to 2 patches
+and 0.80 at 2 to 4 (§11a). DAVIS tracking 68.9 for V-JEPA 2.1 ViT-B and 57.7 for LeVJEPA,
+which is matching of such tokens at a finer grid. Nothing of `follow.py` on real video.
+
+**Predictions.** The odds are my own.
+107. **The look goes with the thing.** Both models: for points that moved 1 to 2 patches,
+     the look is more like it was where the point went than where it was in 0.70 or more
+     of the rows (`closer`), its interval above 0.5. (Near 8 in 10.) A likeness has no one
+     scale for two encoders and hangs on how the mean token of a place is taken off; this
+     share does less, and `over` is given with that mean taken off and left in.
+108. **Pixels find where it was.** Way 0.92 or more at 1 to 2 patches and 0.80 or more at
+     2 to 4: as good, with no label, as the readout that had them. (Near 5 in 10.)
+109. **Tokens find it when it went far.** V-JEPA 2.1, by its token: way 0.80 or more at 2
+     to 4 patches. (Near 6 in 10. Near 0 of it is asked under half a patch, where a
+     token is too coarse.)
+110. **It can tell when it is wrong.** Pixels: going back tells a match off by more than 4
+     pixels from the others with a chance of 0.80 or more. (Near 6 in 10.)
+111. **A memory has to be kept up to date.** V-JEPA 2.1, where the point has moved and
+     looks least as at first (`changed`): `views, foreseen` is still on it in 0.05 more of
+     the frames than the better of `first, foreseen` and `fixed, foreseen`, the interval
+     above 0, **and** by more than where it looks most as at first (`unchanged`). (Near 3
+     in 10: it was 6 before the films below.)
+112. **And has to keep what it knew.** The same over `latest, foreseen`: 0.02 or more, the
+     interval above 0, and by more than on `unchanged`: a memory that is replaced drifts
+     off a thing that never turns too, and that would not be forgetting. (Near 3 in 10.)
+113. **And has to foresee.** `views, foreseen` over `views`, after the point was hidden:
+     0.02 or more, the interval above 0. (Near 4 in 10.)
+
+**The rule, fixed now.**
+- **107 fails for both models:** the look does not go with the thing in these encoders. No
+  step that moves tokens is built on them; that is the end of this road as it stands.
+- **107 holds, 108 and 109 both fail:** it goes with the thing but cannot be found this
+  way. Matching is to be learned on real video before any step is.
+- **107 holds and 108 or 109 does:** the step that moves content is designed for real
+  video on the encoder of the two with the larger `closer`, its velocity from whichever
+  of pixels and tokens finds the way better, with predictions of its own and DINO-world's
+  kind of step (time told, nothing moved) as what it has to beat.
+- **110 fails:** nothing is written into a memory on the strength of going back; how sure a
+  match is has to be learned.
+- **111 holds:** the memory of a thing is part of that design. 112 and 113 say whether it
+  keeps views and whether it foresees; a part whose line fails is left out. **111 fails:**
+  the idea is not claimed on this evidence, and the simplest memory is used.
+- None of it enters the present paper.
+
+**Limits.** Robots on tables, mostly a camera that stands still, points marked by people
+and mostly on things that do not turn far: 111 may fail for want of cases, so the number
+of frames it is read on is given with it. The memory is of tokens of 16 pixels. One
+square of 256 pixels; the tracking scores above were at 480. Several videos are of one
+rig, so they are not as many as they seem and the intervals are too narrow by that.
+
+**Changed before any run, after a review of the code** (the entry above is as changed).
+As first built the match was called sure by a floor taken from the first look alone. That
+stopped `first` and hardly ever the memories that change (on films made by hand, with a
+stand-in encoder, they were sure in 0.91 and more of the frames in which they were off
+the thing), and was worth to `views` as much as 111 asks. Every look now has the floor of
+the frame it was taken from, and a first look that always answers stands beside. 107
+asked for 0.10 of a likeness, 112 had no `unchanged` beside it and 113 was asked where a
+velocity can hardly show.
+
+`views` was changed too. A place was judged by the likest view alone, and each view, taken
+a little off the thing, led the next one further off. It is now judged by its first look
+and its likest view, by halves. Seen by then, on four films made by hand (a textured disc
+over a robot's picture, ten points; DINOv3 ViT-L as a stand-in, no V-JEPA and no LeVJEPA
+on the laptop), the share of frames still on the thing, foreseen, where it goes straight
+/ where it turns a full circle: `first` 0.91 / 0.56, `fixed` 0.92 / 0.62, `latest` 0.48 /
+0.41, `blended` 0.72 / 0.64, `views` 0.87 / 0.59. So with the tokens of a large released
+encoder a first look that never changes was as good as any memory there, unlike the
+memory by pixels of the design, section 22: such an encoder already knows much of a thing
+from another side.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -8300,6 +8383,82 @@ cosine on videos not fitted on; the token of the pair's last frame).
 **The runs.** S12 2,436 s and 2,471 s, S10r 1,746 s and 1,729 s, two side by side, with
 the reading of LeVJEPA beside them for a part; so S12's time is not to be held against
 S10's 1,471 s.
+
+### Where S10's step loses what its state knows, scored 2026-12-24 (server, commit `44dcf21`, `leaks.py`; the two saved S10, nothing of them trained; exit 0)
+
+Predictions 101 to 106 and the rule: §11, 2026-12-24, evening. *Reversed* / *speed*.
+
+| step, given, velocity | updates | Seed 0 | Seed 1 |
+|---|---|---|---|
+| S10's own step, as trained | | 0.25 / 0.26 | 0.26 / 0.26 |
+| network, look, own, at 5e-4 (the control) | 2,500 | 0.27 / 0.28 | 0.26 / 0.27 |
+| network, look, own | 2,500 | 0.30 / 0.32 | 0.30 / 0.31 |
+| network, look, true | 2,500 | 0.47 / 0.47 | 0.37 / 0.38 |
+| carry, look, own | 2,500 | 0.33 / 0.30 | 0.34 / 0.30 |
+| carry, look, true past a patch | 2,500 | 0.47 / 0.50 | 0.47 / 0.50 |
+| carry, look, true | 2,500 | 0.67 / 0.65 | 0.67 / 0.65 |
+| carry, picture, own | 2,500 | 0.39 / 0.34 | 0.40 / 0.34 |
+| carry, picture, true | 2,500 | 0.79 / 0.75 | 0.79 / 0.75 |
+| network, look, own | 10,000 | 0.43 / 0.40 | 0.35 / 0.34 |
+| carry, look, own | 10,000 | 0.35 / 0.32 | 0.35 / 0.31 |
+| carry, look, true | 10,000 | 0.70 / 0.68 | 0.70 / 0.67 |
+
+About 0.87 can be reached. S10's velocity says 0.90 and 0.89 of the true one's square
+within a patch, 0.19 and 0.14 past it.
+
+| | Asked, for *reversed*, on both seeds | Seed 0 | Seed 1 | |
+|---|---|---|---|---|
+| 101 | the control within 0.05 of S10's own step | 0.01 | 0.01 | met |
+| 102 | true velocity: carry over network 0.15 or more | 0.20 | 0.29 | met |
+| 103 | own velocity: carry over network 0.05 or more | 0.03 | 0.04 | **failed** |
+| 104 | the velocity costs 0.15 or more, half or more of it past a patch | 0.34; 0.40 of it | 0.33; 0.41 of it | **failed**, the second half |
+| 105 | own velocity: the pixels add less than 0.10 | 0.06 | 0.07 | met |
+| 106 | network, own: 10,000 updates add less than 0.05 | 0.13 | 0.05 (0.053) | **failed** |
+
+**By the rule.**
+- 102 holds and 103 fails: **S11 is not run in this world.** The step that moves content
+  goes to real video, on an encoder that has the way further out, with its own design
+  and predictions.
+- 106 fails: **S10 was trained too short for what is said of its step.** "A quarter of
+  what it could" is a number of 2,500 updates. S10 is trained longer before anything
+  else is claimed of its step.
+
+**Seen, and not a verdict.**
+- **The two together do what neither does.** For *reversed*, from 0.30: the new step
+  alone adds 0.03 and 0.04, the true velocity alone 0.17 and 0.07, both 0.37 on each
+  seed.
+- With S10's own velocity the network, trained for 10,000, does as well as the step that
+  moves content or better (0.43 and 0.35 against 0.35). With the true velocity it is the
+  other way round by far.
+- More than half of what the velocity costs for *reversed* is within a patch, where it
+  is right to nine tenths of its square: a small error in the velocity is a large one a
+  second later.
+
+**The runs.** 497 s and 480 s.
+
+### The trained LeVJEPA at the end of clips of 4 and 6 frames, scored 2026-12-24 (server, commit `1d77217`; D9 at 9,000 updates, RoboTAP, both at exit 0; no claim)
+
+What was expected and why: §11, 2026-12-24, later (pushed while it ran, before its
+output was read). Share of a readout fitted at the end of such clips, at 1, 2, 4 and 6
+frames apart; the first and last rows are stage D's, from §11a.
+
+| Clip | Labels | Sensitivity | Share |
+|---|---|---|---|
+| 2 frames (the lone token) | 38,147 | 0.45, 0.56, 0.70, 0.79 | 0.40, 0.38, 0.31, 0.28 |
+| 4 frames | 35,700 | 0.65, 0.81, 0.76, 0.74 | 0.34, 0.47, 0.76, 0.80 |
+| 6 frames | 33,344 | 0.75, 0.80, 0.72, 0.69 | 0.41, 0.66, 0.80, 0.80 |
+| 8 frames | 31,218 | not listed, 0.77, 0.71, 0.68 | not listed, 0.68, 0.80, 0.80 |
+
+- **As expected: at 4 and 6 frames apart nearly all of the loss is there with a clip of
+  4** (0.76 and 0.80; 0.55 was the mark). For readouts fitted at 2 frames apart it grows
+  with the length (0.47, 0.66, 0.68), and at 1 it hardly comes.
+- **The motion is not lost.** The answer follows the label as well as before or better,
+  and which way is read to 16 to 18 degrees at 2, 4 and 6 frames for a clip of 4. What
+  goes is that it is counted in time: with more frames the token says how far again.
+- By what was written, the next training of LeVJEPA has to show it clips of several
+  lengths that end at the same frame and ask for the same token. No training is begun
+  on this alone.
+- 33 and 45 minutes, one after the other.
 
 ## 12. Order and cost
 
