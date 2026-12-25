@@ -415,6 +415,15 @@ an earlier one saved (its folder ends in `-warm`); a run shown clips is
 also read on the way at the end of a clip of four frames. Order: what a
 view of 8 and of 16 frames costs; a screen of 3,000 updates from D9's
 weights; then two seeds from the released model. Predictions 118 to 124.
+What it costs, measured 2026-12-25 (protocol §11a): what an update holds
+on the GPU goes by the frames of its batch, and 32 views of 8 frames do
+not fit 48 GB. So a batch of longer views has fewer examples, as many as
+make no more frames than `--batch` views of two (32, 26, 22, 17, 14 for
+2, 3, 4, 6, 8 frames at 32), and the regulariser, whose weight was by the
+example of the batch, is weighed as in a batch of `--batch` whatever the
+batch has. A batch of two-frame views is as it was. The regulariser of a
+batch of fewer examples cannot come as low (what is left of it on
+Gaussian tokens goes as 1 over the examples), so it is logged by length.
 
 **Stage D trained, 2026-12-20 and 21, and scored, 2026-12-21 and 22**
 (`EVAL_PROTOCOL.md` §11a, the two entries on stage D): the claim is for

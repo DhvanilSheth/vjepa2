@@ -1263,6 +1263,24 @@ for an encoder without a teacher is not designed.
   11.5). Order agreed: the step on real video; a memory that is trained; the model
   without a teacher trained again; a stream. A size written before a run is a guide: a
   miss by a hair is given as its figure and not as a failed idea.
+- **One test for every model, scored 2026-12-25** (protocol §11a; server, commit
+  `609b170`; nothing trained). Read the same way, at clips of 2, 4, 6 and 8 frames:
+  Meta's model 0.80 to 0.98 and the released LeVJEPA 0.89 to 1.00 (a distance), `w14`
+  -0.36 to +0.08 (a speed) at every length, as expected. **`w14` does not lose it in a
+  longer clip and D9 does** (0.76 to 0.80 from 4 frames on): that is now from one test.
+  **New, and not written beforehand: `w14` corrects too far, the more the longer the
+  clip** (at 2 frames apart -0.20 alone, -0.36 at the end of 8 frames), and is at 0
+  only at the 0.25 s its target was fixed at. An open end of the model with a teacher.
+- **D10's cost, first try, 2026-12-25** (protocol §11a): a batch of 32 with a view of 8
+  frames does not fit the 48 GB GPU while the encoder is trained; the run said so at
+  its first update and nothing was trained. A reading of both layouts takes 12.6
+  minutes (measured). Then measured, seven short runs: what an update holds goes by
+  the frames of its batch (4.5 GB and 0.184 GB a frame, from views of 2 frames to 16),
+  no video gave way to another at any length, and with 32 workers nothing waits for
+  frames. **Set from it, before any update of D10**: a batch of longer views has
+  fewer examples, so that it has no more frames than D9's batch (32, 26, 22, 17, 14
+  for 2, 3, 4, 6, 8 frames), and the regulariser is weighed as in a batch of 32
+  whatever the batch has. D1, D5, D8 and D9 are as they were.
 - **The model without a teacher shown clips of several lengths (D10), built 2026-12-24,
   not run** (protocol §11, 2026-12-24, night, later; predictions 118 to 124). The first
   of the two urgent gaps. D9 with the drawn view made 2, 3, 4, 6 or 8 frames, evenly

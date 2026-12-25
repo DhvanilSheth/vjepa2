@@ -699,9 +699,9 @@ class TheRun(unittest.TestCase):
     def test_the_regulariser_draws_anew_at_every_update(self):
         seeds, real = [], stage_d.loss_parts
 
-        def kept(encoder, head, batch, tokens_per_frame, setting, seed):
+        def kept(encoder, head, batch, tokens_per_frame, setting, seed, **how):
             seeds.append(seed)
-            return real(encoder, head, batch, tokens_per_frame, setting, seed)
+            return real(encoder, head, batch, tokens_per_frame, setting, seed, **how)
 
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(stage_d, "loss_parts", kept):
             stage_d.main(arguments(folder) + ["--seed", "40"], log=lambda *a: None)
@@ -1479,7 +1479,7 @@ class ClipsOfSeveralLengths(unittest.TestCase):
         self.assertEqual((len(batches), len(video.BatchesOfOneLength(5, 4, 300, lengths, generator(0)))), (300, 300))
         seen, videos = set(), set()
         for batch in batches:
-            self.assertEqual(len(batch), 4)
+            self.assertEqual(len(batch), {2: 4, 4: 2, 8: 2}[batch[0][1]])  # fewer of longer views: `batch_of`
             self.assertEqual(len({length for _, length in batch}), 1)  # one length for the whole batch
             seen.add(batch[0][1])
             videos.update(index for index, _ in batch)
@@ -1495,9 +1495,23 @@ class ClipsOfSeveralLengths(unittest.TestCase):
                 self.assertEqual({length for _, length in first}, {8})
         self.assertEqual([video.drawn_length((2, 6, 3), 0, generator(seed)) for seed in range(5)], [6] * 5)
         self.assertEqual({video.drawn_length((2, 6, 3), 1, generator(seed)) for seed in range(40)}, {2, 3, 6})
-        for bad in ((0, 4, 3, lengths), (5, 0, 3, lengths), (5, 4, 0, lengths), (5, 4, 3, ()), (5, 4, 3, (1, 2))):
+        # with the size of a batch: the one of the most frames, which is what an update holds by; the longest of
+        # those with as many (30 frames each at 2 and at 3 frames in a batch of 6)
+        firsts = {batch: video.drawn_length(video.LENGTHS, 0, generator(0), batch) for batch in (32, 16, 8, 6, 4)}
+        self.assertEqual(firsts, {32: 2, 16: 2, 8: 2, 6: 3, 4: 8})
+        self.assertEqual(video.drawn_length((8, 2, 4), 0, generator(0), 32), 2)
+        self.assertEqual({video.drawn_length(video.LENGTHS, 1, generator(seed), 32) for seed in range(60)},
+                         set(video.LENGTHS))  # fmt: skip
+        for bad in ((0, 4, 3, lengths), (5, 0, 3, lengths), (5, 1, 3, lengths), (5, 4, 0, lengths), (5, 4, 3, ()),
+                    (5, 4, 3, (1, 2))):  # fmt: skip
             with self.assertRaises(ValueError):
                 video.BatchesOfOneLength(*bad, generator(0))
+        # at the size of the real run: 32 views of two frames, and no more frames in a batch of longer ones
+        sizes, real = {}, list(video.BatchesOfOneLength(900, 32, 80, video.LENGTHS, generator(3)))
+        for batch in real:
+            sizes.setdefault(batch[0][1], set()).add(len(batch))
+        self.assertEqual(sizes, {2: {32}, 3: {26}, 4: {22}, 6: {17}, 8: {14}})
+        self.assertEqual((real[0][0][1], len(real[0])), (2, 32))  # the first is the one of the most frames
         # through a loader the examples of a batch stack, and the batches are of several lengths
         torch.manual_seed(0)
         data = video.VideoMoments(list("abcde"), size=16, open_video=self.numbered(n_frames=200))
@@ -1507,7 +1521,8 @@ class ClipsOfSeveralLengths(unittest.TestCase):
         self.assertEqual(len(shapes), 12)
         self.assertEqual({shape[1] for shape in shapes}, {4, 6, 10})
         self.assertEqual(shapes[0][1], 10)
-        self.assertEqual({(shape[0],) + tuple(shape[2:]) for shape in shapes}, {(3, 3, 16, 16)})
+        self.assertEqual({tuple(shape[2:]) for shape in shapes}, {(3, 16, 16)})
+        self.assertEqual({(shape[1], shape[0]) for shape in shapes}, {(4, 3), (6, 2), (10, 2)})  # frames, examples
 
     def test_every_frame_is_read_once_and_in_the_order_of_the_video(self):
         asked = []
@@ -1657,6 +1672,71 @@ class ClipsOfSeveralLengths(unittest.TestCase):
                                    places=5)  # fmt: skip
             self.assertGreater(parts["rate"].item(), 0)
 
+    def test_a_batch_of_longer_views_has_fewer_examples_and_no_more_frames(self):
+        self.assertEqual([video.batch_of(n, 32) for n in (2, 3, 4, 6, 8, 16)], [32, 26, 22, 17, 14, 8])
+        self.assertEqual([video.batch_of(n, 16) for n in (2, 3, 4, 6, 8, 16)], [16, 13, 11, 8, 7, 4])
+        for batch in (2, 3, 4, 7, 16, 32, 48):
+            self.assertEqual(video.batch_of(2, batch), batch)  # a batch of two-frame views is as it was
+            sizes = [video.batch_of(n, batch) for n in range(2, 20)]
+            self.assertEqual(sizes, sorted(sizes, reverse=True))
+            for n, size in zip(range(2, 20), sizes):
+                # an example is L + 3 frames: no more frames than `batch` views of two, unless two examples are more
+                self.assertTrue(size * (n + 3) <= batch * 5 or size == 2, (n, batch))
+                self.assertTrue((size + 1) * (n + 3) > batch * 5, (n, batch))  # and as many as that allows
+                self.assertGreaterEqual(size, 2)
+        for bad in ((1, 32), (2.5, 32), (4, 1), (4, 2.5), (0, 0)):
+            with self.assertRaises(ValueError):
+                video.batch_of(*bad)
+
+    def test_the_regulariser_is_weighed_as_in_a_batch_of_two_frame_views(self):
+        """A batch of longer views has fewer examples; the other terms are means and do not go by that."""
+        setting = stage_d.ARMS["D10"]
+        encoder = small(True)
+        wake(encoder)
+        torch.manual_seed(1)
+        head = stage_d.build_head(32, 8, 16, 64, 8, setting, small=True)
+        for length in (4, 2):
+            batch = video.rendered(3, generator(length), length=length)
+            own = stage_d.loss_parts(encoder, head, batch, 64, setting, seed=7)
+            as_three = stage_d.loss_parts(encoder, head, batch, 64, setting, seed=7, weighed_as=3)
+            as_eight = stage_d.loss_parts(encoder, head, batch, 64, setting, seed=7, weighed_as=8)
+            for name in own:
+                self.assertTrue(torch.equal(own[name], as_three[name]), name)  # its own size: as it was, to the bit
+            as_two = stage_d.loss_parts(encoder, head, batch, 64, setting, seed=7, weighed_as=2)
+            for name in ("regulariser", "difference_regulariser"):
+                self.assertGreater(own[name].item(), 0)
+                self.assertAlmostEqual(as_eight[name].item() / own[name].item(), 8 / 3, places=4)
+                self.assertAlmostEqual(as_two[name].item() / own[name].item(), 2 / 3, places=4)  # under its size too
+            for name in ("rate", "prediction", "difference", "rate_frame_mean", "rate_rest"):
+                self.assertTrue(torch.equal(own[name], as_eight[name]), name)
+        # and a run weighs it as in a batch of --batch at every update, whatever the batch has
+        for arm in ("D10", "D9"):
+            given, real = [], stage_d.loss_parts
+
+            def kept(encoder, head, batch, tokens_per_frame, setting, seed, **how):
+                given.append((batch["frames"].shape[1] - 2, len(batch["frames"]), how.get("weighed_as")))
+                return real(encoder, head, batch, tokens_per_frame, setting, seed, **how)
+
+            lines = []
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(stage_d, "loss_parts", kept):
+                report = stage_d.main(arguments(folder, arm, steps=30, save_every=30, keep_every=30, batch=8),
+                                      log=lines.append)  # fmt: skip
+            self.assertEqual({weighed for _, _, weighed in given}, {8}, arm)
+            said = [line for line in lines if "examples a batch, by frames of the view" in line]
+            if arm == "D9":
+                self.assertEqual(({(n, size) for n, size, _ in given}, said), ({(2, 8)}, []))
+                self.assertEqual(report["batch_by_length"], {"2": 8})
+                continue
+            self.assertEqual({(n, size) for n, size, _ in given}, {(2, 8), (3, 6), (4, 5), (6, 4), (8, 3)})
+            self.assertEqual(given[0][:2], (2, 8))  # the first batch is the one of the most frames: 40 here
+            self.assertEqual(report["batch_by_length"], {"2": 8, "3": 6, "4": 5, "6": 4, "8": 3})
+            self.assertEqual(len(said), 1)
+            self.assertIn("2: 8, 3: 6, 4: 5, 6: 4, 8: 3 (as many as make no more frames than 8 views of two", said[0])
+            self.assertIn("and 2 at least)", said[0])
+            self.assertIn("the regulariser is weighed as in a batch of 8", said[0])
+            counted = {int(n): counts["examples"] for n, counts in report.get("passed_over", {}).items()}
+            self.assertEqual(counted, {})  # the rendered world has no video to give way
+
     def test_a_longer_view_carries_gradients_as_the_two_frames_do(self):
         encoder, head, _, setting = parts_of("D1")
         wake(encoder)
@@ -1692,9 +1772,9 @@ class ClipsOfSeveralLengths(unittest.TestCase):
     def lengths_shown(self, folder, arm, *more):
         shown, real = [], stage_d.loss_parts
 
-        def kept(encoder, head, batch, tokens_per_frame, setting, seed):
+        def kept(encoder, head, batch, tokens_per_frame, setting, seed, **how):
             shown.append(batch["frames"].shape[1] - 2)
-            return real(encoder, head, batch, tokens_per_frame, setting, seed)
+            return real(encoder, head, batch, tokens_per_frame, setting, seed, **how)
 
         lines = []
         with mock.patch.object(stage_d, "loss_parts", kept):
@@ -1718,10 +1798,16 @@ class ClipsOfSeveralLengths(unittest.TestCase):
                 self.assertAlmostEqual(mean, entry["rate"], places=5)
                 mean = sum(of["n"] * of["prediction"] for of in parted.values()) / 2
                 self.assertAlmostEqual(mean, entry["prediction"], places=5)
-            said = [line for line in lines if line.startswith("  by frames of the view, rate / prediction")]
+                mean = sum(of["n"] * of["regulariser"] for of in parted.values()) / 2
+                self.assertAlmostEqual(mean, entry["regulariser"], places=5)
+                self.assertEqual({tuple(of) for of in parted.values()}, {("n", "rate", "prediction", "regulariser")})
+            said = [line for line in lines if line.startswith("  by frames of the view, rate / prediction / regul")]
             self.assertEqual(len(said), 20)
             first = report["loss"][0]["by_length"]["8"]
-            self.assertIn(f"8: {first['rate']:.4f} / {first['prediction']:.4f} ({first['n']})", said[0])
+            self.assertIn(
+                f"8: {first['rate']:.4f} / {first['prediction']:.4f} / {first['regulariser']:.4f} ({first['n']})",
+                said[0],
+            )
             self.assertEqual(report["lengths"], [2, 3, 4, 6, 8])
             self.assertEqual(report["ended"], "ran its 40 updates")
             self.assertTrue(any("drawn views of [2, 3, 4, 6, 8] frames" in line for line in lines))
@@ -1734,7 +1820,7 @@ class ClipsOfSeveralLengths(unittest.TestCase):
                 self.assertFalse(any("by_length" in entry for entry in report["loss"]))  # one length: as it was
                 self.assertFalse(any("by frames of the view" in line for line in lines))
             shown, report, _ = self.lengths_shown(folder, "D9", "--lengths", "5", "2")  # any arm on patch tokens
-            self.assertEqual((set(shown), report["lengths"], shown[0]), ({2, 5}, [2, 5], 5))
+            self.assertEqual((set(shown), report["lengths"], shown[0]), ({2, 5}, [2, 5], 2))  # 20 frames to 16
             shown, report, _ = self.lengths_shown(folder, "D10", "--lengths", "4")
             self.assertEqual((set(shown), report["lengths"]), ({4}, [4]))
             for bad in (["--lengths", "1", "4"], ["--lengths", "2", "2"]):
@@ -1776,13 +1862,13 @@ class ClipsOfSeveralLengths(unittest.TestCase):
             listed = Path(folder) / "videos.csv"
             listed.write_text("".join(f"/v/{i}.webm 0\n" for i in range(5)))
             argv = ["--arm", "D10", "--toy", "--videos", str(listed), "--out", folder, "--size", "32", "--workers",
-                    "0", "--steps", "16", "--batch", "3", "--freeze", "1", "--ramp", "2", "--log-every", "2",
+                    "0", "--steps", "16", "--batch", "6", "--freeze", "1", "--ramp", "2", "--log-every", "2",
                     "--save-every", "16", "--keep-every", "16", "--width", "16"]  # fmt: skip
             shown, real = [], stage_d.loss_parts
 
-            def kept(encoder, head, batch, tokens_per_frame, setting, seed):
+            def kept(encoder, head, batch, tokens_per_frame, setting, seed, **how):
                 shown.append(tuple(batch["frames"].shape[:2]))
-                return real(encoder, head, batch, tokens_per_frame, setting, seed)
+                return real(encoder, head, batch, tokens_per_frame, setting, seed, **how)
 
             decoded = mock.patch.object(video, "open_with_decord", open_video)
             with decoded, mock.patch.object(stage_d, "loss_parts", kept):
@@ -1793,12 +1879,14 @@ class ClipsOfSeveralLengths(unittest.TestCase):
                 stage_d.main(argv + ["--overwrite"], log=lambda *a: None)
             self.assertEqual(report["ended"], "ran its 16 updates")
             self.assertEqual(len(first), 16)
-            self.assertEqual(first[0][1] - 2, 8)  # the first batch is of the longest
-            self.assertEqual({n for n, _ in first}, {3})  # every batch whole
+            self.assertEqual(first[0][1] - 2, 3)  # the first batch is the one of the most frames (30, as at 2)
+            for n, frames in first:  # every batch whole: 6 views of two frames, fewer of longer ones
+                self.assertEqual(n, {2: 6, 3: 5, 4: 4, 6: 3, 8: 2}[frames - 2])
             # the videos that gave way are counted by length, in the report and at the end of the log
             counted = report["passed_over"]
             self.assertEqual(sorted(counted, key=int), sorted({str(frames - 2) for _, frames in first}, key=int))
-            self.assertEqual(sum(counts["examples"] for counts in counted.values()), 16 * 3)
+            self.assertEqual(sum(counts["examples"] for counts in counted.values()), sum(n for n, _ in first))
+            self.assertEqual(report["batch_by_length"], {"2": 6, "3": 5, "4": 4, "6": 3, "8": 2})
             self.assertTrue(all(counts["unreadable"] == 0 for counts in counted.values()))
             said = [line for line in lines if line.startswith("views of ")]
             self.assertEqual(len(said), len(counted))
@@ -2046,9 +2134,9 @@ class ClipsOfSeveralLengths(unittest.TestCase):
         for arm in ("D1", "D9", "D5"):
             shown, real = [], stage_d.loss_parts
 
-            def kept(encoder, head, batch, tokens_per_frame, setting, seed):
+            def kept(encoder, head, batch, tokens_per_frame, setting, seed, **how):
                 shown.append(batch["frames"].clone())
-                return real(encoder, head, batch, tokens_per_frame, setting, seed)
+                return real(encoder, head, batch, tokens_per_frame, setting, seed, **how)
 
             with tempfile.TemporaryDirectory() as folder, mock.patch.object(stage_d, "loss_parts", kept):
                 stage_d.main(arguments(folder, arm) + ["--seed", "3"], log=lambda *a: None)
@@ -2188,10 +2276,10 @@ class ClipsOfSeveralLengths(unittest.TestCase):
         held, real_parts = [], stage_d.loss_parts
         state = {}
 
-        def parts(encoder, head, batch, tokens_per_frame, setting, seed):
+        def parts(encoder, head, batch, tokens_per_frame, setting, seed, **how):
             state["encoder"], state["head"] = encoder, head
             state["frames"] = weakref.ref(batch["frames"])
-            out = real_parts(encoder, head, batch, tokens_per_frame, setting, seed)
+            out = real_parts(encoder, head, batch, tokens_per_frame, setting, seed, **how)
             state["rate"] = weakref.ref(out["rate"])
             return out
 

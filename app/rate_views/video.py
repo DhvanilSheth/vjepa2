@@ -196,17 +196,32 @@ class VideoMoments(torch.utils.data.Dataset):
         raise RuntimeError(f"{TRIES} videos in a row could not be used; the last was {self.paths[index]!r}")
 
 
+def batch_of(length, batch):
+    """How many examples a batch of views of `length` frames has, where one
+    of two-frame views has `batch`: as many as make no more frames.  An
+    example is its view, the reference view of two frames and the frame a
+    horizon later, L + 3 frames; and what an update holds on the GPU goes by
+    the frames of its batch (measured: 4.5 GB and 0.184 GB a frame, the
+    released ViT-L at 224 px, from views of 2 frames to 16).  Two at least:
+    the regulariser is over the examples of a batch."""
+    if int(length) != length or length < 2 or int(batch) != batch or batch < 2:
+        raise ValueError(f"a view of {length} frames in a batch of {batch}: whole numbers, 2 or more of each")
+    return max(2, int(batch) * 5 // (int(length) + 3))
+
+
 class BatchesOfOneLength(torch.utils.data.Sampler):
-    """`steps` batches of `batch` items (video, length) of a `VideoMoments`
-    of `n_videos` videos: videos drawn with replacement, and one of `lengths`
+    """`steps` batches of items (video, length) of a `VideoMoments` of
+    `n_videos` videos: videos drawn with replacement, and one of `lengths`
     drawn for each batch, so that every example of a batch has a drawn view
-    of the same number of frames and the batch stacks.  The first batch is of
-    the longest length: a run that has no room for it says so at once."""
+    of the same number of frames and the batch stacks.  `batch` is the size
+    of a batch of two-frame views; one of longer views has fewer examples,
+    `batch_of` them.  The first batch is the one of the most frames: a run
+    that has no room for it says so at once."""
 
     def __init__(self, n_videos, batch, steps, lengths, generator):
         self.lengths = tuple(int(length) for length in lengths)
-        if min(n_videos, batch, steps) < 1 or not self.lengths or min(self.lengths) < 2:
-            raise ValueError("videos, batch and steps: 1 or more of each; lengths: two frames or more")
+        if min(n_videos, steps) < 1 or batch < 2 or not self.lengths or min(self.lengths) < 2:
+            raise ValueError("videos and steps: 1 or more of each; batch: 2 or more; lengths: two frames or more")
         self.n_videos, self.batch, self.steps, self.generator = int(n_videos), int(batch), int(steps), generator
 
     def __len__(self):
@@ -214,15 +229,19 @@ class BatchesOfOneLength(torch.utils.data.Sampler):
 
     def __iter__(self):
         for step in range(self.steps):
-            length = drawn_length(self.lengths, step, self.generator)
-            videos = torch.randint(self.n_videos, (self.batch,), generator=self.generator)
+            length = drawn_length(self.lengths, step, self.generator, self.batch)
+            videos = torch.randint(self.n_videos, (batch_of(length, self.batch),), generator=self.generator)
             yield [(int(video), length) for video in videos]
 
 
-def drawn_length(lengths, step, generator):
-    """The length of the drawn view of batch `step`: the longest for the first, one drawn evenly after it."""
+def drawn_length(lengths, step, generator, batch=None):
+    """The length of the drawn view of batch `step`.  For the first, the one whose batch has the most frames
+    (what an update holds goes by them), the longest of those that have as many, and the longest where no
+    `batch` is given; one drawn evenly after it."""
     if step == 0:
-        return max(lengths)
+        if batch is None:
+            return max(lengths)
+        return max(lengths, key=lambda length: (batch_of(length, batch) * (length + 3), length))
     return lengths[int(torch.randint(len(lengths), (1,), generator=generator))]
 
 

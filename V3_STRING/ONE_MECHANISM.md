@@ -52,6 +52,9 @@ it tried by itself.
   end at the same frame (protocol §11, predictions 118 to 124). And of the model with a
   teacher only a part was asked too (the user's point): the pair it was measured on
   always lay inside one of its tokens, never between two.
+  Read by one test for all (2026-12-25), `w14` keeps a speed at every length of clip
+  where D9 loses it, and `w14` itself corrects too far under the 0.25 s it was taught
+  at, the more the longer the clip: right at one interval, not yet at every one.
 - **Each part had a term and a weight.** Speed, way, look and step were pulled apart and
   then against each other: mending one spoiled another (S1, S8, S10).
 - **The state was of a place.** At a fixed place the look of a moving thing turns back on

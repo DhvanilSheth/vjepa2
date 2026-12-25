@@ -4964,6 +4964,49 @@ both; whether a length never shown does as well is not asked here.
    updates, seeds 0 and 1; read by the common test (2, 4, 6, 8 frames), tracking and
    `pointtrack-follow`.
 
+**The batch, set 2026-12-25 from run 1 and before any update of D10** (figures: §11a,
+"The memory of D10's views").
+- Run 1 as written did not fit: 32 views of 8 frames need about 69 GB where the GPU
+  has 48. What an update holds goes by the frames of its batch, 4.5 GB and 0.184 GB a
+  frame, and an example of a view of L frames is L + 3 frames.
+- **A batch of views of L frames has as many examples as make no more frames than
+  `--batch` views of two: the whole part of 5 x batch / (L + 3), and 2 at least.** At
+  D9's batch of 32: 32, 26, 22, 17 and 14 examples for 2, 3, 4, 6 and 8 frames, 153
+  to 160 frames a batch, 34 GB at most by the fit. A batch of two-frame views is D9's.
+- **The regulariser is weighed as in a batch of `--batch`, whatever the batch has.**
+  Its weight was by the example of the batch (as in stage A), and the rate and
+  prediction terms are means that do not go by the size of a batch: left so, it would
+  pull 14/32 as hard in a batch of views of 8 frames as in one of two.
+- **What that weight does not make even** (an independent review of this change,
+  before any run). What is left of the regulariser on tokens that are Gaussian
+  already goes as 1 over the examples of the batch, and so does its gradient there:
+  about twice as much in a batch of 14 as in one of 32 (0.15 and 0.07 on made-up
+  Gaussian tokens of a small width; at the run's width it is not measured). Far from
+  Gaussian, where a run begins (0.94 to 0.97 before its weight in the rows of the
+  table), value and gradient do not go by the batch, and that is what the weight was
+  set for. Where D9 ended is not on record. So late in a run a batch of long views
+  logs a higher regulariser than one of short views for the same tokens, and is
+  noisier.
+  The regulariser is logged by length of view beside the rate and prediction terms,
+  so that this is seen and not taken for a length that does not come down.
+- **The first batch is the one of the most frames**, not the longest view: at 32 the
+  batch of two-frame views (160 frames; 153 to 156 for the others). It is the frames
+  that an update holds by. A run that waits 900 updates before it trains the released
+  weights holds less until then, as before; what five lengths in turn hold together
+  is not measured, and the screen's log gives it on every line.
+- What this makes of the design: a length is still drawn evenly by the batch, so by
+  the example the mix is 29, 23, 20, 15 and 13 in a hundred for 2, 3, 4, 6 and 8
+  frames, and by the frame about even. Predictions 118 to 124 and the rule stand as
+  they were written.
+- 16 frames fit by the same rule (a batch of 8: 32.7 GB, 3.13 s an update, measured).
+  They are not put into D10, whose lengths and predictions were written for 2 to 8.
+- A reading takes 12.6 minutes. The screen keeps one every 500 updates, since 124 is
+  read from them; run 3 is read every 1,000 (D9 was read every 500), so that the rule
+  that stops a run sees a fall up to 1,000 updates later than it would have.
+- By these figures an update of D10 takes about 2.1 s (worked out from the seconds
+  measured an example at each length, 3 frames by the lengths beside it; not
+  measured), where D9's takes 1.95.
+
 **Predictions** for run 3, each seed, on RoboTAP by the common test. A size is a guide
 (the user's ruling of 2026-12-24): a miss by a hair is given as its figure.
 - **118.** At the end of clips of 4, 6 and 8 frames the share at 4 and 6 frames apart
@@ -8856,6 +8899,115 @@ square from the true place):
   not of the look alone. Time alone does not make the loss: of the moved frames `views`
   is on the point in 0.77, 0.64, 0.63 and 0.64 on DAVIS at up to 12, 24, 48 and more
   frames after its start, and in 0.79, 0.76, 0.72 and 0.55 on RoboTAP.
+
+### One test for every model, scored 2026-12-25 (server, commit `609b170`, `r23-common.log`; RoboTAP, every 12th frame; nine commands, all at exit 0; nothing trained)
+
+What was expected: §11, 2026-12-24, night. Pairs that end at the label; the token of
+the frame the pair ends at. Share (1 a distance, 0 a speed) of readouts fitted at 2, 4
+and 6 frames apart; D9's rows are from this command too (§11a, 2026-12-24, and stage
+D).
+
+| Clip | Meta ViT-B | `w14`, epoch 90 | LeVJEPA, released | D9 |
+|---|---|---|---|---|
+| 2 frames (alone) | 0.93, 0.83, 0.80 | -0.20, -0.17, +0.06 | 0.98, 0.89, 0.89 | 0.38, 0.31, 0.28 |
+| 4 frames | 0.98, 0.93, 0.87 | -0.20, -0.16, +0.08 | 0.94, 0.99, 0.97 | 0.47, 0.76, 0.80 |
+| 6 frames | 0.97, 0.95, 0.87 | -0.30, -0.24, +0.01 | 0.92, 0.99, 0.98 | 0.66, 0.80, 0.80 |
+| 8 frames | 0.98, 0.95, 0.87 | -0.36, -0.30, -0.03 | 0.92, 1.00, 1.00 | 0.68, 0.80, 0.80 |
+
+Sensitivity, the same order (2, 4, 6 frames apart):
+
+| Clip | Meta ViT-B | `w14` | LeVJEPA, released | D9 |
+|---|---|---|---|---|
+| 2 frames (alone) | 0.51, 0.69, 0.77 | 0.57, 0.73, 0.80 | 0.59, 0.75, 0.83 | 0.56, 0.70, 0.79 |
+| 4 frames | 0.72, 0.77, 0.77 | 0.70, 0.78, 0.79 | 0.84, 0.81, 0.79 | 0.81, 0.76, 0.74 |
+| 6 frames | 0.73, 0.77, 0.76 | 0.72, 0.77, 0.78 | 0.83, 0.80, 0.78 | 0.80, 0.72, 0.69 |
+| 8 frames | 0.73, 0.77, 0.76 | 0.73, 0.77, 0.78 | 0.83, 0.79, 0.77 | 0.77, 0.71, 0.68 |
+
+At 1 frame apart, share: Meta 0.93, 0.95, 0.94, 0.94; `w14` -0.21, -0.25, -0.32, -0.41;
+LeVJEPA 0.89, 0.81, 0.80, 0.78. Labels: 38,147 alone, 35,700, 33,344 and 31,218 at the
+end of clips of 4, 6 and 8 frames. Which way, readout fitted at 6 frames, median error
+at 2, 4, 6 frames apart in a clip of 4: Meta 23, 18, 18 degrees; `w14` 21, 17, 18;
+LeVJEPA 16, 14, 15.
+
+- **All three as expected.** Meta 0.80 to 0.98 (0.70 or more was written). The
+  released LeVJEPA 0.89 to 1.00 (0.80 or more). `w14` -0.36 to +0.08 (0.20 or under).
+- **`w14` does not go back to a distance at any length of clip**, so the model with a
+  teacher has not the gap that D9 has. Read the same way, at the end of a clip of 4
+  frames or more and at 4 and 6 frames apart: `w14` -0.30 to +0.08, D9 0.76 to 0.80.
+  That is now said from one test. `w14` was trained on clips of 16 frames, D9 on two.
+- **Not written beforehand, and said: `w14` is under 0, and further under in a longer
+  clip.** At 2 frames apart -0.20, -0.20, -0.30, -0.36 for clips of 2, 4, 6 and 8
+  frames; at 1 frame apart down to -0.41. At 6 frames apart, which is the 0.25 s its
+  target was fixed at, it is at 0 at every length (+0.06, +0.08, +0.01, -0.03). So it
+  holds a speed at the interval it was taught at and corrects too far under it, the
+  more the longer the clip: at 8 frames by about as much as D9's lone token falls
+  short (0.28 to 0.40). An over-correction of `w14` was on record (PROGRESS §5); that
+  it grows with the length of the clip is new. No line was written for it and none is
+  drawn after the fact; it is an open end of the model with a teacher.
+- **The motion is kept by every model**: `w14`'s sensitivity is Meta's or over it at
+  every length.
+- **For prediction 121** (D10): the released LeVJEPA's sensitivities above are what
+  D10's are held against, length by length.
+- **Still not the same in one thing** (the user's point, §11, 2026-12-24, night,
+  later): for Meta's model and `w14` the pair lies inside one token of two frames at
+  every length here; for LeVJEPA and D9 it never does.
+- Time, from the log: Meta and `w14` 19, 13 and 15 minutes for the three commands
+  each; LeVJEPA 51, 45 and 59 minutes; 4 hours 10 minutes in all.
+
+### The cost of D10's views, first try, 2026-12-25 (server, commit `513f27d`, `r24-cost.log`)
+
+Two runs of 20 updates, views of 8 frames and of 16, batch 32, the encoder trained
+from the first update (`--freeze 0`), a reading alongside.
+
+- **Neither made an update: out of GPU memory at the first, 46 GB in use of 47.3.** A
+  batch of 32 with a view of 8 frames (11 frames an example with the reference view
+  and the later frame, where D9 has 5) does not fit while the encoder is trained. The
+  longest view is the first batch, so each run said so at once (exit 1).
+- **A reading of both layouts takes 759 s and 755 s** (measured, 40 videos): one every
+  500 updates would be about 4 hours of a run of 9,000.
+- The reading before the first update is the released model on the run's own reading:
+  alone, share 0.91, 0.96, 0.85, 0.79 at 1, 2, 4 and 6 frames apart (sensitivity 0.52,
+  0.59, 0.74, 0.85); at the end of a clip of 4 frames 0.74, 0.90, 0.91, 0.87 (0.67,
+  0.87, 0.79, 0.82). These are what a reading on the way of D10 is held against.
+- A try before it the same day ran on the commit before, since the tree on the server
+  had not been moved to `513f27d`, and was refused at once; nothing is read from it.
+- Next: the memory by length of view and size of batch (the entry below). Whether the
+  decoder gives the same frames whatever the order asked is still to be confirmed on
+  the server.
+
+### The memory of D10's views, measured 2026-12-25 (server, commit `513f27d`, `r25-mem.log`)
+
+Seven runs of 12 updates, one length of view each, the encoder trained from the first
+update (`--freeze 0`), 32 workers, no reading; all at exit 0. The released ViT-L at
+224 px, 16-bit autocast. Seconds are those of the last four updates.
+
+| Frames of the view | Batch | Frames a batch | GPU in use, GB | held, GB | s an update |
+|---|---|---|---|---|---|
+| 2 | 32 | 160 | 34.3 | 35.2 | 1.95 |
+| 4 | 32 | 224 | 45.9 | 46.9 | 2.88 |
+| 6 | 16 | 144 | 30.9 | 31.8 | 2.09 |
+| 8 | 16 | 176 | 36.8 | 37.7 | 2.71 |
+| 8 | 8 | 88 | 20.6 | 21.2 | 1.52 |
+| 16 | 8 | 152 | 32.7 | 33.4 | 3.13 |
+| 16 | 4 | 76 | 18.7 | 19.1 | 1.76 |
+
+- **Memory goes by the frames of a batch**: 4.5 GB and 0.184 GB a frame gives every
+  row within 0.4 GB, from views of 2 frames to 16. Attention over a longer clip costs
+  no more memory a frame.
+- **Time goes up a little faster than the frames**: 0.050, 0.079, 0.109, 0.149 and
+  0.34 s an example at 2, 4, 6, 8 and 16 frames (0.010 to 0.018 s a frame), and about
+  0.35 s an update that does not go by the batch.
+- **No waiting for frames** with 32 workers (0.00 s in every row; with 8 workers a
+  run of D5 waited 2.5 s an update). Twelve updates after the workers had the time
+  the model took to load: a longer run has to confirm it.
+- **No video gave way to another** at any length: 0 too short and 0 unreadable in
+  1,008 examples of views of 4 to 16 frames. On these videos a long view is not of
+  narrower gaps than was drawn for.
+- **The regulariser as logged goes by the size of the batch**: 3.01, 1.51, 0.76 and
+  0.39 at batches of 32, 16, 8 and 4, whatever the length. Its weight is by the
+  example of the batch.
+- What was done with it, before any update of D10: §11, 2026-12-24, night, later,
+  "The batch".
 
 ## 12. Order and cost
 

@@ -51,13 +51,20 @@ ARMS (`ARMS`)
       stacks); the reference view stays the two frames (s - r, s).  The
       rate term then asks that the token of frame s be the same whatever
       was seen before it.  With --lengths any arm on patch tokens is shown
-      such clips; with --start-from a run begins from saved weights of an
+      such clips, and a batch of longer views has fewer examples, so
+      that it has no more frames than --batch views of two (32, 26, 22,
+      17, 14 for 2, 3, 4, 6, 8 frames at --batch 32: a batch of 32 views
+      of 8 frames does not fit a 48 GB GPU), the regulariser weighed as in
+      a batch of --batch whatever the batch has; with --start-from a run
+      begins from saved weights of an
       earlier one and not from the released model, with no wait and no
       ramp unless --freeze and --ramp say otherwise.  The folder of a run
       says both (-len2-4, -warm), and a folder that holds the weights of a
-      run is not written into without --overwrite.  The first batch is of
-      the longest length, so that a run with no room for it says so at
-      once; the rate and prediction terms are also logged by length; and
+      run is not written into without --overwrite.  The first batch is the
+      one of the most frames, so that a run with no room for it says so at
+      once (a run that waits before it trains the released weights holds
+      less until then); the rate and prediction terms and the regulariser
+      are also logged by length; and
       the videos that gave way to another, too short for what was drawn or
       unreadable, are counted by length.
 
@@ -166,16 +173,22 @@ def build_head(dim, grid, width, size, patch, setting, small=False):
     return head
 
 
-def loss_parts(encoder, head, batch, tokens_per_frame, setting, seed):
+def loss_parts(encoder, head, batch, tokens_per_frame, setting, seed, weighed_as=None):
     """{"rate", "prediction", "regulariser"} of one batch, each a tensor with
     its graph and none yet weighed but the regulariser, which is already
     times its weight (per frame of the batch, as in stage A); and, for
     reading only, "rate_frame_mean" and "rate_rest" (`rate_in_two_parts`).
     An arm with the difference term also gives "difference" (not weighed)
-    and "difference_regulariser" (times its weight)."""
+    and "difference_regulariser" (times its weight).
+
+    `weighed_as`: the regulariser is weighed as in a batch of so many
+    examples, whatever this batch has.  A batch of longer views has fewer
+    (`video.batch_of`), and the other terms are means that do not go by the
+    size of the batch: weighed by its own size, the regulariser would pull
+    less in a batch of long views than of short ones."""
     drawn, drawn_times, reference, reference_times, later = video.views(batch)
     told_times = getattr(encoder, "takes_frame_times", False)
-    n, weight = len(drawn), stage_a.REGULARISER_PER_FRAME * len(drawn)
+    n, weight = len(drawn), stage_a.REGULARISER_PER_FRAME * (weighed_as or len(drawn))
     if drawn.shape[2] != reference.shape[2]:
         # a drawn view of another length than the reference's two frames: a pass each, and the rest as below
         if setting["on"] != "patches":
@@ -480,7 +493,9 @@ def train(args, encoder, head, batches, device, dtype=None, read=None, log=print
             group["lr"] = rate
         optimizer.zero_grad(set_to_none=True)
         with torch.autocast(device_type=device.type, dtype=dtype, enabled=dtype is not None):
-            parts = loss_parts(encoder, head, batch, tokens_per_frame, setting, args.seed + update)
+            parts = loss_parts(
+                encoder, head, batch, tokens_per_frame, setting, args.seed + update, weighed_as=args.batch
+            )
         total = total_of(parts, setting, update, args.ramp)
         values = {name: float(value.detach()) for name, value in parts.items()}
         values["total"] = float(total.detach())
@@ -494,10 +509,10 @@ def train(args, encoder, head, batches, device, dtype=None, read=None, log=print
         for key, value in values.items():
             window[key] = window.get(key, 0.0) + value
         length = batch["frames"].shape[1] - 2
-        seen = by_length.setdefault(length, {"n": 0, "rate": 0.0, "prediction": 0.0})
+        seen = by_length.setdefault(length, {"n": 0, "rate": 0.0, "prediction": 0.0, "regulariser": 0.0})
         seen["n"] += 1
-        seen["rate"] += values["rate"]
-        seen["prediction"] += values["prediction"]
+        for name in ("rate", "prediction", "regulariser"):
+            seen[name] += values[name]
         if "passed_over" in batch:
             count_passed_over(report, length, batch["passed_over"])
         # what the update held is let go before anything else is done: a reading is another program on this GPU
@@ -515,15 +530,20 @@ def train(args, encoder, head, batches, device, dtype=None, read=None, log=print
                 + f"regulariser {mean['regulariser']:.4f}  {spent / done:.2f} s an update "
                 f"({waited / done:.2f} waiting for frames)" + memory_note(device)
             )
-            if several:  # a mean over views of every length hides a length that does not come down
+            if several:
+                # a mean over views of every length hides a length that does not come down; and the regulariser of
+                # a batch of fewer examples cannot come as low (what is left of it on Gaussian tokens goes as 1 / B)
                 parted = {
-                    str(n): {"n": of["n"], "rate": of["rate"] / of["n"], "prediction": of["prediction"] / of["n"]}
+                    str(n): {"n": of["n"], **{name: of[name] / of["n"] for name in of if name != "n"}}
                     for n, of in sorted(by_length.items())
                 }
                 report["loss"][-1]["by_length"] = parted
                 log(
-                    "  by frames of the view, rate / prediction (updates): "
-                    + "  ".join(f"{n}: {p['rate']:.4f} / {p['prediction']:.4f} ({p['n']})" for n, p in parted.items())
+                    "  by frames of the view, rate / prediction / regulariser (updates): "
+                    + "  ".join(
+                        f"{n}: {p['rate']:.4f} / {p['prediction']:.4f} / {p['regulariser']:.4f} ({p['n']})"
+                        for n, p in parted.items()
+                    )
                 )
             window, by_length = {}, {}
         if done % args.save_every == 0 or done == args.steps:
@@ -590,7 +610,7 @@ def build_parser():
     )
     parser.add_argument("--overwrite", action="store_true", help="write into a folder that holds a run's weights")
     parser.add_argument("--steps", type=int, default=9000)
-    parser.add_argument("--batch", type=int, default=16, help="moments per update (5 frames each, or L + 3)")
+    parser.add_argument("--batch", type=int, default=16, help="moments per update of two-frame views; fewer of longer")
     parser.add_argument("--size", type=int, default=224, help="pixels a side: LeVJEPA was trained at 224")
     parser.add_argument("--lr", type=float, default=2e-4, help="of the new parts")
     parser.add_argument("--encoder-lr-scale", type=float, default=0.1, help="released weights: this share of --lr")
@@ -645,6 +665,14 @@ def main(argv=None, log=None, read=None):
     dtype = preflight.DTYPES[args.dtype] if device.type == "cuda" else None
     torch.manual_seed(args.seed)
     log(f"arm {args.arm} ({PURPOSE[args.arm]}), seed {args.seed}; drawn views of {list(lengths)} frames")
+    several = lengths != (2,)  # an arm of two frames draws exactly what it drew before there were lengths
+    batch_by_length = {length: video.batch_of(length, args.batch) for length in lengths}
+    if several:
+        sizes = ", ".join(f"{length}: {size}" for length, size in batch_by_length.items())
+        log(
+            f"  examples a batch, by frames of the view: {sizes} (as many as make no more frames than {args.batch} "
+            f"views of two frames, and 2 at least); the regulariser is weighed as in a batch of {args.batch}"
+        )
     encoder, dim, name = build_encoder(args, setting, device, log)
     grid = args.size // encoder.patch_size
     head = build_head(dim, grid, args.width, args.size, encoder.patch_size, setting, small=args.toy).to(device)
@@ -655,14 +683,13 @@ def main(argv=None, log=None, read=None):
         )
 
     generator = torch.Generator().manual_seed(1000 + args.seed)
-    several = lengths != (2,)  # an arm of two frames draws exactly what it drew before there were lengths
     if args.rendered:
 
         def forever():
             step = 0
             while True:
-                length = video.drawn_length(lengths, step, generator) if several else 2
-                yield video.rendered(args.batch, generator, setting["horizon"], length=length)
+                length = video.drawn_length(lengths, step, generator, args.batch) if several else 2
+                yield video.rendered(batch_by_length[length], generator, setting["horizon"], length=length)
                 step += 1
 
         batches, frames = forever(), "the rendered world of stage A"
@@ -720,6 +747,7 @@ def main(argv=None, log=None, read=None):
         "purpose": PURPOSE[args.arm],
         "setting": setting,
         "lengths": list(lengths),
+        "batch_by_length": {str(length): size for length, size in batch_by_length.items()},
         "started_from": started_from,
         "arguments": {key: value for key, value in vars(args).items()},
         "constants": {
