@@ -1317,8 +1317,8 @@ for an encoder without a teacher is not designed.
   the user's to say. (4) The user's question on geometry and a mixture of manifolds
   is written down (design notes §24).
 - **A run that is cut off can go on: `--resume` in stage D, 2026-12-25, laptop, not
-  run on the server.** The server went offline with the screen of D10 on it (whether
-  the screen had ended is not known). Read from the code then: only weights were
+  run on the server.** The server went offline with the screen of D10 on it (it was cut
+  off in the reading at update 2,500 of 3,000). Read from the code then: only weights were
   saved, not the optimiser nor where the run was, so a run that was cut off had to
   begin again, and a cut during a save could leave half a file under the file's own
   name. Now, at every `--save-every` updates and before the reading, all a run needs is
@@ -1346,12 +1346,46 @@ for an encoder without a teacher is not designed.
   reviewer found nothing that stands in the way of a run and asked for three small
   things, done. Not checked: a GPU
   (the laptop has none of that kind), and the time a save takes there. The screen itself
-  was begun before this and cannot be gone on with; its weights at 1,500 and its
-  readings every 500 are on the server's disk if it was cut after them.
+  was begun before this and could not be gone on with.
+- **The screen of D10 says go, 2026-12-26** (protocol §11a). Read at update 2,500, from the
+  weights saved before the server went down: at the end of a clip of 4 frames the share
+  is 0.46 and 0.47 at 4 and 6 frames apart, from 0.75 and 0.77; the lone token's 0.37 and
+  0.35, from 0.36 and 0.33. Prediction 124 is met but for the update it names (3,000). So
+  clips of several lengths, shown to a model that already had the two-frame behaviour,
+  mend most of the return to a distance in a longer clip and cost the lone token nothing.
+  **Run 3 is begun, 2026-12-26** (commit `a47fbdc`): D10 from the released model, seeds 0
+  and 1, 9,000 updates, a reading and the weights kept every 1,000, with `--resume`.
+  Before it, on the server: `--resume` on the GPU (16-bit, 32 workers; killed after update
+  25 of 60, went on from 20, ended at exit 0; 40.7 GB held at most; a save about 20 s, from
+  the log); and `decord` gives the same frames in and out of order as played straight
+  through (20 of 20 videos of the training list, 6 frames each), so that the change of
+  order between D9 and D10 is no difference between them.
+- **What moving alone is worth on real video: `pointtrack-ahead` built, tested and reviewed,
+  2026-12-26, not run** (`evals/input_format_study/ahead.py`; protocol §11, 2026-12-24,
+  night, and "Built 2026-12-26" in it; predictions 114 to 117 as written then, 131 to 133
+  new and before any run). Is a thing where its velocity says it will be, 1 to 24 frames
+  later, and is its look there? Nothing is trained. An outside review proposed one
+  mechanism for everything (a look and a velocity, moved, and a memory foretold and put
+  right); all of it rests on this. A review of the code found the arithmetic right and that
+  the lines could all be met while moving costs more than staying, over all the points of a
+  picture: that is now asked too (133). A second review from outside: a miss as a share of the
+  way was wrong where a patch is not 16 px of 256 (no model to be read is so), a share of
+  what may be nothing is no longer given, and the edge of the picture, the mean over videos
+  and the largest video are printed with every reading; its two questions of other files are
+  answered by a test (a look is of its own frame alone, shown twice) and by the code (a look
+  between patches has length 1). 18 tests; 79 planted faults, all caught.
+- **Two claims, kept apart from here on** (the user, 2026-12-26; design notes §28). A: the
+  token holds the speed, so that its reader need not be told the time (the encoder is
+  told). B: what a place holds is moved along its velocity, had by dividing in the open,
+  and a memory is foretold, compared and put right. A result counts for one of them.
+- **`pointtrack-distance` compares like with like**: a control read at the end of a clip of
+  another length, at other labels or another size is no control for that reading, and it
+  is said. Found when D9's rows (a clip of 8 frames) were to be set against the controls'
+  (4 frames); nothing had been read with it.
 - **To be run when the server is back, in this order** (nothing of it needs training but
-  the last): (1) what is left of the screen of D10, read by prediction 124; (2) does
+  the last): (1) what is left of the screen of D10, read by prediction 124 (done); (2, done) does
   `decord` give the same frames in whatever order they are asked for: D9 was trained
-  before they were asked for in order and D10 after; (3) a run of a few updates on the GPU,
+  before they were asked for in order and D10 after; (3, done) a run of a few updates on the GPU,
   killed and gone on with; (4) `pointtrack-distance` on the rows of the common test, with
   the two controls; (5) tracking on the weights D9 kept, 0 to 9,000 (design notes §26); (6)
   run 3, if 124 allows it, with `--resume` in its command.

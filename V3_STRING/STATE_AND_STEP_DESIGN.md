@@ -1343,3 +1343,31 @@ what stands after it was read against the code.
   frame before it alone and never at the older ones. What D10 can show is that a token says
   the same whatever came before; not that it puts more than two frames to use. This was
   said before the run (protocol §11, 2026-12-24), and stands.
+
+## 28. Two claims, and which work belongs to which (the user's point, 2026-12-26)
+
+An outside review proposed one mechanism for everything, with the speed had by dividing a
+distance by a time outside of the encoder. The user: say which claim is made, since the
+two need different things, and a sharp reader rejects a mix of them.
+
+| | Claim A: the token holds the speed | Claim B: a state that is carried and put right |
+|---|---|---|
+| Said | One reader of the token, told nothing of the time, is right at every frame rate | Moving what a place holds along its velocity foretells the next frames, and a memory that is foretold, compared and put right stays with a thing |
+| Where time enters | **Inside the encoder, which is told the seconds between its frames** | In the open: distance over time gives the velocity, and the step is told how far ahead |
+| What is new | That the time need be told once, to the encoder, and to no reader after it | The carrying and the memory. **Not the division** |
+| Rival | Meta's model with a reader that is told the time: on moving points it is as right as `w14` (within 0.04; protocol §11a, 2026-12-22). One reader told nothing is off by 0.73, 0.64, 0.52 and 0.50 octaves on `w14` and by 0.86, 0.73, 0.62 and 0.64 on Meta's. **So A counts only where the reader is not told.** On what moves at all there is no gain: fitted on moving and still points both are level (0.84 inside one point) | A step that moves nothing and is told the time; the last frame as it is |
+| Tested by | The common test; the false clock | `pointtrack-ahead`, which goes on by frames and is told no time; then the trained step, which is told how far ahead (section 23) |
+| Work | `w14`; D1 to D10; run 3 | `pointtrack-follow`, `pointtrack-ahead`, the step, the memory |
+
+- **A is not "without the time".** `w14`, D9 and D10 are all told the seconds between their
+  frames. Two frames alone do not say how far apart in time they are, so nothing could be
+  right without being told. The false clock shows that `w14` goes by what it is told, and D9
+  by half to most of it (0.56 to 0.60 on RoboTAP, 0.72 to 0.85 on DAVIS). The claim is that
+  the reader need not be told.
+- **A result counts for one of them.** A velocity had by division is no evidence for A, and
+  a token that holds a speed is none for B. S12 (the gap taken off by a formula) is of B.
+- **They can meet later, and that would be said as such**: a state that holds a velocity, fed
+  by an encoder that already gives one. Not now.
+- **Which is the end goal.** B is what a model of a stream needs (the user's end goal). A is
+  what has been shown with a teacher, and run 3 asks it without one. The paper is set aside
+  until one of them works; which it is to be is the user's to say then.

@@ -2652,7 +2652,6 @@ class ByDistance(unittest.TestCase):
         self.assertIn(f"readout fitted at 6 frames ({entry['rows']} rows, sensitivity", lines[2])
         self.assertTrue(lines[2].endswith("):"))
         steps = self.STEPS
-        cell = pointtrack.format_by_distance.__code__  # noqa: F841  (the cells are rebuilt below, not borrowed)
 
         def shown(value):
             beside = f" (distance code {value['distance_code']:+.2f})" if "distance_code" in value else ""
@@ -4053,6 +4052,21 @@ class Command(unittest.TestCase):
                 self.assertIn("says", part["alone"]["pairs"]["6"])
                 self.assertNotIn("says", part["clip"]["pairs"]["6"])
                 self.assertIn("clip, fitted at 6 frames: a control has no such reading", "\n".join(logs.output))
+                # a control read at the end of a clip of another length is none for that reading, and is for the rest
+                paths = {}
+                for tokens in (2, 3):
+                    extra = ["--anchor", "last", "--layouts", "alone", "past", "--past-tokens", str(tokens)]
+                    self._run(root, [*extra, "--tag", f"t{tokens}"], data=data, size="256", encoder=_BlobSpeed(False))
+                    (paths[tokens],) = [str(path) for path in (root / "out").glob(f"*_t{tokens}_rows.npz")]
+                with self.assertLogs(run.logger, level="INFO") as logs:
+                    part = run.main(["pointtrack-distance", paths[2], "--control", paths[3]])[paths[2]]
+                self.assertIn("says", part["alone"]["pairs"]["6"])
+                self.assertNotIn("says", part["past"]["pairs"]["6"])
+                said = "\n".join(logs.output)
+                self.assertIn("past: what it goes by is not said: past_tokens is 3 in ", said)
+                self.assertIn(" and 2 here", said)
+                part = run.main(["pointtrack-distance", paths[2], "--control", str(saved)])[paths[2]]
+                self.assertNotIn("says", part["alone"]["pairs"]["6"])  # pairs that begin at the label there
                 for layout, part in run.main(["pointtrack-distance", fast])[fast].items():
                     for fitted, entry in part["pairs"].items():
                         said = f"{layout} {fitted}"

@@ -4812,6 +4812,59 @@ a line that holds on one and misses on the other by 0.10 or more is said with th
   plain rival it has to beat, beside a step that is told the time and moves nothing.
 - None of it enters the present paper.
 
+**Built 2026-12-26** (`evals/input_format_study/ahead.py`, `run pointtrack-ahead`), and
+settled then, before any run:
+- A window without a pattern has no answer by pixels in `both`, though going back from it
+  ends where it began; the tokens are asked instead.
+- `stays`, a velocity of none, is read beside the four. **It is no rival in the rows of 114
+  to 117**: they are chosen by how far the point went, so that among those of a patch or
+  more `stays` is never within a patch and among the others always. An independent review
+  made up a case in which 115 and 116 are met and moving is worse than staying over every
+  point, since still points are sent off. So the rows are read over **every** point too,
+  moved or not (`everywhere`), and there is a line for it (133).
+- The lines and whether each is met are worked out in the code (`ASKED`) and printed, each
+  for the encoder it was written of, at patches of 16 px of the 256-pixel square, and those
+  on `both` only with the pixels in it.
+- DAVIS is read at every frame (`--every 1`), as `pointtrack-follow` was; RoboTAP at every
+  12th.
+- **The released LeVJEPA is read too**, by the same command, and later D9 and D10: the user's
+  rule of 2026-12-24, one test for every model. 114 and 117 are of the tracks alone and
+  are the same for every encoder.
+- **131.** LeVJEPA, `both`, the same rows as 116: `gets` 0.50 or more. (Near 4 in 10. Its
+  look goes with a thing a little less than V-JEPA 2.1's: `closer` 0.86 against 0.90.)
+- **132.** V-JEPA 2.1, `true`, the same rows: `gets` 0.70 or more. (Near 6 in 10.)
+- **133.** Every encoder, over every point, moved or not, up to 6 frames ahead: `both` over
+  `stays` in how alike the look is, the interval above 0. (V-JEPA 2.1 near 6 in 10,
+  LeVJEPA near 5 in 10.) **Added to the rule: a step that carries is built only if this holds
+  as well**, since a step moves every place.
+
+*What the numbers do not say* (the same review, on made-up tracks):
+- **`on` is "foreseen to within a token".** A velocity wrong by half has it for a point that
+  goes one to two patches. The miss as a share of the way is printed beside it.
+- **`true` is not the most there is.** It is a velocity from tracks, with the hand of who
+  drew them: an error of 1 px at each end is 6 at 24 frames ahead with g of 4, which a
+  velocity found by matching does not have. On perfectly steady motion with 2 px of it `on`
+  is 0.32 at 24 frames, so that 117 can be met by the drawing. (On paper: errors of s px on
+  each axis of every mark leave a miss of 13.1 s px, root mean square, at 24 ahead with g of
+  4, and `on` of steady motion is 0.77 at 1 px and 0.48 at 1.5 px. Up to 6 ahead it is 0.97 or
+  more at 2 px.) 117 is read beside `pixels` and `both`, and `true` at both g, before
+  anything is said of how things move. (From memory and not looked up: TAP-Vid's tracks were
+  drawn with the help of optical flow, which would make them smoother than the eye's, and
+  favour the match by pixels.)
+- **`gets` is a share of what is to be had**, and says nothing of how much that is:
+  `followed` is given beside it (0.73 against 0.47 `watched` on DAVIS at 1 to 2 patches),
+  and `gets` is not given where the two are within 0.05, or where 0 is inside the interval
+  of their difference: a share of what may be nothing has an interval that says nothing.
+- The rows of 114 to 116, 131 and 132 mix a jump of 16 to 32 px in one frame with 3 to 5 px a
+  frame over six. The readings by h are given beside them.
+- With 30 videos the intervals are too narrow (95% ones held 83 to 89 times in 100 on
+  made-up rows as uneven as these), and a true 0.75 passes a line at 0.80 28 times in 100. The
+  share of the largest video and the mean over videos are printed.
+- A velocity over 24 px a frame cannot be found over g of 4 (the search ends at 96 px).
+- Time is counted in frames. This foretells by going on; no step is told a time.
+- This is a test of claim B alone (design notes, section 28): nothing is said of a token
+  holding a speed.
+
 **Limits.** A frame is the unit of time and the frame rates of the two sets are not
 read here. Points marked by people are on things that stand out; the velocity of a
 whole picture is not asked. Nothing is put into a grid: where two things land on one
@@ -9312,12 +9365,15 @@ update (`--freeze 0`), 32 workers, no reading; all at exit 0. The released ViT-L
 - What was done with it, before any update of D10: §11, 2026-12-24, night, later,
   "The batch".
 
-### The screen of D10 (run 2), as it goes, 2026-12-25 (server, commit `4890679`, `r26-screen.log`; NOT scored: 124 is read at update 3,000)
+### The screen of D10 (run 2), scored 2026-12-26 at update 2,500 (server, commit `4890679`, `r26-screen.log`, `r27-read2500.log`)
 
 D10 from D9's weights at update 9,000, 3,000 updates, batch 32 for two-frame views,
 32 workers; begun 13:20 IST. Readings on RoboTAP by the run itself (40 videos, every
-12th frame), pasted by the user up to update 2,000. Share at 1, 2, 4 and 6 frames
-apart:
+12th frame), pasted by the user. The server went down on 2026-12-25 in the reading at
+update 2,500, just after the weights of that update were saved; the reading was made on
+2026-12-26 from those weights by the same command and the same code (exit 0; only 4 and 6
+frames apart were printed). Updates 2,500 to 3,000 were not trained. Share at 1, 2, 4 and
+6 frames apart:
 
 | Update | Lone token | End of a clip of 4 frames |
 |---|---|---|
@@ -9326,8 +9382,18 @@ apart:
 | 1,000 | 0.23, 0.32, 0.33, 0.30 | 0.22, 0.28, 0.43, 0.44 |
 | 1,500 | 0.22, 0.32, 0.36, 0.36 | 0.23, 0.30, 0.47, 0.50 |
 | 2,000 | 0.25, 0.35, 0.37, 0.35 | 0.25, 0.30, 0.44, 0.45 |
+| 2,500 | -, -, 0.37, 0.35 | -, -, 0.46, 0.47 |
 
-- Sensitivity is as at update 0 throughout: alone 0.49, 0.57, 0.72, 0.80; in a clip
+**124: met, read at 2,500 and not at 3,000.** At the end of a clip the share at 4 and 6
+frames apart is under that at update 0 by 0.29 and 0.30 (0.20 or more was asked), and the
+lone token's is over it by 0.01 and 0.02 (0.10 at most). The prediction names update
+3,000, which there is not; that it is read earlier was decided before the reading at 2,500
+was seen, and the readings at 1,000, 1,500 and 2,000 meet both lines too. **By the rule run
+3 is begun.** What the screen does not say: it began from D9, which already had the
+two-frame behaviour; run 3 begins from the released model. And the fall was over by update
+1,000: 0.43 and 0.44 there, 0.46 and 0.47 at 2,500.
+
+- Sensitivity is as at update 0 up to update 2,000 (that at 2,500 was not pasted): alone 0.49, 0.57, 0.72, 0.80; in a clip
   0.65, 0.80, 0.77, 0.78 (update 0: 0.50, 0.58, 0.72, 0.80 and 0.65, 0.82, 0.77, 0.75).
 - At update 2,000, by frames of the view, rate / prediction / regulariser (updates in
   the last 50): 2 frames 0.0092 / 0.0482 / 0.3558 (8); 3: 0.0097 / 0.0557 / 0.3929
@@ -9339,8 +9405,6 @@ apart:
 - Readings took 758, 751, 759 and 757 s; the fifth 1,690 s while another user's ten
   processes were on the GPU. The log's 3.29 s an update at update 2,000 has three
   readings in it; without them 2.16 s (worked out from the log, not printed by it).
-- So far the share at the end of a clip is down by 0.31 and 0.32 at 4 and 6 frames
-  apart and the lone token's is up by 0.01 and 0.02, level since update 1,000.
 
 ## 12. Order and cost
 
