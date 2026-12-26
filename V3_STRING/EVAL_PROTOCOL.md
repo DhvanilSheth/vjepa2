@@ -5041,6 +5041,309 @@ For the screen (run 2), on its own readings:
   frames. 121 fails: the motion was dropped (failure F1), which the run's own stop
   rule is there for.
 
+### 2026-12-25: the common test by how far the point moves (`pointtrack-distance`); no encoder, nothing trained; predictions before any output
+
+**Why.** The common test gives one share for a readout over all its labels. A share
+of 0.3 can be a token that is part way to a speed for every point, or one that is a
+speed for some points and a distance for the rest. And a token can see a motion two
+ways: a move under a patch stays inside the token, a move over a patch takes the
+content to another token. If these are two cases to the model, what it does when the
+pair changes goes by how far the point is seen to move between the two frames and not
+by the time between them: the same point is under a patch at 1 frame apart and over
+it at 6. The user asked on 2026-12-25 whether one geometry serves the whole problem;
+this is the reading that can say, and it is made before D10 is scored so that D10
+needs no second run.
+
+**Written five times, after four reviews and before any output.** The reading
+was first built this morning against an even speed: a part's "response" was how far
+the answer moves per octave of the pair, over the sensitivity, with 1 a distance and
+0 a speed, and predictions 125 to 130 were written on that. An independent review of
+the code, before the command had been run on any model's rows, found no fault in the
+arithmetic and two faults in what the numbers mean; I checked the first with a
+calculation of my own (10% of frames standing still: a perfect code of the distance
+reads 0.94 in the slowest part and 1.26 in the fastest from 1 to 2 frames, where it
+reads 1.00 in every part at an even speed).
+1. The parts are cut by the label, which is the move over 6 frames. A real point does
+   not move evenly, so among points with a short label the move over 1 frame is more
+   than a sixth of it and among points with a long one less. A perfect code of the
+   distance then has no response of 1 in every part, nor a perfect code of the speed
+   one of 0, nor either a difference of 0 between parts. 126, 127 and 128 (a) as
+   first written could be met or failed by that alone.
+2. "The same move shown, twice the time" is the difference between two steps on the
+   same points less the difference between two parts at one step. A token that goes
+   by the point's own speed, and not by the move shown, gives it a value inside the
+   0.15 allowed. The rule of 128 could not tell the two apart.
+
+A second review, of the reading rebuilt against perfect codes, found the arithmetic
+and the moves the command rebuilds right, and three faults in what was concluded from
+them. I repeated each on tokens made up so that the place of every row is known.
+3. The two comparisons lie different numbers of octaves apart (the fastest part from
+   the slowest, 3.9; a longer gap, 0.8) and had thresholds that did not go by that. A
+   token that goes by the move shown and one that goes by the point's own speed, each
+   by 0.08 an octave, got the same verdict, "by the point".
+4. "Both fail: every point alike" was said of a token that is a distance for 30% of the
+   points and a speed for the rest, which is the very question of this entry; and the
+   margin for looks was taken off both ways where looks can only push one way.
+5. The place is the share of the way only where the readout is straight in what the
+   token says. A token whose features bend, with one share for every point, showed 0.26
+   between the slowest and the fastest part.
+
+A third check, of the mends, found what is computed right and the rule as worded still
+wrong in three cases.
+6. "The first less the second leaves out 0" did not say in which of the four readings,
+   nor with what sign, and at one end it does for every token there is.
+7. An error of the annotation (0.75 px) moves the place of every token, from 2 to 4
+   frames more than from 4 to 6, and so made a trend by the gap where there was none.
+8. Where the two forms of a trend disagreed the rule said "no trend", and then "alike".
+
+A rule in words had been wrong three times, so **the rule is now in the code**
+(`pointtrack.what_it_goes_by`): it has one meaning, is tested, and its sentence is
+printed under every reading ("SAYS").
+
+An outside review the user brought (2026-12-25) read that code. I repeated its cases on
+tokens made up, and three of its points were faults.
+9. A trend had to be the same with the controls' taken off and without. With an error of
+   the annotation of 0.5 px no token could then be said to have no trend: 0.3 for every
+   point, a speed, and a control against itself all came out "not read".
+10. A distance for every point whose readout answers by more for some points than for
+    others (gains of 0.5 to 1.5) was called a mix: covariance 0.12 where 0.05 was asked.
+11. The interval of a difference of two models was the two intervals added up. They are
+    read on the same labels, and are now resampled together.
+One more came of the repeat: the controls' trend was taken off all four readings, from
+one form of theirs. It is that of a token that reads the move, so it is taken off form by
+form, all of it where nothing in the token is looks and none where all that can be is.
+
+The sizes were set by judgement, and three (that two trends lie 0.10 apart to be told
+from each other, and the two mean places between which a mix is read) after they were
+seen to be needed on tokens made up. On 76 cases drawn anew after that, with other
+tracks and other noise, the code said nothing that is not so.
+
+Nothing was run on a model's rows between the five wordings, and none was committed.
+What follows is the fifth, and is the one that counts.
+
+**What is read** (`pointtrack.by_distance`, `run pointtrack-distance`). The rows
+every `pointtrack` run saves (`..._rows.npz`: for every label the answer of the
+readout fitted at each pair, at every pair), and the tracks the run was made on. No
+encoder, no GPU. The size of the square, the frame the pairs share and the order of
+a point are read from the run's `.json` beside its rows; the rows are refused unless
+the tracks give their labels back to 0.001 px. The command writes
+`..._bydistance.json` beside the rows and changes no other file. No other command is
+changed.
+- **Two perfect codes on the same rows** (`reference_predictions`). For every row
+  the tracks give how far the point moved between the two frames of each pair. A
+  code of that distance, and the same code rescaled to 0.25 s (a speed), are given
+  readouts fitted and scored on the model's own rows and folds, as `run reference`
+  does on its own. These are what a perfect token of each kind answers on these very
+  points, uneven as they move.
+- **Place** of a row, at a step: (model less the speed code) over (distance code
+  less the speed code), each being how far its answer moves between the two pairs,
+  in octaves per octave of the pair, over its sensitivity. 1 where the model does
+  what a perfect code of the distance does on that row, 0 where it does what a
+  perfect code of the speed does, under 0 a correction too far. A code of the
+  distance, of the speed, or one any share of the way between them, with noise of
+  its own, has that share as its place in every part and at every step, however
+  unevenly the points move (tested).
+- The rows of a readout are put in parts by the label, at 4, 8, 16 and 32 px in
+  0.25 s: the same parts for every model. A part of fewer than 300 rows, or from
+  fewer than 20 videos, or from fewer than 3 in any fold, is given and not read (the
+  intervals resample videos, and are too narrow over a few: the reviews measured 25%
+  coverage with one fast video a fold, 91% with three or more, and 69% with 20 videos
+  dealt 1, 1, 2, 6 and 10 to the folds).
+- Steps: from 1 to 2 frames apart, 2 to 4, 4 to 6. Beside each part and step: how far
+  the point is shown to move between the two frames if its speed were even, in
+  patches (a guide); the part's own sensitivity; and what the two perfect codes
+  themselves do there, which is how uneven the points of that part are.
+- **The same points, a longer gap**: in a part, the place at a step less the place
+  at the step before, row by row.
+- **The same pair, other points**: the place of a part less that of the part an
+  octave slower, and of the fastest part read less the slowest, inside a fold and
+  averaged over folds (each fold has a readout of its own), with how many octaves
+  lie between the two.
+- "The same move shown, twice the time": a part from 2 to 4 frames less the next from
+  1 to 2. 0 where the place goes by the move shown.
+- Beside every difference, **the distance code's own**: the same difference for the
+  perfect code of the distance (see the first point below).
+- The text gives the readout fitted at 6 frames, where both perfect codes are
+  answered exactly; the others are in the file.
+
+**The numbers the questions are answered by.** The parts and the steps above are there
+to be looked at. The questions are answered over all rows of 8 px and more and the
+steps from 2 to 6 frames together: a readout fitted at 6 frames has seen no move under
+2 px, and a point of 8 px is shown 2.7 px at 2 frames, so none of these answers is
+asked about a move shorter than the readout was fitted on.
+- **By the point**: how the place changes per octave of the point's own speed (least
+  squares over rows, inside folds). **By the gap**: per octave of the gap, inside
+  rows. **The first less the second.** A token that goes by the point's speed has the
+  first alone; by the time between the frames, the second alone; by the move shown,
+  both and alike, so that their difference is 0.
+- Each is given **at the two ends of what looks can do**: a token of which a share c
+  is looks has its differences moved by minus c times the distance code's own, c
+  between 0 and 1 and not known; so as it is (c = 0), and with the distance code's own
+  added (c = 1).
+- Each is given **as answered and straightened**. The readout's own answers at its own
+  pair, against the label, give the curve it bends along (a line with seven knots, one
+  curve for all folds, a constant for each); every answer is put back along that curve.
+- **A trend is there** if in all four readings (both forms, both ends) it has one sign,
+  is as large as asked, and its interval leaves out 0. Otherwise the code says which:
+  "looks" (there as it is, and not with looks added), "bends" (there in one form and not
+  in the other), or "none". The first two are not "no trend": that trend is not read.
+- **What two models held to be a distance agree on is taken off** (`--control`). An
+  error of the annotation moves the place of every token that reads the move alike, and
+  a distance for every point has no trend of its own. So the mean of the controls' trends
+  is taken off, form by form, resampled with the token's. Both controls see the same
+  annotation: where their own trends differ by as much as a trend has to be (0.05 by the
+  point, 0.10 by the gap) that is a model's own and no error of the annotation, and the
+  trend is not read ("controls differ"). This is also the guard against a control being
+  the model that D9 was trained from. With one control, or none, the sentence says so.
+  What is left once theirs is taken off is printed whatever the rule says.
+- **Two trends are told from each other** if they lie 0.10 an octave or more apart in all
+  four readings, of one sign, with 0 left out, and if the controls agree on that
+  difference as closely (they can agree on each trend and not on the difference).
+- **Alike or mixed**: the covariance over rows, inside a fold and a part, of a row's
+  place from 1 to 2 frames and from 4 to 6, two readings with no answer in common. 0 if
+  every point has the same place. If every point is wholly a distance or wholly a
+  speed it is m (1 - m), m the mean place, whatever sorts them; that is printed beside
+  it, and the distance code's own. "Mixed" if it is a third of that or more, and 0.05 or
+  more, with an interval over 0, once the distance code's own is taken off where that is
+  over 0 (a part of looks has it), and if m lies between 0.15 and 0.75: past those a
+  third of m (1 - m) is no mark, and gains that differ from point to point give as much.
+  "Alike" if its interval lies under that, at any m; else "not told".
+- **Inside videos.** Fast points are often those of other videos. So the trend by the
+  point, and the covariance, are given a second time with the mean of each video taken
+  off. The rule does not use them; what is done next does.
+
+**What it cannot say.**
+- A token that does not see a move at all (too small, or too large) answers by what
+  the thing looks like, which does not change with the pair. Such a token is not
+  between the two perfect codes: where the points move evenly its place is 0, like a
+  speed, and elsewhere it is 1 less what the distance code does there. So a token
+  that is part distance and part looks shows a difference between two parts, or two
+  steps, against the sign of the distance code's own and up to its size, with nothing
+  in it going by the point or by the gap. **A difference is one only if it, and it
+  plus the distance code's own, both are.** On tracks made up with stops the distance
+  code's own is 0.3 between the slowest and the fastest part from 1 to 2 frames; from 8
+  px up and from 2 to 6 frames it is under 0.01 an octave of the point's speed, and
+  0.11 an octave of the gap. So looks can hardly make a trend by the point, and can make
+  one by the gap where a longer gap raises the place, not where it lowers it. (An error
+  of the annotation can make one that lowers it: that is what the control is for.)
+- A low place is "no code of the distance", not "a speed", at the large end as at
+  the small.
+- "Goes by the move shown" and "goes by the point's own speed and by the gap, each
+  by itself and equally" give the same trends. This reading cannot tell them apart.
+  What could: the same videos at two sizes of the square, which changes the move in
+  pixels and neither the point nor the gap (not built).
+- The parts do not hold the same things: fast points are other videos and other
+  objects. The differences between parts are inside folds, not inside videos.
+- A mix says that points differ and not what sorts them. Whatever makes one token
+  answer more to the pair than another, at both steps, counts as mix (texture, the size
+  of the thing, an error of the annotation that lasts).
+- The mix can miss: noise that the pairs of a point share lowers the covariance (a third
+  check of the reviewer's: by 0.02 to 0.12). And its first step, from 1 to 2 frames, does
+  ask about moves shorter than the readout was fitted on, for a third of the rows.
+- A falling trend by the point has to be about 0.20 an octave, and a rising one by the
+  gap about 0.20, before it is told from what the move shown, or looks, would do. Under
+  that the sentence says that the two are not told apart, or that it is not read.
+- The readouts and the sensitivity are not fitted again for the intervals: they are for
+  this readout on other videos. Where the sensitivity is under 0.45 they are too narrow
+  by more than a little.
+- Straightening takes out a bend that is the same at every pair. A token whose features
+  bend one way at 2 frames and another at 6 is not put right by it.
+- An error of the annotation lifts the place of a speed at short moves (0.5 px of it:
+  +0.36 in the slowest part, +0.10 and +0.08 from 8 to 32 px, at the step from 2 to 4;
+  the reviewer's, on tracks made up). Levels are read from 8 px up for this.
+- The step from 1 to 2 frames leans on the answers at 1 frame, where a tenth of
+  RoboTAP's moving points do not move at all and the perfect codes themselves stand
+  on a floor of 0.25 px.
+- The part's own sensitivity is at the fitted pair, not at the pairs of the step.
+  The sensitivity that a place is over is one number for the readout: a part whose
+  rows lie mostly in one fold is read a little off where the folds' readouts differ.
+  Intervals hold the sensitivities fixed.
+- At the end of a clip the earlier frames are spaced by the pair too; the move shown
+  is that between the last two.
+- Two files (the lone token and the end of a clip; D9 and D10) are read side by
+  side, each with its own interval; no interval is given for their difference.
+
+**Checked.** 34 tests (`tests/probes/test_pointtrack.py`: `ByDistance`, 31, and three
+of the command). On tracks made up to move unevenly, with stops, a perfect code of the
+distance and one of the speed are read at 1 and at 0 in every part, at every step and
+for every fitted pair, where against an even speed the same rows give a difference
+between parts of over 0.15 that is none. The rule, on tokens made up whose place is known
+(by the point, the move shown, the gap, two of them; a step at a patch; mixes; looks;
+features that bend; gains that differ by point and by video; speeds that drift; controls
+that differ; an error of the annotation of 0.25 to 1 px; noise of 0.1 to 0.4 octaves): on
+86 it was made with, and on 76 of them drawn anew with other tracks and noise after it
+was settled, it says what each is, or that it is not told or not read, and nothing that is
+not so. At an error of 1 px it mostly says that it is not read: as answered nothing is
+left of the error (0.00 an octave of the gap), and straightened something is (0.15 to
+0.18), because the curve is fitted to a label that has the error in it and is steeper at
+its short end, where a distance's answers at 2 frames fall and a speed's do not (the
+outside reviewer's account, repeated here). The derivation of what is taken off, and
+where, was checked by that reviewer. It holds for controls that are not part looks; with
+a quarter of looks in both 0.03 to 0.04 more is left. The numbers of a part, the
+trends and the covariance are worked out again from the rows; intervals are those of
+videos and not of rows; a model less itself is 0 to the last draw. The command, on videos
+of a moving dot with stand-in encoders: the moves it hands on are those of the tracks for
+every layout, for pairs that start at the label and pairs that end at it, with dots that
+speed up and slow down; an encoder of the distance is placed at 1 and one of the speed at
+0; tracks that are not the run's, or are the run's but for one video, or read from the
+wrong end, are refused. 310 planted faults, all caught (some at the second try, after a
+test was added). The change is additions only. On rows made up at the size of the server's
+(37,517 rows, 265 videos, one layout) it takes 7.6 s on the laptop (measured; the server's
+files not measured).
+
+**What it is run on.** The RoboTAP rows of the common test (commit `609b170`): Meta's
+ViT-B, `w14` at epoch 90, the released LeVJEPA and D9; the lone token and the end of a
+clip of 4 frames; the readout fitted at 6 frames. Then D10 when it is scored.
+
+**Predictions**, the fifth wording, before any output. A size is a guide. The
+readout fitted at 6 frames; "the parts from 8 px" are the three of 8 to 16, 16 to 32
+and 32 px and over, where they are read; levels at the steps from 2 to 4 and from 4 to
+6 frames; what a token goes by is what the code says, with Meta's model and the released
+LeVJEPA as controls.
+- **125.** The two controls, lone token: place 0.70 or more at both steps in the parts
+  from 8 px. Near 7 in 10. And they agree on their own trends well enough for both to be
+  read in the others (0.05 by the point, 0.10 by the gap, in both forms). Near 5 in 10:
+  the one has tokens of two frames, the other of one.
+- **126.** The same two see small moves less well: from 1 to 2 frames the fastest part
+  read is over the slowest read by 0.15 or more, as it is and with the distance code's
+  own added, each with an interval over 0; at the readout fitted at 1 frame, which has
+  seen such moves, and not at that fitted at 6 alone (`--fitted 1 6`). Near 4 in 10. The
+  least sure of these.
+- **127.** `w14` is a speed for every point, not on average: place 0.25 or under in
+  every part from 8 px, at both steps, lone token. Near 6 in 10. (Its mean place is near
+  0, where a mix is not read.)
+- **128.** D9's lone token (share 0.28 to 0.38), the question itself.
+  (a) It is said to go by the point's speed, alone or among others. Near 4 in 10.
+  (b) By the gap, alone or among others. Near 2 in 10.
+  (c) "Mixed". Near 5 in 10.
+  That (a) or (b) is not read, for one of the reasons above: near 4 in 10.
+  Which way (a) and (b) go is not predicted.
+- **129.** D9's return to a distance at the end of a clip of 4 frames (share 0.76 to
+  0.80 against 0.28 to 0.31 alone) is in every part: in the parts from 8 px, at both
+  steps, the place at the end of the clip is over the lone token's by 0.20 or more, and
+  the two intervals do not meet. Near 6 in 10.
+- **130.** D10, if 118 holds: its gain is not a mean of points that are a speed and
+  points that are a distance. At the end of a clip of 4 frames the place is 0.60 or
+  under in the parts from 8 px, at both steps, and it is not "mixed". Near 5 in 10.
+
+**The rule**: what the code says, and what is looked at next. Nothing is trained or
+stopped by it.
+
+| The code says it goes by | Looked at next |
+|---|---|
+| neither, points alike | Part way for every point from 8 px up. That rules out two cases by speed or by the patch; it does not say whether the run is too short or the loss is met some other way. Before a longer run: is the rate term on patches that move still falling, and has the map shrunk the direction the motion is read from? (The lone token of D10 had hardly moved after 2,000 more updates, which speaks against length alone) |
+| neither, points differ | Which videos and points lie on each side, before anything is trained |
+| the point's own speed | First the same trend inside videos: if it is gone there, it is one between videos. If it holds, the rate term is read by the speed of its examples |
+| the gap | The gaps a run is trained on are read against the steps |
+| the move shown (or both, each by itself and equally) | The reading at two sizes of the square is built; a model that treats a move under a patch and one over it as two cases is designed on paper only after it |
+| the point and the gap, or the two in opposite ways | Both of the lines for the point and for the gap |
+| one of them "or the move shown" | The reading at two sizes of the square, which tells them apart |
+| not read | Nothing is trained on it. As a lead only: "controls differ", the token less each control by itself; "bends", the straightened form alone; "looks", what is left less the controls |
+
+"Points differ" is read beside each of these: where the token also goes by the point,
+speed sorts them in part at least. If the controls are not read as a distance (place
+under 0.70 from 8 px up), nothing is read of any model until that is understood.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -9008,6 +9311,36 @@ update (`--freeze 0`), 32 workers, no reading; all at exit 0. The released ViT-L
   example of the batch.
 - What was done with it, before any update of D10: §11, 2026-12-24, night, later,
   "The batch".
+
+### The screen of D10 (run 2), as it goes, 2026-12-25 (server, commit `4890679`, `r26-screen.log`; NOT scored: 124 is read at update 3,000)
+
+D10 from D9's weights at update 9,000, 3,000 updates, batch 32 for two-frame views,
+32 workers; begun 13:20 IST. Readings on RoboTAP by the run itself (40 videos, every
+12th frame), pasted by the user up to update 2,000. Share at 1, 2, 4 and 6 frames
+apart:
+
+| Update | Lone token | End of a clip of 4 frames |
+|---|---|---|
+| 0 | 0.36, 0.40, 0.36, 0.33 | 0.31, 0.46, 0.75, 0.77 |
+| 500 | 0.38, 0.40, 0.39, 0.39 | 0.33, 0.42, 0.59, 0.62 |
+| 1,000 | 0.23, 0.32, 0.33, 0.30 | 0.22, 0.28, 0.43, 0.44 |
+| 1,500 | 0.22, 0.32, 0.36, 0.36 | 0.23, 0.30, 0.47, 0.50 |
+| 2,000 | 0.25, 0.35, 0.37, 0.35 | 0.25, 0.30, 0.44, 0.45 |
+
+- Sensitivity is as at update 0 throughout: alone 0.49, 0.57, 0.72, 0.80; in a clip
+  0.65, 0.80, 0.77, 0.78 (update 0: 0.50, 0.58, 0.72, 0.80 and 0.65, 0.82, 0.77, 0.75).
+- At update 2,000, by frames of the view, rate / prediction / regulariser (updates in
+  the last 50): 2 frames 0.0092 / 0.0482 / 0.3558 (8); 3: 0.0097 / 0.0557 / 0.3929
+  (13); 4: 0.0135 / 0.0606 / 0.4416 (10); 6: 0.0171 / 0.0629 / 0.5379 (8); 8: 0.0202 /
+  0.0738 / 0.5891 (11). The regulariser goes as 0.175 + 5.8 / B over the batches of
+  32, 26, 22, 17 and 14: what a small batch leaves (the caveat of §11, "The batch";
+  worked out in the design notes, §25).
+- GPU: 34.3 GB in use, 47.0 held at most (of 48), with five shapes of batch.
+- Readings took 758, 751, 759 and 757 s; the fifth 1,690 s while another user's ten
+  processes were on the GPU. The log's 3.29 s an update at update 2,000 has three
+  readings in it; without them 2.16 s (worked out from the log, not printed by it).
+- So far the share at the end of a clip is down by 0.31 and 0.32 at 4 and 6 frames
+  apart and the lone token's is up by 0.01 and 0.02, level since update 1,000.
 
 ## 12. Order and cost
 

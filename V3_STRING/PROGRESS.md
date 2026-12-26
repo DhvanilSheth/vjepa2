@@ -1271,6 +1271,90 @@ for an encoder without a teacher is not designed.
   **New, and not written beforehand: `w14` corrects too far, the more the longer the
   clip** (at 2 frames apart -0.20 alone, -0.36 at the end of 8 frames), and is at 0
   only at the 0.25 s its target was fixed at. An open end of the model with a teacher.
+- **While the screen of D10 runs, 2026-12-25, laptop, nothing pushed** (the user: what
+  holes are there to mend). (1) **The common test by how far the point moves**
+  (`run pointtrack-distance`; protocol §11, 2026-12-25; predictions 125 to 130 before
+  any output): a share of 0.3 can be every point part way or some points a speed and
+  the rest a distance, and what a token does when the pair changes may go by how far
+  the point is shown to move (under a patch or over it) and not by the time. It reads
+  the rows every run already saved and the tracks, with no encoder, so D10 needs no
+  second run. **Built four times.** A review of the first form, before it was run on any
+  model's rows, found no fault in the arithmetic and that its numbers would mislead:
+  real points do not move evenly, so read against an even speed a perfect code of the
+  distance is not at 1 in every part (0.94 to 1.26 on tracks made up with stops), and
+  its rule could not tell "by the move shown" from "by the point's own speed". As it
+  stands, every row is placed between two perfect codes read off the tracks (a
+  distance, 1; a speed, 0). A second review found the arithmetic right and two of the
+  four conclusions not: it could not tell "by the point's speed" from "by the move
+  shown", said "every point alike" of a mix of distances and speeds, and a readout that
+  bends made a difference between slow and fast points out of none. So the questions
+  are now answered by numbers of their own: how the place changes per octave of the
+  point's speed and of the gap, with and without what looks can do, as answered and
+  with the readout's own bend taken out; and a covariance that is 0 if every point is
+  alike and m (1 - m) if each is wholly a distance or a speed. A third check found
+  the rule in words still wrong in three cases, so the rule is now in the code
+  (`what_it_goes_by`) and its sentence is printed. **An outside review the user brought**
+  read that code and found three faults, each repeated here before it was mended: with an
+  error of the annotation of 0.5 px no token could be said to have no trend; a distance
+  for every point whose gains differ was called a mix; and intervals of differences were
+  wider than they are. Now what two models held to be a distance agree on is taken off,
+  resampled with the token's, and is not read where they differ. On 76 cases drawn anew
+  it says what each is or that it cannot tell. The predictions were written again before
+  any output; the protocol says what changed. 34 tests, 310 planted faults, all caught;
+  additions only, no other command changed. (2) **The
+  regulariser in a small batch** (design notes §25; paper and a toy): what it leaves
+  on Gaussian tokens is 1.06 / N a part and has no gradient; what does pull is that
+  its lowest point is a Gaussian narrower than unit, variance 0.86 at a batch of 14
+  and 0.94 at 32, so D10's batches of long views ask for tokens about 8% narrower
+  than its batches of short ones. A form without either is worked out and checked.
+  Small, and not why D9 falls short; nothing is changed for run 3. (3) **A reading
+  across tokens for `w14`** (design notes §26): read from the code before building.
+  `w14` was trained on frames fed twice (a quarter of its clips) and taught that such
+  a token describes the instant, not the motion; `w11`, which asked it for the
+  motion, lost tracking. So the reading's result can be said beforehand, and the two
+  families differ in kind: LeVJEPA has only tokens of an instant and D9 asks them for
+  the speed, as `w11` did. A lead for D9's loss of tracking; what to build of it is
+  the user's to say. (4) The user's question on geometry and a mixture of manifolds
+  is written down (design notes §24).
+- **A run that is cut off can go on: `--resume` in stage D, 2026-12-25, laptop, not
+  run on the server.** The server went offline with the screen of D10 on it (whether
+  the screen had ended is not known). Read from the code then: only weights were
+  saved, not the optimiser nor where the run was, so a run that was cut off had to
+  begin again, and a cut during a save could leave half a file under the file's own
+  name. Now, at every `--save-every` updates and before the reading, all a run needs is
+  written to `continue.pt` (over the one before; about 3.6 GB for the ViT-L, worked
+  out, and as much again while it is written, so allow 7.3 GB beside the weights kept);
+  every file is written beside its name and then given it; and the same command with
+  `--resume` goes on from the last save. It refuses if any setting but `--workers` differs, or a constant in the code, begins
+  where there is nothing to go on from, and leaves a run that has ended alone, so that
+  run 3's command can carry `--resume` from the start and be given again as it is. One
+  run at a time works in a folder: a second start is refused while the first, or a
+  reading it began, is still at work. An independent review cut toy runs at 122 points,
+  and 150 twice, and found every one the run it would have been; and two faults around
+  that, both mended: a run that had ended was taken for this one whatever its settings,
+  and nothing kept a second start out of a live run's folder. The outside review found
+  that all 216 tensors of the optimiser still pointed into the old file, and that it was
+  open when the 32 workers were begun, so it would have stayed on the disk to the end; it
+  is now read after they are begun and nothing is left of it. Also since that review: the
+  random state is saved, half a file left by a cut is cleared away, and a worker that hangs
+  no longer keeps the lock of a run that was killed. On rendered frames a run that
+  was cut is the run it would have been, to the last bit; on videos it is shown the
+  same videos and lengths and other moments. Without `--resume` nothing is trained
+  otherwise: D1, D5, D8, D9 and D10 give every loss and every saved weight of commit
+  `4890679`, to the last bit, on rendered frames and through the loader of a list.
+  92 planted faults, all caught; 125 tests of stage D pass. A second look by the same
+  reviewer found nothing that stands in the way of a run and asked for three small
+  things, done. Not checked: a GPU
+  (the laptop has none of that kind), and the time a save takes there. The screen itself
+  was begun before this and cannot be gone on with; its weights at 1,500 and its
+  readings every 500 are on the server's disk if it was cut after them.
+- **To be run when the server is back, in this order** (nothing of it needs training but
+  the last): (1) what is left of the screen of D10, read by prediction 124; (2) does
+  `decord` give the same frames in whatever order they are asked for: D9 was trained
+  before they were asked for in order and D10 after; (3) a run of a few updates on the GPU,
+  killed and gone on with; (4) `pointtrack-distance` on the rows of the common test, with
+  the two controls; (5) tracking on the weights D9 kept, 0 to 9,000 (design notes §26); (6)
+  run 3, if 124 allows it, with `--resume` in its command.
 - **D10's cost, first try, 2026-12-25** (protocol §11a): a batch of 32 with a view of 8
   frames does not fit the 48 GB GPU while the encoder is trained; the run said so at
   its first update and nothing was trained. A reading of both layouts takes 12.6

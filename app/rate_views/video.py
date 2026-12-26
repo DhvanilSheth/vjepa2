@@ -28,6 +28,7 @@ cuts all four with one crop; `rendered` gives the same from the rendered
 world of stage A, for tests and for checking the command without a video.
 """
 
+import itertools
 import math
 import os
 
@@ -232,6 +233,22 @@ class BatchesOfOneLength(torch.utils.data.Sampler):
             length = drawn_length(self.lengths, step, self.generator, self.batch)
             videos = torch.randint(self.n_videos, (batch_of(length, self.batch),), generator=self.generator)
             yield [(int(video), length) for video in videos]
+
+
+class AfterTheFirst(torch.utils.data.Sampler):
+    """What `sampler` gives after its first `n`, which are drawn and let go: a run that was cut off is shown the
+    videos it would have been shown."""
+
+    def __init__(self, sampler, n):
+        if not 0 <= n < len(sampler):
+            raise ValueError(f"the first {n} of {len(sampler)}: nothing is left")
+        self.sampler, self.n = sampler, int(n)
+
+    def __len__(self):
+        return len(self.sampler) - self.n
+
+    def __iter__(self):
+        return itertools.islice(iter(self.sampler), self.n, None)
 
 
 def drawn_length(lengths, step, generator, batch=None):

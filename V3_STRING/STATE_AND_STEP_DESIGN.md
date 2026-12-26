@@ -1173,3 +1173,173 @@ further until the first part is read. What is fixed now:
 - **Not in it:** the memory of section 22, foreseeing inside a memory, and training the
   encoder. `w14` is read beside V-JEPA 2.1: it follows things as well (0.60 against 0.59
   of the moved frames on RoboTAP).
+
+## 24. Is the geometry in the way? (the user's question, 2026-12-25; on paper, nothing run)
+
+The user asked, while the screen of D10 ran: the encoder and the predictor pull against
+each other; is the manifold learned from the data good enough for time at all; and is
+there a mixture of manifolds, as there is a mixture of experts? What was said, kept here
+so that it is not only in a conversation. None of it is a result.
+
+- **Two terms of one loss, not two players.** The prediction term is lowest when a token
+  says little; the regulariser forbids saying nothing; the rate term asks for the same
+  token from two gaps. There is one set of weights and one sum. What looks like a fight
+  is a sum whose terms have different lowest points.
+- **What the shape can and cannot hold.** A distance is in the pixels of two frames; a
+  speed is that distance over a time the pixels do not hold. So time is not a place on
+  the manifold of pictures: it is a rule for how a gap that is told acts on the token.
+  Time in seconds cannot be got from pixels alone, by any geometry.
+- **Two straight coordinates that do not agree.** Motions add in plain velocity (which is
+  what a step that carries content needs). A change of the unit of time is a shift in
+  the logarithm of the speed (which is what the rate term and the common test read). One
+  linear code cannot be straight for both; S10 (a way and a logarithm) was built on
+  this.
+- **A token sees a motion two ways.** A move under a patch stays inside the token: the
+  token holds where in the patch the content is, and that wraps at a patch. A move over
+  a patch takes the content to another token, and the motion is then between tokens. On
+  S10 the wall was at one patch (section 17; `limits.py`).
+- **Manifolds and experts.** A mixture of manifolds is a statement about the data (it
+  lies on several pieces); a mixture of experts is one about the function (several maps,
+  each for a part). They meet where each expert is the map of one piece, as the pages of
+  an atlas. So the question is whether the data has pieces that one map serves badly.
+- **A guess that can be tested.** Three pieces: nothing moves; a move under a patch; a
+  move over a patch. Changing the gap moves a point from one piece to another, which no
+  change of the gap does to a still point. If that is what limits the model without a
+  teacher, what its token does when the pair changes goes by how far the point is shown
+  to move, not by the time between the frames.
+- **What decides it.** (1) The screen of D10: if clips of several lengths alone bring
+  the share down, it was what the run was shown and not the geometry. (2) The common
+  test by how far the point moves (`pointtrack-distance`; protocol §11, 2026-12-25,
+  predictions 125 to 130), from rows already saved. (3) One readout against a readout
+  for each range of speed: not built.
+
+## 25. The regulariser in a small batch: what it leaves, where its lowest point is (2026-12-25; paper and a toy)
+
+D10's batches have 14 to 32 examples, and SIGReg is taken over the examples of a batch
+(`terms.token_regulariser`: the mean token of each frame, and tokens at 8 places, each
+over the B frames). On the server its logged value went as 0.175 + 5.8 / B (protocol
+§11a). Worked out, and checked on Gaussian samples on the laptop (64 dimensions, 256
+directions, the code's own function; 200 to 400 draws).
+
+- **What it is.** For a direction and a frequency t the code takes the squared distance
+  between the mean of exp(i t x) over the N samples and the Gaussian's. The square of a
+  mean of N terms holds N pairs of a sample with itself, each equal to 1 whatever the
+  sample is. So its mean over samples is the true distance plus (1 - |phi_x(t)|^2) / N.
+- **What it leaves.** On tokens that are Gaussian already: 1.0594 / N a part (the
+  integral of (1 - phi^2) phi; on the code's grid the same to four places). Toy: 0.0761
+  at 14, 0.0333 at 32, against 0.0757 and 0.0331. Two parts, three views and a weight of
+  3.2 give 6.8 / B as logged, where the server's tokens gave 5.8 / B.
+- **It has no gradient.** The pairs of a sample with itself are constants. So what is
+  left is a number in the log, not a pull.
+- **What does pull, and is new here.** Without those pairs the term on the samples
+  themselves is (N - 1) / N of what it should be beside the term that pulls toward the
+  Gaussian. The lowest point of the regulariser, as a batch of N sees it, is therefore
+  not the unit Gaussian but a narrower one. Among Gaussians its variance is
+  (2k - 1) / (2 - k) with k = (1 - 1/N)^(2/3):
+
+  | Examples in the batch | 14 | 17 | 22 | 26 | 32 |
+  |---|---|---|---|---|---|
+  | Variance at the lowest point, worked out | 0.862 | 0.886 | 0.911 | 0.925 | 0.938 |
+  | Found on the toy | 0.861 | 0.887 | 0.910 | 0.922 | 0.942 |
+
+  So in D10 a batch of views of 8 frames asks for tokens about 8% narrower than a batch
+  of views of two, and every run at a batch of 32 (D1 to D9) for tokens 6% narrower than
+  the released model's, which was trained at a batch of hundreds.
+- **A form without either.** Put (N |phi_N|^2 - 1) / (N - 1) in the place of |phi_N|^2:
+  the pairs of a sample with itself are taken out. Its mean over samples is the true
+  distance at any N of 2 or more. Toy: 0.000 on Gaussian samples at every N from 4 to
+  256 (within 0.002), lowest at a variance of 0.998 to 1.004 at every N from 14 to 32.
+  Its gradient at N = 14 has a cosine of 0.975 with the present one. It can be under 0
+  on a sample.
+- **How much it matters.** Little: a few per cent of the spread, and no direction of
+  motion is favoured by it. It is not why D9 falls short. What it is worth: the
+  regulariser then asks the same of a batch of any size, which D10 with its five sizes
+  does not have, and its log reads 0 where there is nothing to mend.
+- **Not changed.** D10 and run 3 keep the regulariser as it is: 118 to 124 were written
+  for it and the released model was trained with it. If used later it is an arm of its
+  own, behind a flag that is off unless given.
+- **Read by an outside reviewer** (2026-12-25), who worked the lowest point out again from
+  the integrals and got the table to every digit. Two things to keep: at N = 14 the
+  larger matter is that 14 samples span 13 directions of 256 in a batch, which the form
+  without a bias does not mend; and that form can be under 0 on a batch, so it is not to be
+  cut off at 0 nor put under a root.
+
+## 26. A reading across tokens for the model with a teacher: what such a token was taught (2026-12-25; read from the code, nothing run)
+
+The user's point (protocol §11, 2026-12-24, night, later): in every reading of Meta's
+model and of `w14` the pair measured lies inside one token of two frames; LeVJEPA has a
+token a frame and gets its motion by attention. A reading that puts the pair across two
+tokens was to be built: each frame shown twice, so that the first token is the earlier
+frame and the second the later. Before building it, what `w14` is told and was taught
+for such a token was read (`timing.py`, `intervals.py`, the run's settings).
+
+- **What it is told.** Per token: the time inside the token (last frame less first) and
+  the time to the token beside it; the rotary position goes by the token's own time. A
+  frame shown twice at its true time gives 0 inside the token and the true gap between
+  tokens. Nothing has to be made up.
+- **It was trained on this input.** A quarter of `w14`'s clips are "static pairs": every
+  token one frame fed twice, real time between tokens.
+- **And taught to say nothing of motion there.** `w14` is `w11` with one change
+  (PROGRESS §5.2): a token whose own interval is 0 is given the teacher's feature of
+  that one frame, not of the pair 0.25 s apart. "Interval 0 means describe this
+  instant; a real interval means describe the motion in fixed units." It was made so
+  because `w11`, which asked such a token for the motion, lost tracking (62.5, 50.0,
+  54.4 against 68.9), and `w14` got it back (68.4, 68.3, 68.7).
+- **So the result can be said before it is run.** Across two tokens `w14` should hold
+  little of the motion: not because it failed to learn a speed but because it was
+  taught that a token of one instant describes the instant. The reading would measure
+  that teaching; it would not say whether `w14` holds a speed, which the common test
+  already does.
+- **What it does show, without a run.** The two families differ in kind here. In the
+  model with a teacher a token is either an instant or an interval, and the speed lives
+  in the interval. In LeVJEPA every token is an instant; D9 and D10 ask the instant for
+  the speed. That is what `w11` did, and `w11` paid in tracking; D9 lost 4.2 points of
+  tracking and why is not known. This is a lead for that loss, not a finding.
+- **Open, for the user.** (a) Build the reading anyway, each frame twice at its true
+  time, the later token read, on Meta's model, `w14` and both LeVJEPA, with the
+  prediction above written first: it turns the difference in kind into a number. (b)
+  Read `w11` the same way beside it: the one model with a teacher that was taught to
+  carry motion across tokens, and so the nearest thing to D9 on that side. (c) Leave
+  it, and say in the record that the pair inside a token is what a token of two frames
+  is.
+- **Where the likeness to `w11` ends** (an outside review the user brought, 2026-12-25;
+  checked against the code). `w11` asked a token that had seen a still image twice for a
+  motion that was not in it. D9's views are of two frames that differ, so its later token
+  is asked for a motion it can see. What `w14` has and D9 has not is a still case that is
+  held to what the released model gives. (D9 does see frames alone: the later frame of
+  every example is fed by itself (`stage_d._parts_on_patches`, `target`), but nothing holds
+  its tokens to the released model's.) And training without the rate term lost more: D5,
+  46.2. So plain drift from the released model is as likely a cause as motion crowding out
+  looks.
+- **The cheapest test, nothing trained.** Tracking on the weights D9 kept: the run saved
+  every 500 updates and kept every 1,500, so 0, 1,500, 3,000 and on to 9,000. (The review
+  asked for 900 and 2,000, which are not there. The released weights begin to move at 900,
+  so 0 and 1,500 lie on either side of it, and 1,500 has 600 updates of them.) If tracking
+  falls step by step after 1,500 it is drift. If it has all gone by 1,500, a run of 900
+  updates, with the released weights never moved, says whether the clock's embedding alone
+  does it.
+- **Then, only if that says drift**, one arm with a still case: 15 to 25% of examples one
+  frame twice, no time between, held to the released model's own tokens. Not designed.
+
+## 27. What the loss can be met by without a speed (an outside review, 2026-12-25; on paper, nothing run)
+
+Read by the reviewer from a description, not from the code of the loss; what follows is
+what stands after it was read against the code.
+
+- **By shrinking what moves.** The rate term is a distance, and is less if the directions
+  the motion lies in are small after the map. SIGReg asks every direction to have a spread
+  of 1, but it is over many directions that still looks fill, and the difference term's
+  predictor is a layer that can blow a small motion up again. So the map could make motion
+  small, which meets the rate term, and nothing would say so. **What would show it**: the
+  spread of the map's output along the direction the speed is read from, against that of
+  other directions, by update, on the weights kept. Nothing trained. The reading through
+  the map is built (`--levjepa-weights`, protocol §11, the reading at the readout of the
+  map); this number is not.
+- **By a shift.** While the released weights wait, only the clock's embedding and the head
+  are trained, and an amount added to every token of the later frame can cancel the mean
+  difference between two gaps without any speed. The log gives the rate term in two parts
+  for this (`rate_frame_mean`, `rate_rest`).
+- **By the last frame but one.** In D10 the token meets the rate term if it looks at the
+  frame before it alone and never at the older ones. What D10 can show is that a token says
+  the same whatever came before; not that it puts more than two frames to use. This was
+  said before the run (protocol §11, 2026-12-24), and stands.

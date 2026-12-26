@@ -11,12 +11,17 @@ back into the evaluations.  The released model is stood in for by a small
 one laid out the same way."""
 
 import argparse
+import fcntl
+import gc
 import json
 import math
 import os
 import pickle
+import subprocess
+import sys
 import tempfile
 import unittest
+import weakref
 from pathlib import Path
 from unittest import mock
 
@@ -2153,6 +2158,11 @@ class ClipsOfSeveralLengths(unittest.TestCase):
 
         def loader(dataset, **how):
             made.append(dict(how))
+            if how.get("worker_init_fn"):  # the file it is told of is the lock of this run
+                ((number, device, inode),) = how["worker_init_fn"].args
+                (lock,) = Path(folder).glob("*.lock")
+                for its in (os.fstat(number), os.stat(lock)):
+                    self.assertEqual((its.st_dev, its.st_ino), (device, inode))
             return real(dataset, **{**how, "num_workers": 0, "persistent_workers": False})
 
         def open_video(path):
@@ -2175,7 +2185,8 @@ class ClipsOfSeveralLengths(unittest.TestCase):
         for arm in ("D1", "D9", "D5"):
             how = self.loaders_made(arm, 3)
             self.assertEqual(sorted(how), ["batch_size", "drop_last", "num_workers", "persistent_workers",
-                                           "pin_memory", "sampler"], arm)  # fmt: skip
+                                           "pin_memory", "sampler", "worker_init_fn"], arm)  # fmt: skip
+            self.assertIs(how["worker_init_fn"].func, stage_d.let_go_of_the_lock)
             self.assertEqual((how["batch_size"], how["drop_last"], how["num_workers"]), (3, True, 3))
             self.assertEqual((how["persistent_workers"], how["pin_memory"]), (True, False))  # no GPU here
             sampler = how["sampler"]
@@ -2184,9 +2195,11 @@ class ClipsOfSeveralLengths(unittest.TestCase):
             self.assertIsInstance(sampler.generator, torch.Generator)  # the run's own, so that a seed is a run
         how = self.loaders_made("D1", 0)
         self.assertEqual((how["num_workers"], how["persistent_workers"]), (0, False))
+        self.assertNotIn("worker_init_fn", how)
         for arm, more, lengths in (("D10", [], (2, 3, 4, 6, 8)), ("D9", ["--lengths", "6", "2"], (2, 6))):
             how = self.loaders_made(arm, 3, *more)
-            self.assertEqual(sorted(how), ["batch_sampler", "num_workers", "persistent_workers", "pin_memory"], arm)
+            self.assertEqual(sorted(how), ["batch_sampler", "num_workers", "persistent_workers", "pin_memory",
+                                           "worker_init_fn"], arm)  # fmt: skip
             self.assertEqual((how["num_workers"], how["persistent_workers"], how["pin_memory"]), (3, True, False))
             batches = how["batch_sampler"]
             self.assertIsInstance(batches, video.BatchesOfOneLength)
@@ -2330,6 +2343,750 @@ class ClipsOfSeveralLengths(unittest.TestCase):
                         mock.patch.object(stage_d, "PointTrackReading", Reading):
                     stage_d.main(argv, log=lambda *a: None)
                 self.assertEqual(made.pop(), wanted, arm)
+
+
+class Cut(BaseException):
+    """The power goes: nothing in the run catches it."""
+
+
+class GoingOn(unittest.TestCase):
+    """`--resume`: a run that was cut off goes on from its last save."""
+
+    STEPS = dict(steps=12, save_every=4, keep_every=8, log_every=3, freeze=5, ramp=7)  # no multiple of another
+
+    def read(self, cut_at=None, seen=None, low_at=None):
+        """A reading that goes by the weights it is given, and is cut off at one update."""
+
+        def read(path, update):
+            if seen is not None:
+                seen.append(update)
+            if update == cut_at:
+                raise Cut
+            head = torch.load(path, weights_only=True)["head"]
+            total = sum(float(value.double().abs().sum()) for value in head.values())
+            return reading(0.1 if update == low_at else 0.8, share=total)
+
+        return read
+
+    def cut_run(self, folder, arm, at=None, resume=False, read=None, **more):
+        """One start of the command; with `at`, cut off when update `at` is asked for."""
+        real, lines = stage_d.loss_parts, []
+
+        def parts(encoder, head, batch, tokens_per_frame, setting, seed, **how):
+            if at is not None and seed == at:  # the seed of a term is that of the run (0) and the update
+                raise Cut
+            return real(encoder, head, batch, tokens_per_frame, setting, seed, **how)
+
+        argv = arguments(folder, arm, **{**self.STEPS, **more}) + (["--resume"] if resume else [])
+        with mock.patch.object(stage_d, "loss_parts", parts):
+            return stage_d.main(argv, log=lines.append, read=read or self.read()), lines
+
+    def left(self, folder, arm):
+        """What a run left: its report but for clocks and paths, and every saved weight."""
+        where = Path(folder) / f"toy-{arm}-seed0"
+        report = json.loads((where / "report.json").read_text())
+        for row in report["loss"]:
+            for key in ("seconds", "seconds_waiting_for_frames"):
+                self.assertGreaterEqual(row.pop(key), 0.0)
+        report["kept"] = [os.path.basename(path) for path in report["kept"]]
+        report.get("settings", {}).pop("out", None)  # a folder of its own for every run here
+        for key in ("seconds", "went_on_at", "arguments"):
+            report.pop(key, None)
+        weights = {}
+        for path in sorted(where.glob("weights_*.pt")):
+            state = torch.load(path, weights_only=True)
+            for part in ("encoder", "head"):
+                weights.update({f"{path.name} {part} {name}": value for name, value in state[part].items()})
+        return report, weights, sorted(path.name for path in where.iterdir() if path.is_file())
+
+    def same(self, first, second, said):
+        self.assertEqual(first[0], second[0], said)
+        self.assertEqual(first[2], second[2], said)
+        self.assertEqual(sorted(first[1]), sorted(second[1]), said)
+        for name, value in first[1].items():
+            self.assertTrue(torch.equal(value, second[1][name]), f"{said}: {name}")
+
+    def test_a_run_that_was_cut_off_is_the_run_it_would_have_been(self):
+        for arm in ("D1", "D10"):  # every part there is: D10 has the second encoder, and views of several lengths
+            with tempfile.TemporaryDirectory() as folder:
+                report, _ = self.cut_run(folder, arm)
+                self.assertNotIn("went_on_at", report)
+                whole = self.left(folder, arm)
+            self.assertEqual(whole[2], ["report.json", "weights_000000.pt", "weights_000008.pt", "weights_000012.pt"])
+            self.assertEqual([row["update"] for row in whole[0]["loss"]], [3, 6, 9, 12])
+            # before the first save after the start; while the released weights wait; the update they are trained
+            # from; after it
+            for at, begins in ((2, 0), (4, 4), (5, 4), (6, 4), (8, 8), (11, 8)):
+                with tempfile.TemporaryDirectory() as folder:
+                    with self.assertRaises(Cut):
+                        self.cut_run(folder, arm, at=at)
+                    self.assertIn("continue.pt", self.left(folder, arm)[2])
+                    report, lines = self.cut_run(folder, arm, resume=True)
+                    self.assertEqual(report["went_on_at"], [begins])
+                    self.assertTrue(any(line.startswith(f"goes on from update {begins} of 12") for line in lines))
+                    self.same(whole, self.left(folder, arm), f"{arm} cut at {at}")
+
+    def test_the_wait_of_the_released_weights_ends_where_it_would_have(self):
+        for freeze in (3, 4, 5):  # over, at and after the save at 4 it goes on from
+            with tempfile.TemporaryDirectory() as folder:
+                self.cut_run(folder, "D1", freeze=freeze)
+                whole = self.left(folder, "D1")
+            with tempfile.TemporaryDirectory() as folder:
+                with self.assertRaises(Cut):
+                    self.cut_run(folder, "D1", at=7, freeze=freeze)
+                self.cut_run(folder, "D1", resume=True, freeze=freeze)
+                self.same(whole, self.left(folder, "D1"), f"freeze {freeze}")
+
+    def test_a_run_cut_off_more_than_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.cut_run(folder, "D9")
+            whole = self.left(folder, "D9")
+        with tempfile.TemporaryDirectory() as folder:
+            for at, resume in ((6, False), (7, True), (10, True)):
+                with self.assertRaises(Cut):
+                    self.cut_run(folder, "D9", at=at, resume=resume)
+            report, _ = self.cut_run(folder, "D9", resume=True)
+            self.assertEqual(report["went_on_at"], [4, 8])  # the starts at 4 that reached no save left no mark
+            self.same(whole, self.left(folder, "D9"), "three cuts")
+
+    def test_a_reading_that_was_cut_off_is_taken_again_and_a_finished_one_is_not(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.cut_run(folder, "D1")
+            whole = self.left(folder, "D1")
+        for cut_at in (0, 4, 8, 12):  # the last one is after the last update: no update is left to do
+            with tempfile.TemporaryDirectory() as folder:
+                with self.assertRaises(Cut):
+                    self.cut_run(folder, "D1", read=self.read(cut_at=cut_at))
+                seen = []
+                self.cut_run(folder, "D1", resume=True, read=self.read(seen=seen))
+                self.assertEqual(seen, [update for update in (0, 4, 8, 12) if update >= cut_at])
+                self.same(whole, self.left(folder, "D1"), f"cut in the reading at {cut_at}")
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(Cut):
+                self.cut_run(folder, "D1", at=9)
+            seen = []
+            self.cut_run(folder, "D1", resume=True, read=self.read(seen=seen))
+            self.assertEqual(seen, [12])  # the one at 8 was finished
+            self.same(whole, self.left(folder, "D1"), "cut after the reading")
+
+    def test_which_reading_on_the_disk_is_used(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "report.json"
+            self.assertIsNone(stage_d.reading_already_taken(folder, 4))  # no file
+            for text in ("", "{}", '{"along": []}', '{"along": [{"upd'):
+                path.write_text(text)
+                self.assertIsNone(stage_d.reading_already_taken(folder, 4), text)
+            path.write_text(json.dumps({"along": [{"update": 0, **reading(0.7)}, {"update": 4, **reading(0.8)}]}))
+            self.assertEqual(stage_d.reading_already_taken(folder, 4), reading(0.8))
+            self.assertIsNone(stage_d.reading_already_taken(folder, 8))
+            path.write_text(json.dumps({"along": [{"update": 0, **reading(0.7)}]}))
+            self.assertIsNone(stage_d.reading_already_taken(folder, 0))  # can be of a run written over
+            for clip in (reading(0.6), reading(0.6, share=None)):
+                path.write_text(json.dumps({"along": [{"update": 4, **reading(0.8), "in_a_clip": clip}]}))
+                found = stage_d.reading_already_taken(folder, 4)
+                self.assertEqual(found, None if clip["share"]["1"] is None else {**reading(0.8), "in_a_clip": clip})
+            path.write_text(json.dumps({"along": [{"update": 4, **reading(None)}]}))
+            self.assertIsNone(stage_d.reading_already_taken(folder, 4))
+
+    def test_the_rule_that_stops_a_run_holds_for_one_that_goes_on(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report, _ = self.cut_run(folder, "D1", read=self.read(low_at=8))
+            self.assertTrue(report["ended"].startswith("stopped at update 8: sensitivity 0.10 against 0.80"))
+            whole = self.left(folder, "D1")
+        for low_reading_done in (False, True):
+            with tempfile.TemporaryDirectory() as folder:
+                if low_reading_done:  # cut off after the reading that stops it, before the run is closed
+                    with mock.patch.object(stage_d.os, "remove", side_effect=self.only_the_continue_file):
+                        with self.assertRaises(Cut):
+                            self.cut_run(folder, "D1", read=self.read(low_at=8))
+                else:
+                    with self.assertRaises(Cut):
+                        self.cut_run(folder, "D1", read=self.read(cut_at=8))
+                seen = []
+                report, lines = self.cut_run(folder, "D1", resume=True, read=self.read(seen=seen, low_at=8))
+                self.assertEqual(seen, [] if low_reading_done else [8])
+                self.assertEqual(sum(line.startswith("stopped at update 8") for line in lines), 2)  # and at the end
+                self.same(whole, self.left(folder, "D1"), f"low reading done: {low_reading_done}")
+
+    real_remove = staticmethod(os.remove)
+
+    def only_the_continue_file(self, path):
+        if os.path.basename(path) == "continue.pt":
+            raise Cut
+        self.real_remove(path)
+
+    def test_a_run_cut_off_as_it_ends_is_closed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.cut_run(folder, "D1")
+            whole = self.left(folder, "D1")
+        with tempfile.TemporaryDirectory() as folder:
+            with mock.patch.object(stage_d.os, "remove", side_effect=self.only_the_continue_file):
+                with self.assertRaises(Cut):
+                    self.cut_run(folder, "D1")
+            seen = []
+            self.cut_run(folder, "D1", at=0, resume=True, read=self.read(seen=seen))
+            self.assertEqual(seen, [])
+            self.same(whole, self.left(folder, "D1"), "cut as it ended")
+            written = json.loads((Path(folder) / "toy-D1-seed0" / "report.json").read_text())
+            self.assertEqual(written["arm"], "D1")
+        with tempfile.TemporaryDirectory() as folder:  # its report is whole before what it goes on from is let go
+            real = stage_d.write_json
+
+            def last_report_cut(path, value):
+                if "arm" in value:
+                    raise Cut
+                real(path, value)
+
+            with mock.patch.object(stage_d, "write_json", last_report_cut), self.assertRaises(Cut):
+                self.cut_run(folder, "D1")
+            self.cut_run(folder, "D1", at=0, resume=True)
+            self.same(whole, self.left(folder, "D1"), "cut before its last report")
+        for cut in (False, True):  # a low reading after the last update stops nothing, gone on with or not
+            with tempfile.TemporaryDirectory() as folder:
+                if cut:
+                    with self.assertRaises(Cut):
+                        self.cut_run(folder, "D1", read=self.read(cut_at=12))
+                report, _ = self.cut_run(folder, "D1", resume=cut, read=self.read(low_at=12))
+                self.assertEqual(report["ended"], "ran its 12 updates")
+
+    def test_the_time_a_run_took_goes_on(self):
+        clock = [1000.0]
+
+        def parts(*given, **how):
+            clock[0] += 10.0  # every update takes ten seconds
+            return real(*given, **how)
+
+        real = stage_d.loss_parts
+        with mock.patch.object(stage_d.time, "time", lambda: clock[0]):
+            with tempfile.TemporaryDirectory() as folder:
+                with mock.patch.object(stage_d, "loss_parts", parts):
+                    argv = arguments(folder, "D1", **self.STEPS)
+                    with self.assertRaises(Cut):
+                        stage_d.main(argv, log=lambda *a: None, read=self.read(cut_at=8))
+                    clock[0] += 50_000.0  # the machine is away
+                    report = stage_d.main(argv + ["--resume"], log=lambda *a: None, read=self.read())
+        self.assertEqual([row["seconds"] for row in report["loss"]], [30.0, 60.0, 90.0, 120.0])
+        self.assertEqual(report["seconds"], 120.0)
+
+    def test_a_cut_while_a_file_is_written_leaves_the_one_before(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "a.pt")
+            stage_d.write_whole(path, lambda handle: handle.write(b"first"))
+
+            def half(handle):
+                handle.write(b"sec")
+                raise Cut
+
+            with self.assertRaises(Cut):
+                stage_d.write_whole(path, half)
+            self.assertEqual(Path(path).read_bytes(), b"first")
+            order = []
+
+            def synced(number):  # all of it has left the program by then
+                self.assertEqual(os.fstat(number).st_size, len(b"second"))
+                order.append("on the disk")
+
+            with mock.patch.object(stage_d.os, "fsync", side_effect=synced), \
+                    mock.patch.object(stage_d.os, "replace", side_effect=lambda a, b: order.append((a, b))):
+                stage_d.write_whole(path, lambda handle: handle.write(b"second"))
+            self.assertEqual(order, ["on the disk", (path + ".part", path)])
+            stage_d.write_whole(path, lambda handle: handle.write(b"second"))  # over what the cut left
+            self.assertEqual(Path(path).read_bytes(), b"second")
+            self.assertEqual(os.listdir(folder), ["a.pt"])
+        # the run: cut while each of its files is written at update 8
+        with tempfile.TemporaryDirectory() as folder:
+            self.cut_run(folder, "D1")
+            whole = self.left(folder, "D1")
+        real = stage_d.write_whole
+        for name, begins in (("continue.pt", 4), ("weights_000008.pt", 8), ("report.json", 8)):
+            with tempfile.TemporaryDirectory() as folder:
+                count = [0]
+
+                def write(path, inner):
+                    count[0] += os.path.basename(path) == name
+                    if os.path.basename(path) == name and count[0] == (1 if name.startswith("weights") else 3):
+
+                        def cut_short(handle):
+                            inner(handle)
+                            handle.truncate(max(1, handle.tell() // 2))
+                            raise Cut
+
+                        return real(path, cut_short)
+                    return real(path, inner)
+
+                with mock.patch.object(stage_d, "write_whole", write), self.assertRaises(Cut):
+                    self.cut_run(folder, "D1")
+                self.assertIn(name + ".part", self.left(folder, "D1")[2])
+                report, _ = self.cut_run(folder, "D1", resume=True)
+                self.assertEqual(report["went_on_at"], [begins], name)
+                self.same(whole, self.left(folder, "D1"), name)
+
+    def test_other_settings_are_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(Cut):
+                self.cut_run(folder, "D1", at=6)
+            before = {path.name: path.read_bytes() for path in (Path(folder) / "toy-D1-seed0").iterdir()}
+            for more, said in (
+                (dict(steps=16), "steps was 12 and is 16"),  # the learning rate goes by the number of updates
+                (dict(batch=5), "batch was 4 and is 5"),
+                (dict(lr=0.001), "lr was 0.0002 and is 0.001"),
+                (dict(freeze=6, ramp=8), "freeze was 5 and is 6; ramp was 7 and is 8"),
+                (dict(save_every=3), "save_every was 4 and is 3"),
+            ):
+                with self.assertRaisesRegex(SystemExit, said):
+                    self.cut_run(folder, "D1", resume=True, **more)
+            other = {"D1": {**stage_d.ARMS["D1"], "rate": 2.0}}  # the arm itself, changed in the code
+            with mock.patch.dict(stage_d.ARMS, other), self.assertRaisesRegex(SystemExit, "setting was"):
+                self.cut_run(folder, "D1", resume=True)
+            with mock.patch.object(video, "GAPS_S", (0.1, 0.2)), self.assertRaisesRegex(SystemExit, "constants was"):
+                self.cut_run(folder, "D1", resume=True)
+            with self.assertRaisesRegex(SystemExit, "one of the two"):
+                stage_d.main(arguments(folder, "D1", **self.STEPS) + ["--resume", "--overwrite"], log=lambda *a: None)
+            # without --resume the folder is refused as it was, and the message says what can be done
+            with self.assertRaisesRegex(SystemExit, "holds the weights of a run already.*--resume"):
+                self.cut_run(folder, "D1")
+            now = {path.name: path.read_bytes() for path in (Path(folder) / "toy-D1-seed0").iterdir()}
+            self.assertEqual(now, before)  # nothing refused has touched it
+            # how frames are loaded may differ, and how a path is spelled
+            report, _ = self.cut_run(os.path.join(folder, ".", ""), "D1", resume=True, workers=3)
+            self.assertEqual((report["went_on_at"], report["ended"]), ([4], "ran its 12 updates"))
+
+    def test_what_is_compared(self):
+        self.assertEqual(stage_d.FREE_TO_DIFFER, ("workers", "resume", "overwrite", "folder"))
+        args = stage_d.build_parser().parse_args(
+            ["--arm", "D9", "--levjepa", "m/", "--videos", "list.csv", "--out", "o", "--tapvid", "./t"]
+        )
+        args.folder = "o/m-D9-seed0"
+        said = stage_d.settings_of(args, torch.device("cpu"), ["/v/1", "/v/2"])
+        every = set(vars(args)) - {"workers", "resume", "overwrite", "folder"}
+        self.assertEqual(set(said), every | {"setting", "constants", "device", "list_of_videos"})
+        self.assertEqual((said["device"], said["setting"]["difference"]), ("cpu", "horizon"))
+        self.assertEqual(said["levjepa"], os.path.abspath("m"))
+        self.assertEqual(said["tapvid"], os.path.abspath("t"))
+        self.assertIsNone(said["start_from"])
+        self.assertEqual(said["constants"]["difference_weight"], stage_d.DIFFERENCE_WEIGHT)
+        self.assertEqual(said, json.loads(json.dumps(said)))
+        args.stop_fall = float("inf")  # never stopped: a report has no number for it
+        self.assertIsNone(stage_d.settings_of(args, torch.device("cpu"))["stop_fall"])
+
+    def test_one_run_at_a_time_works_in_a_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(Cut):
+                self.cut_run(folder, "D1", at=6)
+            where = os.path.join(folder, "toy-D1-seed0")
+            before = {path.name: path.read_bytes() for path in Path(where).iterdir()}
+            other = stage_d.one_run_at_a_time(where)
+            for resume in (True, False):
+                with self.assertRaisesRegex(SystemExit, "another run is at work in"):
+                    self.cut_run(folder, "D1", resume=resume)
+            with self.assertRaisesRegex(SystemExit, "another run is at work in"):
+                stage_d.main(arguments(folder, "D1", **self.STEPS) + ["--overwrite"], log=lambda *a: None)
+            self.assertEqual({path.name: path.read_bytes() for path in Path(where).iterdir()}, before)
+            # a program the run began holds the lock with it: a reading that outlives the run is waited for
+            wait = "import sys; print('up', flush=True); sys.stdin.read()"
+            child = subprocess.Popen([sys.executable, "-c", wait], pass_fds=[other.fileno()],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)  # fmt: skip
+            try:
+                self.assertEqual(child.stdout.readline().strip(), b"up")
+                other.close()  # the run is gone, as when it is killed: nothing is unlocked by hand
+                with self.assertRaisesRegex(SystemExit, "another run is at work in"):
+                    self.cut_run(folder, "D1", resume=True)
+            finally:
+                child.communicate()
+            report, _ = self.cut_run(folder, "D1", resume=True)
+            self.assertEqual(report["went_on_at"], [4])
+            # a disk that knows no locks is not another run
+            with mock.patch.object(stage_d.fcntl, "flock", side_effect=OSError(77, "No locks available")):
+                with self.assertRaisesRegex(SystemExit, "cannot be locked on this disk .*No locks available"):
+                    stage_d.one_run_at_a_time(where)
+            # the lock is let go of when a run ends, also by an error that is still at hand
+            handle = open(where + ".lock", "a")
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            handle.close()
+            try:
+                self.cut_run(folder, "D5", at=2)
+            except Cut:
+                self.cut_run(folder, "D5", resume=True)
+
+    def test_a_reading_is_begun_with_the_lock_of_the_run(self):
+        made = []
+
+        class Reading:
+            def __init__(self, *given, **how):
+                made.append(how["run"])
+
+            def __call__(self, path, update):
+                return reading(0.8)
+
+        def open_video(path):
+            frames = np.random.default_rng(0).integers(0, 255, (120, 40, 48, 3), dtype=np.uint8)
+            return 120, 12.0, lambda index: frames[list(index)]
+
+        def toy_encoder(args, setting, device, log):
+            return small(setting["timed"]).train().to(device), 32, "stand-in"
+
+        with tempfile.TemporaryDirectory() as folder:
+            listed = Path(folder) / "videos.csv"
+            listed.write_text("/v/0.webm 0\n/v/1.webm 0\n")
+            argv = ["--arm", "D1", "--levjepa", "/m/stand-in", "--videos", str(listed), "--out", folder, "--size",
+                    "64", "--workers", "0", "--steps", "2", "--batch", "2", "--freeze", "1", "--ramp", "1",
+                    "--save-every", "2", "--width", "16", "--tapvid", "/d/robotap"]  # fmt: skip
+            small_head = lambda *a, **k: real_head(*a, **{**k, "small": True})  # noqa: E731
+            with mock.patch.object(video, "open_with_decord", open_video), \
+                    mock.patch.object(stage_d, "PointTrackReading", Reading), \
+                    mock.patch.object(stage_d, "build_encoder", toy_encoder), \
+                    mock.patch.object(stage_d, "build_head", small_head):
+                stage_d.main(argv, log=lambda *a: None)
+        self.assertIs(made[0].func, subprocess.run)
+        self.assertEqual(len(made[0].keywords["pass_fds"]), 1)
+
+    def test_nothing_to_go_on_from_a_run_that_has_ended_and_one_that_left_no_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report, lines = self.cut_run(folder, "D1", resume=True)  # nothing there: it begins
+            self.assertTrue(any("nothing in" in line and "the run begins" in line for line in lines))
+            self.assertEqual(report["ended"], "ran its 12 updates")
+            self.assertNotIn("went_on_at", report)
+            where = Path(folder) / "toy-D1-seed0"
+            before = {path.name: path.read_bytes() for path in where.iterdir()}
+            again, lines = self.cut_run(folder, "D1", at=0, resume=True, read=self.read(cut_at=0))  # it has ended
+            self.assertEqual(again["ended"], report["ended"])
+            self.assertIn("has ended (ran its 12 updates); nothing is done", lines[-1])
+            self.assertEqual({path.name: path.read_bytes() for path in where.iterdir()}, before)
+            # it has ended, and it is not the run that is asked for now
+            with self.assertRaisesRegex(SystemExit, "steps was 12 and is 16"):
+                self.cut_run(folder, "D1", resume=True, steps=16)
+            self.assertEqual({path.name: path.read_bytes() for path in where.iterdir()}, before)
+            old = json.loads((where / "report.json").read_text())
+            del old["settings"]  # a run from before there was --resume does not say what it was run with
+            (where / "report.json").write_text(json.dumps(old))
+            with self.assertRaisesRegex(SystemExit, "from before a run could go on"):
+                self.cut_run(folder, "D1", resume=True)
+            (where / "report.json").unlink()  # weights alone, as a run cut off before there was --resume left
+            with self.assertRaisesRegex(SystemExit, "holds weights and no continue.pt"):
+                self.cut_run(folder, "D1", resume=True)
+
+    def test_a_run_written_over_does_not_use_the_reading_of_the_one_before(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(Cut):
+                self.cut_run(folder, "D1", at=2)  # its report holds the reading at 0
+            argv = arguments(folder, "D1", **{**self.STEPS, "lr": 0.001}) + ["--overwrite"]
+            with self.assertRaises(Cut):
+                stage_d.main(argv, log=lambda *a: None, read=self.read(cut_at=0))
+            seen = []
+            self.cut_run(folder, "D1", resume=True, lr=0.001, read=self.read(seen=seen))
+            self.assertEqual(seen, [0, 4, 8, 12])
+        # cut before its first save: the run that was to be written over is not gone on with
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(Cut):
+                self.cut_run(folder, "D1", at=6)
+            argv = arguments(folder, "D1", **self.STEPS) + ["--overwrite"]
+            with mock.patch.object(stage_d, "train", side_effect=Cut), self.assertRaises(Cut):
+                stage_d.main(argv, log=lambda *a: None, read=self.read())
+            self.assertFalse((Path(folder) / "toy-D1-seed0" / "report.json").exists())
+            with self.assertRaisesRegex(SystemExit, "holds weights and no continue.pt.*--overwrite"):
+                self.cut_run(folder, "D1", resume=True)
+            report = stage_d.main(argv, log=lambda *a: None, read=self.read())
+            self.assertEqual((report["encoder"], report["ended"]), ("toy", "ran its 12 updates"))
+
+    def test_the_scale_of_the_loss_goes_on(self):
+        """16-bit training on a GPU: the scale grows as updates go well, and is part of what a run is."""
+        made, real = [], torch.amp.GradScaler
+
+        def scaler(kind, enabled):
+            made.append(real("cpu", init_scale=4.0, growth_factor=2.0, growth_interval=3, enabled=True))
+            return made[-1]
+
+        with mock.patch.object(stage_d.torch.amp, "GradScaler", scaler):
+            with tempfile.TemporaryDirectory() as folder:
+                self.cut_run(folder, "D1")
+            with tempfile.TemporaryDirectory() as folder:
+                with self.assertRaises(Cut):
+                    self.cut_run(folder, "D1", at=9)
+                held, real_state, loaded, real_load = [], stage_d.to_go_on_from, [], torch.load
+
+                def kept(*given):
+                    held.append(real_state(*given))
+                    return held[-1]
+
+                def load(path, **how):
+                    loaded.append((os.path.basename(path), how))
+                    return real_load(path, **how)
+
+                with mock.patch.object(stage_d, "to_go_on_from", kept), mock.patch.object(torch, "load", load):
+                    self.cut_run(folder, "D1", resume=True)
+                self.assertEqual(held, [8])  # where it was, and no more: the rest is as large as the run itself
+                how = [how for name, how in loaded if name == "continue.pt"]  # not put on the GPU a second time
+                self.assertEqual(how, [dict(map_location="cpu", weights_only=True, mmap=True)] * 2)
+        self.assertEqual([one.get_scale() for one in made], [4.0 * 2**4, 4.0 * 2**3, 4.0 * 2**4])
+        self.assertEqual(made[0].state_dict(), made[2].state_dict())
+
+    def test_what_is_drawn_at_random_in_the_model_goes_on(self):
+        """As dropout would, which the small model has none of."""
+        real = stage_d.loss_parts
+
+        def parts(encoder, head, batch, tokens_per_frame, setting, seed, **how):
+            if seed == cut_at[0]:
+                raise Cut
+            out = real(encoder, head, batch, tokens_per_frame, setting, seed, **how)
+            return {**out, "rate": out["rate"] * (1.0 + torch.rand(()))}
+
+        argv = [arguments(folder, "D1", **self.STEPS) for folder in ("whole", "cut")]
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(stage_d, "loss_parts", parts):
+            whole, cut = ([os.path.join(folder, word) if word in ("whole", "cut") else word for word in one]
+                          for one in argv)  # fmt: skip
+            cut_at = [None]
+            stage_d.main(whole, log=lambda *a: None, read=self.read())
+            cut_at = [10]
+            with self.assertRaises(Cut):
+                stage_d.main(cut, log=lambda *a: None, read=self.read())
+            torch.rand(5)  # what is drawn meanwhile is not the run's
+            cut_at = [None]
+            stage_d.main(cut + ["--resume"], log=lambda *a: None, read=self.read())
+            self.same(self.left(os.path.join(folder, "whole"), "D1"), self.left(os.path.join(folder, "cut"), "D1"), "")
+
+    def test_nothing_is_left_of_the_file_a_run_went_on_from(self):
+        """It is as large as the run, and would else stay on the disk until the run ends, though it is replaced."""
+        real_load, real_optimizer = torch.load, torch.optim.AdamW
+        given, where, made = [], set(), []
+
+        def load(path, **how):
+            out = real_load(path, **how)
+            if os.path.basename(str(path)) == "continue.pt":
+                several = [v for part in ("encoder", "head") for v in out[part].values()]
+                several += [v for its in out["optimizer"]["state"].values() for v in its.values()]
+                given.extend(weakref.ref(value) for value in several)
+                where.update(value.untyped_storage().data_ptr() for value in several)
+            return out
+
+        def optimizer(*args, **how):
+            made.append(real_optimizer(*args, **how))
+            return made[-1]
+
+        def moments(*args, **how):  # just before the loader and its workers are made
+            gc.collect()
+            self.assertTrue(given)
+            self.assertEqual(sum(value() is not None for value in given), 0)
+            return real_moments(*args, **how)
+
+        def open_video(path):
+            frames = np.random.default_rng(0).integers(0, 255, (300, 40, 48, 3), dtype=np.uint8)
+            return 300, 24.0, lambda index: frames[list(index)]
+
+        real_moments = video.VideoMoments
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(video, "open_with_decord", open_video):
+            listed = Path(folder) / "videos.csv"
+            listed.write_text("".join(f"/v/{i}.webm 0\n" for i in range(5)))
+            argv = ["--arm", "D1", "--toy", "--videos", str(listed), "--out", folder, "--size", "32", "--workers",
+                    "0", "--steps", "6", "--batch", "3", "--save-every", "2", "--width", "16", "--freeze", "1"]
+            with self.assertRaises(Cut):
+                stage_d.main(argv, log=lambda *a: None, read=self.read(cut_at=4))
+            with mock.patch.object(torch, "load", load), mock.patch.object(torch.optim, "AdamW", optimizer), \
+                    mock.patch.object(video, "VideoMoments", moments):
+                stage_d.main(argv + ["--resume"], log=lambda *a: None, read=self.read())
+        held = [value for its in made[-1].state.values() for value in its.values()]
+        self.assertGreater(len(held), 100)
+        self.assertFalse(where & {value.untyped_storage().data_ptr() for value in held})
+
+    def test_what_is_on_the_gpu_is_not_copied_again(self):
+        class Takes(dict):
+            state = {}
+
+            def load_state_dict(self, given):
+                pass
+
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(Cut):
+                self.cut_run(folder, "D1", at=6)
+            optimizer, there, here = Takes(), torch.zeros(3, device="meta"), torch.zeros(3)  # "meta": any but the CPU
+            optimizer.state = {0: {"step": here, "exp_avg": there, "name": "x"}}
+            stage_d.take_up(os.path.join(folder, "toy-D1-seed0"), Takes(), Takes(), optimizer, Takes())
+            its = optimizer.state[0]
+            self.assertIs(its["exp_avg"], there)
+            self.assertIsNot(its["step"], here)
+            self.assertNotEqual(its["step"].data_ptr(), here.data_ptr())
+            self.assertEqual(its["name"], "x")
+
+    def test_a_reading_that_outlives_its_run_keeps_the_lock(self):
+        """The run ends by an error, and lets go of its own hold on the lock; a program it began still has one."""
+        begun, handles, real = [], [], stage_d.one_run_at_a_time
+
+        def kept(folder):
+            handles.append(real(folder))
+            return handles[-1]
+
+        def read(path, update):
+            if update:
+                wait = "import sys; print('up', flush=True); sys.stdin.read()"
+                begun.append(subprocess.Popen([sys.executable, "-c", wait], pass_fds=[handles[-1].fileno()],
+                                              stdin=subprocess.PIPE, stdout=subprocess.PIPE))  # fmt: skip
+                begun[-1].stdout.readline()
+                raise Cut
+            return reading(0.8)
+
+        with tempfile.TemporaryDirectory() as folder:
+            try:
+                with mock.patch.object(stage_d, "one_run_at_a_time", kept), self.assertRaises(Cut):
+                    self.cut_run(folder, "D1", read=read)
+                self.assertTrue(handles[0].closed)
+                with self.assertRaisesRegex(SystemExit, "another run is at work"):
+                    self.cut_run(folder, "D1", resume=True)
+            finally:
+                for one in begun:
+                    one.communicate()
+            report, _ = self.cut_run(folder, "D1", resume=True)
+            self.assertEqual((len(begun), report["went_on_at"]), (1, [4]))
+
+    def test_half_a_file_is_cleared_away_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(Cut):
+                self.cut_run(folder, "D1", at=6)
+            where = Path(folder) / "toy-D1-seed0"
+            for name in ("continue.pt.part", "weights_000500.pt.part"):
+                (where / name).write_bytes(b"half")
+            with self.assertRaises(SystemExit):  # refused: nothing is touched
+                self.cut_run(folder, "D1", resume=True, lr=0.5)
+            self.assertTrue((where / "continue.pt.part").exists())
+            (where / "notes.txt").write_text("mine")
+            with self.assertRaises(Cut):  # it stops before its first save
+                self.cut_run(folder, "D1", at=5, resume=True)
+            self.assertEqual(list(where.glob("*.part")), [])
+            self.assertEqual((where / "notes.txt").read_text(), "mine")
+
+    def test_a_worker_lets_go_of_the_lock_and_of_nothing_else(self):
+        with tempfile.TemporaryDirectory() as folder:
+            handle = stage_d.one_run_at_a_time(os.path.join(folder, "run"))
+            its = os.fstat(handle.fileno())
+            number = os.dup(handle.fileno())  # as a forked worker has it
+            other = os.open(os.path.join(folder, "other"), os.O_CREAT)
+            stage_d.let_go_of_the_lock((other, its.st_dev, its.st_ino), 0)  # that number is another file
+            os.fstat(other)
+            os.close(other)
+            stage_d.let_go_of_the_lock((number, its.st_dev, its.st_ino), 0)
+            with self.assertRaises(OSError):
+                os.fstat(number)
+            stage_d.let_go_of_the_lock((number, its.st_dev, its.st_ino), 0)  # no such number: a worker not forked
+            with self.assertRaisesRegex(SystemExit, "another run is at work"):  # the run itself still has it
+                stage_d.one_run_at_a_time(os.path.join(folder, "run"))
+            handle.close()
+
+    def test_a_killed_run_is_gone_with_its_lock_though_a_worker_lives(self):
+        code = (
+            "import os, sys, time\n"
+            "from app.rate_views import stage_d\n"
+            "handle = stage_d.one_run_at_a_time(sys.argv[1])\n"
+            "its = os.fstat(handle.fileno())\n"
+            "worker = os.fork()\n"
+            "if worker == 0:\n"
+            "    if sys.argv[2] == 'lets go':\n"
+            "        stage_d.let_go_of_the_lock((handle.fileno(), its.st_dev, its.st_ino), 0)\n"
+            "    print('up', os.getpid(), flush=True)\n"
+            "    time.sleep(60)\n"  # it hangs
+            "    os._exit(0)\n"
+            "time.sleep(60)\n"
+        )
+        for how, free in (("lets go", True), ("keeps", False)):
+            with tempfile.TemporaryDirectory() as folder:
+                where, worker = os.path.join(folder, "run"), None
+                run_of_it = subprocess.Popen([sys.executable, "-W", "ignore", "-c", code, where, how],
+                                             stdout=subprocess.PIPE, text=True)  # fmt: skip
+                try:
+                    worker = int(run_of_it.stdout.readline().split()[1])
+                    with self.assertRaisesRegex(SystemExit, "another run is at work"):
+                        stage_d.one_run_at_a_time(where)
+                    run_of_it.kill()
+                    run_of_it.wait()
+                    os.kill(worker, 0)  # it lives
+                    if free:
+                        stage_d.one_run_at_a_time(where).close()
+                    else:  # and that is what it is for
+                        with self.assertRaisesRegex(SystemExit, "another run is at work"):
+                            stage_d.one_run_at_a_time(where)
+                finally:
+                    run_of_it.kill()
+                    if worker:
+                        os.kill(worker, 9)
+                    run_of_it.stdout.close()
+                    run_of_it.wait()
+
+    def test_on_videos_it_is_shown_the_same_videos_and_lengths_and_other_moments(self):
+        def open_video(path):
+            opened.append(path)
+            frames = np.random.default_rng(len(path)).integers(0, 255, (400, 40, 48, 3), dtype=np.uint8)
+            return 400, 24.0, lambda index: frames[list(index)]
+
+        def kept(encoder, head, batch, tokens_per_frame, setting, seed, **how):
+            if seed == cut_at[0]:
+                raise Cut
+            shown[seed] = (batch["frames"].shape, batch["gap_s"].tolist())
+            return real(encoder, head, batch, tokens_per_frame, setting, seed, **how)
+
+        real = stage_d.loss_parts
+        for arm in ("D1", "D10"):  # an arm of two frames has a loader of another make
+            runs = []
+            with tempfile.TemporaryDirectory() as folder:
+                listed = Path(folder) / "videos.csv"
+                listed.write_text("".join(f"/v/{i}.webm 0\n" for i in range(9)))
+                for out, cut in (("whole", None), ("cut", 8), ("cut", None)):
+                    argv = ["--arm", arm, "--toy", "--videos", str(listed), "--out", os.path.join(folder, out),
+                            "--size", "32", "--workers", "0", "--steps", "12", "--batch", "4", "--freeze", "1",
+                            "--ramp", "2", "--log-every", "3", "--save-every", "6", "--keep-every", "6",
+                            "--width", "16"] + (["--resume"] if len(runs) == 2 else [])  # fmt: skip
+                    opened, shown, cut_at = [], {}, [cut]
+                    with mock.patch.object(video, "open_with_decord", open_video), \
+                            mock.patch.object(stage_d, "loss_parts", kept):
+                        if cut is None:
+                            report = stage_d.main(argv, log=lambda *a: None)
+                        else:
+                            with self.assertRaises(Cut):
+                                stage_d.main(argv, log=lambda *a: None)
+                    runs.append((opened, shown))
+                self.assertEqual(report["went_on_at"], [6])
+                counted = sum(counts["examples"] for counts in report["passed_over"].values())
+                whole, _, went_on = runs
+                self.assertEqual(counted, len(whole[0]))  # every example once, over the two starts
+                self.assertEqual(sorted(went_on[1]), list(range(6, 12)))
+                examples = sum(whole[1][update][0][0] for update in range(6))
+                self.assertEqual(went_on[0], whole[0][examples:])  # the same videos, in the same order
+                for update in range(6, 12):
+                    self.assertEqual(went_on[1][update][0], whole[1][update][0])  # the same length and batch
+                    self.assertNotEqual(went_on[1][update][1], whole[1][update][1])
+                    self.assertNotEqual(went_on[1][update][1], whole[1][update - 6][1])  # nor those of its start
+
+    def test_another_list_of_videos_is_refused(self):
+        def open_video(path):
+            frames = np.random.default_rng(len(path)).integers(0, 255, (400, 40, 48, 3), dtype=np.uint8)
+            return 400, 24.0, lambda index: frames[list(index)]
+
+        with tempfile.TemporaryDirectory() as folder:
+            listed = Path(folder) / "videos.csv"
+            listed.write_text("".join(f"/v/{i}.webm 0\n" for i in range(5)))
+            argv = ["--arm", "D1", "--toy", "--videos", str(listed), "--out", folder, "--size", "32", "--workers",
+                    "0", "--steps", "4", "--batch", "3", "--save-every", "2", "--width", "16"]  # fmt: skip
+            with mock.patch.object(video, "open_with_decord", open_video):
+                with self.assertRaises(Cut):
+                    stage_d.main(argv, log=lambda *a: None, read=self.read(cut_at=2))
+                listed.write_text("".join(f"/v/{i}.webm 0\n" for i in (1, 0, 2, 3, 4)))  # the same, in another order
+                with self.assertRaisesRegex(SystemExit, "list_of_videos was"):
+                    stage_d.main(argv + ["--resume"], log=lambda *a: None, read=self.read())
+                listed.write_text("".join(f"/v/{i}.webm 0\n" for i in range(5)))
+                report = stage_d.main(argv + ["--resume"], log=lambda *a: None, read=self.read())
+            self.assertEqual((report["went_on_at"], report["ended"]), ([2], "ran its 4 updates"))
+            for arm in ("D1", "D10"):  # cut in the reading after the last update: no video is left to be shown
+                last = [arm if word == "D1" else word for word in argv] + ["--seed", "1"]
+                with mock.patch.object(video, "open_with_decord", open_video):
+                    with self.assertRaises(Cut):
+                        stage_d.main(last, log=lambda *a: None, read=self.read(cut_at=4))
+                    report = stage_d.main(last + ["--resume"], log=lambda *a: None, read=self.read())
+                self.assertEqual((report["went_on_at"], report["ended"]), ([4], "ran its 4 updates"))
+                self.assertEqual([row["update"] for row in report["along"]], [0, 2, 4])
+
+    def test_the_first_of_a_sampler_are_drawn_and_let_go(self):
+        self.assertEqual(list(video.AfterTheFirst(range(7), 3)), [3, 4, 5, 6])
+        self.assertEqual(len(video.AfterTheFirst(range(7), 3)), 4)
+        self.assertEqual(list(video.AfterTheFirst(range(3), 0)), [0, 1, 2])
+        for n in (-1, 7, 8):
+            with self.assertRaisesRegex(ValueError, "nothing is left"):
+                video.AfterTheFirst(range(7), n)
 
 
 real_head = stage_d.build_head

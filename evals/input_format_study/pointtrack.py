@@ -143,6 +143,8 @@ Intervals are from resampling videos.  Nothing here imports a model: `collect`
 takes the encoder as a function.
 """
 
+import hashlib
+
 import numpy as np
 import torch
 from PIL import Image
@@ -1499,6 +1501,910 @@ def format_by_motion(report):
             "      fastest less slowest inside each fold, response: "
             + "; ".join(f"{wide(key)} {cell(value)}" for key, value in entry["fast_less_slow"].items())
         )
+    return "\n".join(lines)
+
+
+DISTANCE_EDGES = (4.0, 8.0, 16.0, 32.0)  # px in 0.25 s between the parts of `by_distance`: octaves up from MIN_MOVE
+DISTANCE_STEPS = ((1, 2), (2, 4), (4, 6))  # pairs between which `by_distance` reads
+DISTANCE_ROWS = 300  # a part with fewer rows than this is given and not read
+DISTANCE_VIDEOS = 20  # nor one from fewer videos: the intervals resample videos, and are too narrow over a few
+DISTANCE_FOLD_VIDEOS = 3  # nor one with fewer videos than this in a fold: the comparisons are taken inside folds
+# The trends of `by_distance` are over labels of this length and more and over these steps.  A readout fitted at 6
+# frames has seen no move under MIN_MOVE px; a point that moves 8 px in 6 frames is shown 2.7 px at 2 frames, so it is
+# not asked about moves it was not fitted on.
+DISTANCE_TREND_FROM = 8.0
+DISTANCE_TREND_STEPS = ((2, 4), (4, 6))
+# The rule of `what_it_goes_by`.  Sizes set by judgement, before any model's rows were read (protocol, 2026-12-25).
+TREND_LEAST = {"by_point": 0.05, "by_gap": 0.10}  # of a trend, per octave
+TREND_APART = 0.10  # that the two lie apart, per octave, to be told from each other: that by the gap is the less sure
+MIX_LEAST = 0.05  # of the covariance, which is also to be a third of what a full mix would give
+# Mean places between which points can be called mixed: near a whole distance a third of m (1 - m) is no mark, and
+# points of one share whose readouts differ in gain (0.5 to 1.5) give m^2 / 12 and more.
+MIX_WITHIN = (0.15, 0.75)
+CONTROL_PLACE = 0.70  # the least place, from 8 px up, of a model that is held to be a distance and is used as control
+
+
+def moves_between(square, point, frame, anchor="first"):
+    """[labels, pairs, 2]: how far the point of each label moves between the
+    two frames of every pair, in px of the square (x, y), read off the track.
+    square: [points, frames, 2] (`to_square`).  point, frame: [labels].
+    anchor: as `labels_of`; the pairs start at the label's frame ("first":
+    s to s + pair) or end at it ("last": s - pair to s)."""
+    sign = _anchor_sign(anchor)
+    square = np.asarray(square, dtype=np.float64)
+    point, frame = np.asarray(point, dtype=np.int64), np.asarray(frame, dtype=np.int64)
+    moved = np.zeros((len(frame), len(PAIR_FRAMES), 2))
+    for p, pair in enumerate(PAIR_FRAMES):
+        other = frame + sign * pair
+        if len(frame) and (min(frame.min(), other.min()) < 0 or max(frame.max(), other.max()) >= square.shape[1]):
+            raise ValueError(f"a pair of {pair} frames at a label reaches outside its track, {square.shape[1]} frames")
+        here, there = square[point, frame], square[point, other]
+        moved[:, p] = there - here if sign > 0 else here - there
+    return moved
+
+
+def reference_predictions(moved, dx, dy, fold, floor=REFERENCE_FLOOR, n_folds=N_FOLDS):
+    """{kind: [rows, fitted pair, tested pair]}: the answers, in log2 px, of
+    the two encoders that do not exist (`reference_rows`: a code of the
+    displacement between the two frames shown, and that rescaled to 0.25 s),
+    with readouts fitted and scored on THESE rows and THESE folds as `analyse`
+    fits and scores a model's.  NaN for a row no readout was scored on.
+
+    moved: [rows, pairs, 2] (`moves_between`).  dx, dy: the label.  fold:
+    [rows], the fold of each row's video."""
+    moved = np.asarray(moved, dtype=np.float64)
+    length = np.linalg.norm(moved, axis=2)
+    angle = np.arctan2(moved[..., 1], moved[..., 0])
+    target = np.log2(np.hypot(np.asarray(dx, dtype=np.float64), np.asarray(dy, dtype=np.float64)))
+    n_pairs = len(PAIR_FRAMES)
+    if moved.shape != (len(target), n_pairs, 2) or len(fold) != len(target):
+        raise ValueError(f"moves {moved.shape} and {len(fold)} folds for {len(target)} labels of {n_pairs} pairs")
+    out = {}
+    for kind in REFERENCES:
+        code = np.log2(np.maximum(length, floor))
+        if kind == "rescaled":
+            code = code + np.log2(CANONICAL_FRAMES / np.array(PAIR_FRAMES, dtype=np.float64))
+        x = np.stack([code, np.cos(angle), np.sin(angle)], axis=2).astype(np.float32)  # as `reference_rows`
+        prediction = np.full((len(target), n_pairs, n_pairs), np.nan)
+        for test, validation, train in _folds(fold, n_folds):
+            for q in range(n_pairs):
+                predict, _ = _readout(x[:, q], target, train, validation)
+                for p in range(n_pairs):
+                    prediction[test, q, p] = predict(x[test, p])[:, 0]
+        out[kind] = prediction.astype(np.float32)
+    return out
+
+
+def _sensitivity(answer, target, fold, rows):
+    """The sensitivity of `_transfer` over the rows picked, as one number:
+    least squares of the answer on the label within folds.  NaN where the
+    labels are all alike."""
+    together = variance = 0.0
+    for k in np.unique(fold[rows]):
+        pick = rows & (fold == k)
+        centred = target[pick] - target[pick].mean()
+        together += float((centred * answer[pick]).sum())
+        variance += float((centred**2).sum())
+    return together / variance if variance > 1e-6 * rows.sum() else float("nan")
+
+
+def _straightened(answer, at, target, fold, rows, knots=7):
+    """`answer` [rows of the file, tested pair] of a readout, each put as the log2 length for which the readout, at its
+    own pair `at` (a column), gives that answer.  A readout is a straight line in the features and need not be one in
+    what the features say: where they bend, one octave is answered by more at one length than at another, and the same
+    change of the code looks like less.  The curve is a line with a bend at `knots` quantiles of the label, one for
+    every fold but for a constant.  Where it falls it is made level (the rising curve nearest to it), so that an answer
+    from there is put somewhere in that stretch; past its ends it goes on with the slope it has there, or a quarter of
+    its mean slope if that is more, so that noise on an answer is not made into octaves."""
+    t, k = target[rows], fold[rows]
+    folds = np.unique(k)
+    bends = np.quantile(t, np.linspace(0.0, 1.0, knots))
+    bends = bends + np.arange(knots) * 1e-9  # labels that are often the same
+    hats = np.stack([np.interp(t, bends, row) for row in np.eye(knots)], axis=1)
+    own = (k[:, None] == folds[None, :]).astype(np.float64)
+    fitted = np.linalg.lstsq(np.concatenate([hats, own[:, 1:] - own[:, :1]], axis=1), answer[rows, at], rcond=None)[0]
+    curve, constant = fitted[:knots].copy(), np.concatenate([[-fitted[knots:].sum()], fitted[knots:]])
+    slope = (curve[-1] - curve[0]) / (bends[-1] - bends[0])
+    out = np.full(answer.shape, np.nan)
+    if not slope > 1e-6:
+        return out  # it does not follow its label: there is no curve to go back along
+    curve = np.array(
+        [max(min(curve[j : m + 1].mean() for m in range(i, knots)) for j in range(i + 1)) for i in range(knots)]
+    )  # least squares among curves that never fall
+    curve = curve + slope * 1e-9 * np.arange(knots)
+    given = answer[rows] - constant[np.searchsorted(folds, k)][:, None]
+    first, last = (1.0 / max((curve[i + 1] - curve[i]) / (bends[i + 1] - bends[i]), 0.25 * slope) for i in (0, -2))
+    inside = np.interp(given, curve, bends)
+    inside = np.where(given < curve[0], bends[0] + (given - curve[0]) * first, inside)
+    out[rows] = np.where(given > curve[-1], bends[-1] + (given - curve[-1]) * last, inside)
+    return out
+
+
+def _trends(low, high, octaves, target, video, fold, rows, n_boot, seed, keep=None):
+    """How a value read at two steps, `low` and `high` [rows of the file], `octaves` of the gap apart, changes per
+    octave, over the rows picked: "by_point", of the label (least squares over rows inside folds, on the mean of the
+    two); "by_gap", of the gap (inside rows); "point_less_gap".  Intervals resample videos.  With `keep`, a dict, the
+    resampled values of each are put in it: with one seed and the same videos two models are resampled alike."""
+    names, of = np.unique(video[rows], return_inverse=True)
+    if len(names) == 0:
+        none = _interval(float("nan"), np.array([]), 0)
+        return {"by_point": none, "by_gap": dict(none), "point_less_gap": dict(none)}
+    fold_of_name = np.array([fold[rows][of == g][0] for g in range(len(names))])
+    t, y, d = target[rows], (low[rows] + high[rows]) / 2.0, (high[rows] - low[rows]) / octaves
+    sums = np.stack(
+        [np.bincount(of, value, len(names)) for value in (np.ones(len(t)), d, t, y, t * y, t * t)], axis=1
+    )  # fmt: skip
+
+    def numbers(chosen):
+        total, together, variance = sums[chosen].sum(axis=-2), 0.0, 0.0
+        for k in np.unique(fold_of_name):
+            part = (sums * (fold_of_name == k)[:, None])[chosen].sum(axis=-2)
+            n = np.maximum(part[..., 0], 1.0)
+            together = together + part[..., 4] - part[..., 2] * part[..., 3] / n
+            variance = variance + part[..., 5] - part[..., 2] ** 2 / n
+        with np.errstate(divide="ignore", invalid="ignore"):
+            by_point = np.where(variance > 1e-6 * total[..., 0], together / variance, np.nan)
+        by_gap = total[..., 1] / total[..., 0]
+        return by_point, by_gap, by_point - by_gap
+
+    value = numbers(np.arange(len(names)))
+    draws = numbers(np.random.default_rng(seed).integers(0, len(names), size=(n_boot, len(names))))
+    if keep is not None:
+        keep.update(zip(("by_point", "by_gap", "point_less_gap"), draws))
+    return {
+        key: _interval(float(value[i]), draws[i], len(names))
+        for i, key in enumerate(("by_point", "by_gap", "point_less_gap"))
+    }
+
+
+def _alike(first, second, video, fold, part, rows, n_boot, seed):
+    """The covariance over rows, inside a fold and a part, of a row's `first` and `second` [rows of the file], two
+    readings with no answer in common, so that noise of one is not in the other.  0 where every row has the same
+    place.  Interval from resampling videos."""
+    names, of = np.unique(video[rows], return_inverse=True)
+    if len(names) == 0:
+        return _interval(float("nan"), np.array([]), 0)
+    cells, cell = np.unique(np.stack([fold[rows], part[rows]], axis=1), axis=0, return_inverse=True)
+    where, shape = of * len(cells) + cell.reshape(-1), (len(names), len(cells))
+    x, y = first[rows], second[rows]
+    sums = np.stack(
+        [np.bincount(where, value, shape[0] * shape[1]).reshape(shape) for value in (np.ones(len(x)), x, y, x * y)],
+        axis=2,
+    )  # [videos, cells, 4]
+
+    def number(chosen):
+        total = sums[chosen].sum(axis=-3)
+        n = np.maximum(total[..., 0], 1.0)
+        return (total[..., 3] - total[..., 1] * total[..., 2] / n).sum(axis=-1) / total[..., 0].sum(axis=-1)
+
+    draws = np.array(
+        [number(chosen) for chosen in np.random.default_rng(seed).integers(0, len(names), (n_boot, len(names)))]
+    )
+    return _interval(float(number(np.arange(len(names)))), draws, len(names))
+
+
+def _inside(values, others, cell):
+    """`others` and `values` [rows] less their means in each cell [rows], and (n - 1) / n of the row's cell."""
+    _, of = np.unique(cell, return_inverse=True)
+    n = np.bincount(of).astype(np.float64)
+    first = values - (np.bincount(of, values) / n)[of]
+    second = others - (np.bincount(of, others) / n)[of]
+    return first, second, ((n - 1.0) / n)[of]
+
+
+def by_distance(arrays, layout="alone", edges=DISTANCE_EDGES, patch=16.0, n_boot=1000, seed=0, references=None,
+                keep_draws=False):  # fmt: skip
+    """What a readout's answer does when the pair changes, by how far the
+    point moves: is the token a distance or a speed for every point alike,
+    and does that go by the time between the two frames or by the point?
+
+    arrays: the `_rows.npz` of any `pointtrack` run ({layout}_video, _dx, _dy,
+    _fold, _prediction [rows, fitted pair, tested pair]).  No encoder: the
+    model's answers are those the run saved.
+
+    references: {"displacement", "rescaled": [rows, fitted pair, tested pair]}
+    (`reference_predictions`), the answers of the two perfect codes on the
+    same rows.  THEY ARE NEEDED ON REAL TRACKS.  The parts below are cut by
+    the label, which is the move over 6 frames; a real point does not move
+    evenly, so among points with a short label the move over 1 frame is more
+    than a sixth of it, and among points with a long one less.  A perfect
+    code of the distance then does not change by an octave per octave of the
+    pair in every part (on made-up tracks with stops: 0.8 in the slowest part
+    and 1.3 in the fastest, from 1 to 2 frames), and neither does any other
+    code.  Without `references` the reading is against an even speed, and is
+    for tracks known to be even.
+
+    For the readout of each pair, every row gets, over all pairs and over each
+    of `DISTANCE_STEPS`:
+
+      unit    the least-squares slope of its own answers on the octaves of the
+              pair, over the sensitivity of the readout (as `_transfer`: on
+              all its rows, within folds).  For the model and for each
+              perfect code.
+      place   (model - speed code) / (distance code - speed code): 1 where the
+              model does what the perfect code of the distance does on that
+              row, 0 where it does what the perfect code of the speed does.
+              The two perfect codes are one readout but for a shift, so they
+              lie the same distance apart on every row of a fold; that
+              distance is taken per fold.  Without `references`: the model's
+              unit itself.
+
+    The readout gets "place", the mean over all its rows (the share of
+    `analyse`, read against the perfect codes), and "whole", what `analyse`
+    reports.  The rows are put in parts by the label at fixed `edges` (px in
+    0.25 s), the same parts for every model.  A part gets
+
+      rows, videos, median_move_px, mean_log2_move
+      read            `DISTANCE_ROWS` rows and `DISTANCE_VIDEOS` videos at least
+      shown           per step, the move between the two frames if the speed
+                      were even, at the geometric mean of the step's two
+                      pairs: px, and patches of `patch` px.  A guide.
+      all, steps      slope, the part's OWN sensitivity (at the fitted pair)
+                      and their ratio, as `analyse`: the model alone
+      place           the mean place of its rows, per step and over all pairs
+      raw             the mean unit of the model and of each perfect code:
+                      how far the perfect codes are from 1 and 0 in this part
+      longer_gap      the place at a step less the place at the step before,
+                      row by row: the same points, a longer time between the
+                      frames
+
+    Every difference has beside it "distance_code": the same difference for
+    the perfect code of the distance, in the same units (see below).
+
+    and two comparisons between parts, each taken inside a fold and averaged
+    over the folds (`_difference`):
+
+      same_pair_other_move   per step, the place of a part less that of the
+                             part before it, and of the fastest part read
+                             less the slowest, with how many octaves of the
+                             label lie between the two.  Other points, and
+                             often other videos.
+      same_move_other_pair   the place from 2 to 4 frames of a part less that
+                             from 1 to 2 frames of the next part: 0 where the
+                             place goes by the move shown.
+
+    THE QUESTIONS THEMSELVES are answered by numbers over all the rows from
+    `DISTANCE_TREND_FROM` px and the steps from 2 to 6 frames together, since
+    the parts and the steps above lie different numbers of octaves apart:
+
+      trend   how the place changes per octave of the label ("by_point"), per
+              octave of the gap ("by_gap"), and the first less the second.
+              By the point's own speed: the first alone.  By the time between
+              the frames: the second alone.  By the move shown: both, and
+              alike.  Given at the two ends of what a part of looks can do
+              ("no_looks", "all_looks": below), and again from answers put
+              straight ("straightened", `_straightened`), since a readout that
+              bends makes a trend out of none.  What is not there at both
+              ends and in both forms is not there.
+              `what_it_goes_by` says what follows.
+      mix     is every point part way, or are some a distance and the others
+              a speed?  The covariance over rows (inside a fold and a part)
+              of the place from 1 to 2 frames and from 4 to 6, which have no
+              answer in common.  0 where every row has the same place;
+              "if_wholly_mixed", m (1 - m) for a mean place m, where every row
+              is wholly one or the other, whatever sorts them.  What a token
+              does otherwise for one point than for another, at both steps,
+              counts, whatever its cause (its own gain too: see MIX_WITHIN).
+              "inside_videos": the same with the mean of each video and part
+              taken off: what is left is between points of one video.  The
+              trend by the point is given so too ("by_point_inside_videos"),
+              since fast points are often those of other videos.  Noise that
+              neighbouring pairs share
+              lowers it.  Its first step is asked of a readout fitted at 6
+              frames about moves that can be shorter than it was fitted on.
+
+    What cannot be read from it.  An error of the annotation lifts the place
+    from 2 to 4 frames more than from 4 to 6, for a token of any kind, and so
+    makes the place fall with the gap: a model held to be a distance shows how
+    much (`what_it_goes_by`, controls).  A token that does not see a move at all
+    (too small, or too large) answers by what the thing looks like, which does
+    not change with the pair.  It is not between the two perfect codes: where
+    the points move evenly its place is 0, like a speed, and elsewhere it is 1
+    less what the perfect code of the distance does there.  So a token of which
+    a share c is looks shows, with nothing in it going by the point or by the
+    gap, a difference between two parts or two steps of -c times the
+    "distance_code" beside it: what the rest of the token does is the difference
+    plus c times that, c between 0 and 1 and not known.  A difference is one
+    only if it and it plus the "distance_code" are.  The part's
+    own sensitivity says whether the readout follows the label there at the
+    fitted pair, not at the pairs of the step.  The perfect codes are read off
+    the same annotations as the label, errors and all, and a move under
+    `REFERENCE_FLOOR` px counts as that: the slowest part from 1 to 2 frames
+    is the least sure.  Each fold is answered by a readout of its own and the
+    sensitivity is one number over all of them: a part whose rows lie mostly
+    in one fold is read a little off where the folds' readouts differ (the
+    comparisons between parts are inside folds, and are not).  With
+    `keep_draws` the resampled values of the trends are in the report, as
+    arrays, for `what_it_goes_by`.  The place is the
+    share of the way only for a readout that is straight in what the token
+    says; from 1 to 2 frames and under 8 px a readout fitted at 6 frames is also
+    asked about moves shorter than any it was fitted on.  Intervals resample
+    videos and hold the sensitivities fixed."""
+    names = [f"{layout}_{key}" for key in ("video", "dx", "dy", "fold", "prediction")]
+    missing = [name for name in names if name not in arrays]
+    if missing:
+        raise ValueError(f"no {', '.join(missing)}: these are not the rows of a pointtrack run with that layout")
+    video, dx, dy, fold, prediction = (np.asarray(arrays[name]) for name in names)
+    pairs = list(PAIR_FRAMES)
+    if prediction.shape != (len(video), len(pairs), len(pairs)):
+        raise ValueError(
+            f"predictions {prediction.shape} for {len(video)} rows: expected {len(pairs)} fitted and {len(pairs)} "
+            "tested pairs"
+        )
+    if references is not None:
+        if sorted(references) != sorted(REFERENCES):
+            raise ValueError(f"references: the answers of {REFERENCES}, both")
+        for kind in REFERENCES:
+            if np.shape(references[kind]) != prediction.shape:
+                shape = np.shape(references[kind])
+                raise ValueError(f"the {kind} reference has shape {shape}, the rows {prediction.shape}")
+    edges = [float(edge) for edge in edges]
+    if not edges or edges != sorted(set(edges)) or edges[0] <= 0 or not patch > 0:
+        raise ValueError("edges: rising lengths in px, one at least; patch: px, above 0")
+    fold = fold.astype(np.int64)
+    length = np.hypot(dx.astype(np.float64), dy.astype(np.float64))
+    target = np.log2(length)
+    part = np.searchsorted(np.asarray(edges), length, side="right")  # 0 the slowest
+    n_parts = len(edges) + 1
+    steps = [step for step in DISTANCE_STEPS if step[0] in pairs and step[1] in pairs]
+    chosen = {"all": list(pairs), **{f"{low}-{high}": [low, high] for low, high in steps}}
+    longer = [(f"{b[0]}-{b[1]}", f"{a[0]}-{a[1]}") for a, b in zip(steps[:-1], steps[1:])]  # (a step, the one before)
+    report = {
+        "layout": layout,
+        "read_against": "an even speed" if references is None else "two perfect codes read off the tracks",
+        "edges_px": edges,
+        "patch_px": float(patch),
+        "steps": [list(step) for step in steps],
+        "min_rows": DISTANCE_ROWS,
+        "min_videos": DISTANCE_VIDEOS,
+        "min_videos_in_a_fold": DISTANCE_FOLD_VIDEOS,
+        "pairs": {},
+    }
+    one = np.ones(len(target))
+    for q, fitted in enumerate(pairs):
+        answers = {"model": prediction[:, q].astype(np.float64)}  # [rows, tested pair]
+        for kind in REFERENCES if references is not None else ():
+            answers[kind] = np.asarray(references[kind])[:, q].astype(np.float64)
+        scored = np.all([np.isfinite(answer).all(axis=1) for answer in answers.values()], axis=0)
+        if not scored.any():
+            continue
+
+        def columns(several):
+            return [pairs.index(pair) for pair in several]
+
+        def over(several, pick):
+            shift = np.log2(np.array(several, dtype=np.float64) / fitted)
+            errors = answers["model"][:, columns(several)] - target[:, None]
+            return _transfer(errors, shift, answers["model"][:, q], target, video, fold, pick, n_boot, seed)
+
+        def row_slope(answer, several):
+            """Per row, the slope of its answers on the octaves of the pair."""
+            shift = np.log2(np.array(several, dtype=np.float64) / fitted)
+            centred = shift - shift.mean()
+            return (answer[:, columns(several)] * centred).sum(axis=1) / float((centred**2).sum())
+
+        whole = {name: over(several, scored) for name, several in chosen.items()}
+        gain = {who: _sensitivity(answer[:, q], target, fold, scored) for who, answer in answers.items()}
+        if not all(abs(found) > 1e-6 for found in gain.values()):
+            continue  # a readout whose answer does not go with its label at all: nothing to speak of (NaN too)
+        unit = {
+            who: {name: row_slope(answer, several) / gain[who] for name, several in chosen.items()}
+            for who, answer in answers.items()
+        }
+        straight = _straightened(answers["model"], q, target, fold, scored)
+        usable, apart, reach = scored.copy(), {}, None
+        if references is None:
+            place = {name: np.where(usable, found, 0.0) for name, found in unit["model"].items()}
+        else:
+            # the two perfect codes are one readout but for a shift: the same distance apart on every row of a fold
+            between = {name: np.zeros(len(target)) for name in chosen}
+            for k in np.unique(fold[scored]):
+                rows_of = scored & (fold == k)
+                found = {
+                    name: float((unit["displacement"][name] - unit["rescaled"][name])[rows_of].mean())
+                    for name in chosen
+                }
+                apart[str(int(k))] = found["all"]
+                if min(abs(value) for value in found.values()) > 1e-6:
+                    for name in chosen:
+                        between[name][rows_of] = found[name]
+                else:
+                    usable &= ~rows_of  # one code in this fold, not two: no place between them
+            if not usable.any():
+                continue
+            place = {
+                name: np.where(usable, unit["model"][name] - unit["rescaled"][name], 0.0)
+                / np.where(usable, between[name], 1.0)
+                for name in chosen
+            }
+            # the perfect code of the distance in the same units: a token that does not answer to the pair at all
+            # has the place 1 less this, which is 0 only where the points move evenly
+            reach = {
+                name: np.where(usable, unit["displacement"][name], 0.0) / np.where(usable, between[name], 1.0)
+                for name in chosen
+            }
+
+        def gap(later, before, pick):
+            """The same rows, a longer gap."""
+            out = _ratio(place[later] - place[before], one, video, pick, n_boot, seed)
+            if reach is not None:
+                moved = (reach[later] - reach[before])[pick]
+                out["distance_code"] = float(moved.mean()) if pick.any() else float("nan")
+            return out
+
+        def other(values, of_distance, first, second, added=False):
+            """Two sets of rows, inside folds; with `added`, also with the distance code's own added to it."""
+            out = _difference(values, first, second, video, fold, n_boot, seed)
+            if of_distance is not None:
+                out["distance_code"] = _difference(of_distance, first, second, video, fold, 2, seed)["value"]
+                if added:
+                    out["added"] = _difference(values + of_distance, first, second, video, fold, n_boot, seed)
+            return out
+
+        folds = np.unique(fold[usable])
+        picks = [usable & (part == b) for b in range(n_parts)]
+        read = [
+            b for b in range(n_parts)
+            if picks[b].sum() >= DISTANCE_ROWS and len(np.unique(video[picks[b]])) >= DISTANCE_VIDEOS
+            and all(len(np.unique(video[picks[b] & (fold == k)])) >= DISTANCE_FOLD_VIDEOS for k in folds)
+        ]  # fmt: skip
+        centre = [float(target[pick].mean()) if pick.any() else float("nan") for pick in picks]
+        entry = {
+            "rows": int(usable.sum()),
+            "scored": int(scored.sum()),
+            "folds_left_out": sorted(int(k) for k in np.unique(fold[scored & ~usable])),
+            "perfect_codes": {
+                "sensitivity": {kind: gain[kind] for kind in gain if kind != "model"},
+                "apart_by_fold": apart,
+            },
+            "sensitivity": whole["all"]["sensitivity"],
+            "readable": whole["all"]["readable"],
+            "whole": whole,
+            "place": {name: _ratio(place[name], one, video, usable, n_boot, seed) for name in chosen},
+            "parts": [],
+            "same_pair_other_move": {},
+            "same_move_other_pair": [],
+        }
+        for b in range(n_parts):
+            pick = picks[b]
+            median = float(np.median(length[pick])) if pick.any() else float("nan")
+            shown = {
+                f"{low}-{high}": {
+                    "px": median * float(np.sqrt(low * high)) / CANONICAL_FRAMES,
+                    "patches": median * float(np.sqrt(low * high)) / CANONICAL_FRAMES / float(patch),
+                }
+                for low, high in steps
+            }
+            found = {name: over(several, pick) for name, several in chosen.items()}
+            entry["parts"].append(
+                {
+                    "from_px": 0.0 if b == 0 else edges[b - 1],  # a run's labels begin at MIN_MOVE px
+                    "to_px": None if b == n_parts - 1 else edges[b],
+                    "rows": int(pick.sum()),
+                    "videos": int(len(np.unique(video[pick]))),
+                    "read": b in read,
+                    "median_move_px": median,
+                    "mean_log2_move": centre[b],
+                    "shown": shown,
+                    "all": found["all"],
+                    "steps": {name: value for name, value in found.items() if name != "all"},
+                    "place": {name: _ratio(place[name], one, video, pick, n_boot, seed) for name in chosen},
+                    "raw": {
+                        who: {name: float(of[name][pick].mean()) if pick.any() else float("nan") for name in chosen}
+                        for who, of in unit.items()
+                    },
+                    "longer_gap": {f"{later} less {before}": gap(later, before, pick) for later, before in longer},
+                }
+            )
+        for name in chosen:
+            of_distance = None if reach is None else reach[name]
+            near = [
+                {"faster": b + 1, "slower": b, "octaves_apart": centre[b + 1] - centre[b],
+                 **other(place[name], of_distance, picks[b + 1], picks[b])}
+                for b in range(n_parts - 1)
+                if b in read and b + 1 in read
+            ]  # fmt: skip
+            ends = None
+            if len(read) > 1:
+                fastest, slowest = read[-1], read[0]
+                octaves = centre[fastest] - centre[slowest]
+                found = other(place[name], of_distance, picks[fastest], picks[slowest], added=True)
+                ends = {"faster": fastest, "slower": slowest, "octaves_apart": octaves, **found}
+            entry["same_pair_other_move"][name] = {"neighbours": near, "fastest_less_slowest": ends}
+        if "1-2" in chosen and "2-4" in chosen:
+            for b in range(n_parts - 1):
+                if b in read and b + 1 in read:
+                    # the part b from 2 to 4 frames and the next part from 1 to 2
+                    mixed = np.where(picks[b], place["2-4"], place["1-2"])
+                    of_distance = None if reach is None else np.where(picks[b], reach["2-4"], reach["1-2"])
+                    entry["same_move_other_pair"].append(
+                        {"longer_pair_part": b, "shorter_pair_part": b + 1, "octaves_apart": centre[b + 1] - centre[b],
+                         **other(mixed, of_distance, picks[b], picks[b + 1])}
+                    )  # fmt: skip
+        # the questions themselves: over the longer moves and the longer steps together
+        low, high = (f"{a}-{b}" for a, b in DISTANCE_TREND_STEPS)
+        octaves = float(np.log2(np.sqrt(np.prod(DISTANCE_TREND_STEPS[1]) / np.prod(DISTANCE_TREND_STEPS[0]))))
+        long = usable & (length >= DISTANCE_TREND_FROM)
+        zero = np.zeros(len(target))
+        looks = {name: zero if reach is None else reach[name] for name in chosen}
+        forms = {"as_answered": place}
+        if np.isfinite(straight[usable]).all():
+            forms["straightened"] = {
+                name: np.where(usable, row_slope(straight, chosen[name]) - unit["rescaled"][name], 0.0)
+                / np.where(usable, between[name], 1.0)
+                if reach is not None
+                else np.where(usable, row_slope(straight, chosen[name]), 0.0)
+                for name in (low, high)
+            }
+        kept = {}  # {form: {end: {key: resampled values}}}
+        entry["trend"] = {
+            "from_px": DISTANCE_TREND_FROM,
+            "steps": [low, high],
+            "rows": int(long.sum()),
+            "videos": int(len(np.unique(video[long]))),
+            "read": bool(
+                long.sum() >= DISTANCE_ROWS
+                and len(np.unique(video[long])) >= DISTANCE_VIDEOS
+                and all(len(np.unique(video[long & (fold == k)])) >= DISTANCE_FOLD_VIDEOS for k in folds)
+            ),
+            **{
+                form: {
+                    end: _trends(
+                        values[low] + share * looks[low], values[high] + share * looks[high], octaves, target, video,
+                        fold, long, n_boot, seed, kept.setdefault(form, {}).setdefault(end, {}),
+                    )
+                    for end, share in (("no_looks", 0.0), ("all_looks", 1.0))
+                }  # fmt: skip
+                for form, values in forms.items()
+            },
+            "place": {
+                form: _ratio((values[low] + values[high]) / 2.0, one, video, long, n_boot, seed)
+                for form, values in forms.items()
+            },
+            "by_point_inside_videos": {},
+        }
+        for form, values in forms.items():
+            along, its = np.zeros(len(target)), np.zeros(len(target))
+            if long.any():
+                both = (values[low] + values[high])[long] / 2.0
+                along[long], its[long], _ = _inside(target[long], both, video[long])
+            entry["trend"]["by_point_inside_videos"][form] = _ratio(along * its, along**2, video, long, n_boot, seed)
+        if keep_draws:
+            entry["trend"]["draws"] = kept
+            rows_are = [np.ascontiguousarray(value[long]).tobytes() for value in (video, target.astype(np.float32))]
+            entry["trend"]["draws_of"] = (seed, n_boot, *(hashlib.sha256(part_of).hexdigest() for part_of in rows_are))
+        if "1-2" in chosen and "4-6" in chosen:
+            found = _alike(place["1-2"], place["4-6"], video, fold, part, long, n_boot, seed)
+            # the mean place from 2 to 6 frames: an error of the annotation lifts that from 1 to 2 by much more
+            mean = entry["trend"]["place"]["as_answered"]["value"]
+            entry["mix"] = {**found, "mean_place": mean, "if_wholly_mixed": mean * (1.0 - mean)}
+            if long.any():
+                product, weight = np.zeros(len(target)), np.zeros(len(target))
+                first, second, share = _inside(
+                    place["1-2"][long], place["4-6"][long], video[long].astype(np.int64) * n_parts + part[long]
+                )
+                product[long], weight[long] = first * second, share
+                entry["mix"]["inside_videos"] = _ratio(product, weight, video, long, n_boot, seed)
+            if reach is not None:
+                own = _alike(reach["1-2"], reach["4-6"], video, fold, part, long, 2, seed)
+                entry["mix"]["distance_code"] = own["value"]
+        report["pairs"][str(fitted)] = entry
+    if not report["pairs"]:
+        raise ValueError("no readout has rows scored at every pair and a sensitivity that is not 0")
+    return report
+
+
+def _state(least, readings):
+    """What the four readings of a trend come to: [(as it is, with all looks can do added)] as answered and then
+    straightened, each (value, low, high)."""
+    found = []
+    for pair in readings:
+        there = [abs(value) >= least and low * high > 0 for value, low, high in pair]
+        sign = "rises" if pair[0][0] > 0 else "falls"
+        if all(there) and pair[0][0] * pair[1][0] > 0:
+            found.append(sign)
+        else:
+            found.append("looks" if there[0] else "none")
+    if found[0] == found[1]:
+        return found[0]
+    return "looks" if set(found) in ({"rises", "looks"}, {"falls", "looks"}) else "bends"
+
+
+def without_draws(report):
+    """A report of `by_distance` without the arrays `keep_draws` put in it, as it can be written to a file."""
+    if isinstance(report, dict):
+        return {key: without_draws(value) for key, value in report.items() if key not in ("draws", "draws_of")}
+    return [without_draws(value) for value in report] if isinstance(report, list) else report
+
+
+def _less_controls(entry, form, end, key, controls):
+    """(value, low, high) of one reading of a trend less the mean of the controls' own, in the same form.
+
+    A token of which a share c is looks and the rest reads the TRUE move has, with e what an error of the annotation
+    does to a token that reads moves and s what the speed code does, a place of (its own) - c s_true - e, and s as
+    read off the annotation is s_true + e.  So its own trend is what is read + c s - (1 - c) times the controls': all
+    of the controls' is taken off where nothing is looks, and none of it where all that can be is.
+
+    Models read on the same labels are resampled alike, so the interval is that of the difference, draw by draw;
+    else the two half-widths are put together as of things that have nothing to do with each other."""
+    trend = entry["trend"]
+    own = trend[form][end][key]
+    if not controls or end == "all_looks":
+        return own["value"], own["low"], own["high"]
+    theirs = [control["trend"][form]["no_looks"][key] for control in controls]
+    value = own["value"] - float(np.mean([one["value"] for one in theirs]))
+    if "draws" in trend and all(control["trend"].get("draws_of") == trend["draws_of"] for control in controls):
+        draws = [control["trend"]["draws"][form]["no_looks"][key] for control in controls]
+        found = _interval(value, trend["draws"][form][end][key] - np.mean(draws, axis=0), own.get("groups", 0))
+        return found["value"], found["low"], found["high"]
+    below = float(np.mean([one["high"] - one["value"] for one in theirs]))  # the controls' own go together
+    above = float(np.mean([one["value"] - one["low"] for one in theirs]))
+    low, high = np.hypot(own["value"] - own["low"], below), np.hypot(own["high"] - own["value"], above)
+    return value, value - float(low), value + float(high)
+
+
+def what_it_goes_by(entry, controls=()):
+    """The rule of the protocol (2026-12-25), on one readout of `by_distance`: what the place of a token goes by.
+
+    controls: the same readout (layout and fitted pair) of models held to be
+    a distance for every point, on the same labels.  An error of the
+    annotation moves the place of every token alike, more from 2 to 4 frames
+    than from 4 to 6: what the controls agree on is taken to be that, and the
+    mean of their trends is taken off the token's (`_less_controls`).  What
+    they do not agree on, in either form, by as much as a trend has to be, is
+    one model's own and no error of the annotation: that trend is then
+    "controls differ" and not read.  With one control there is nothing to tell
+    the two apart by, and it is said.  Where a control's place from 8 px up,
+    straightened, is under
+    `CONTROL_PLACE` it is not read as the distance it is held to be, and
+    nothing is read.
+
+    A trend is read four times, less the controls': as answered and
+    straightened, each as it is and with all that looks can do added.  It
+    "rises" or "falls" if all four have one sign, are `TREND_LEAST` an octave
+    or more and leave out 0.  Else: "looks", there as it is and not with looks
+    added, so that a part of looks could make it; "bends", there in one form
+    and not in the other, so that it hangs on the bend of the readout; "none".
+
+    Points are "mixed" if the covariance of `by_distance`, less the distance
+    code's own where that is over 0 (a part of looks has it squared), is a
+    third of what a full mix would give and `MIX_LEAST`, with 0 left out, and
+    the mean place is `MIX_WITHIN`; "alike" if its interval is under that.
+
+    Returns {"by_point", "by_gap": as above; "as_it_is": the two before the
+    controls' were taken off; "apart": whether the two trends are told from
+    each other (`TREND_APART` or more in all readings, with one sign and 0
+    left out, and the controls agreed on it to as much: for a token that goes
+    by the move shown they are alike, and with uneven tracks not to the last
+    bit); "mix": "mixed", "alike" or "not told";
+    "controls": how many, or None; "goes_by" and "text": what is said}."""
+    trend, mix = entry["trend"], entry.get("mix")
+    forms = [form for form in ("as_answered", "straightened") if form in trend]
+    why = None if trend["read"] else "too few rows or videos"
+    if len(forms) < 2:
+        why = why or "the curve of the readout could not be found"
+    for control in controls:
+        if not control["trend"]["read"] or "straightened" not in control["trend"]:
+            why = why or "a control is not read itself"
+        elif control["trend"]["place"]["straightened"]["value"] < CONTROL_PLACE:
+            why = why or "a model held to be a distance is not read as one"
+
+    def readings(key, less):
+        """[(as it is, with looks added)] of each form, (value, low, high), less the controls'."""
+        return [[_less_controls(entry, form, end, key, less) for end in ("no_looks", "all_looks")] for form in forms]
+
+    def differ(key, most):
+        """Whether the controls differ in this trend by more than `most`, in either form."""
+        theirs = [[control["trend"][form]["no_looks"][key]["value"] for control in controls] for form in forms]
+        return bool(controls) and any(max(values) - min(values) > most for values in theirs)
+
+    out, before = {}, {}
+    for key, least in TREND_LEAST.items():
+        if why:
+            out[key] = before[key] = "not read"
+            continue
+        before[key] = _state(least, readings(key, ()))
+        out[key] = "controls differ" if differ(key, least) else _state(least, readings(key, controls))
+    out["as_it_is"] = before
+    if controls and not why:
+        out["less_controls"] = {
+            key: {
+                form: dict(zip(("value", "low", "high"), pair[0]))
+                for form, pair in zip(forms, readings(key, controls))
+            }
+            for key in TREND_LEAST
+        }
+    apart = [] if why else [one for pair in readings("point_less_gap", controls) for one in pair]
+    signs = {np.sign(value) for value, _, _ in apart}
+    out["apart"] = len(signs) == 1 and all(abs(one[0]) >= TREND_APART and one[1] * one[2] > 0 for one in apart)
+    if out["apart"] and differ("point_less_gap", TREND_APART):  # each trend can be agreed on and their difference not
+        out["apart"] = False
+    out["mix"] = "not told"
+    if mix is not None and np.isfinite(mix["value"]) and not why:
+        least, own = max(mix["if_wholly_mixed"] / 3.0, MIX_LEAST), mix.get("distance_code", 0.0)
+        within = MIX_WITHIN[0] <= mix["mean_place"] <= MIX_WITHIN[1]
+        if within and mix["value"] - max(own, 0.0) >= least and mix["low"] - max(own, 0.0) > 0:
+            out["mix"] = "mixed"
+        elif mix["high"] - min(own, 0.0) < least:
+            out["mix"] = "alike"
+    out["controls"] = len(controls) or None
+    there = {key: out[key] in ("rises", "falls") for key in TREND_LEAST}
+    if why:
+        goes = "not read"
+        text = f"nothing is read: {why}"
+    elif all(there.values()):
+        if out["by_point"] != out["by_gap"]:
+            goes = "the point and the gap, opposite"
+            text = "it goes by the point's own speed and by the gap, in opposite ways"
+        elif out["apart"]:
+            goes = "the point and the gap"
+            text = "it goes by the point's own speed and by the gap, and not by the move shown alone"
+        else:
+            goes = "the move shown"
+            text = "it goes by the move shown, or by the point's own speed and the gap each by itself and equally"
+    elif any(there.values()):
+        key, its, rest = ("by_point", "the point's own speed", "by_gap") if there["by_point"] else (
+            "by_gap", "the gap", "by_point"
+        )  # fmt: skip
+        if out[rest] == "none" and out["apart"]:
+            goes = "the point" if key == "by_point" else "the gap"
+            text = f"it goes by {its}"
+        else:
+            goes = ("the point" if key == "by_point" else "the gap") + " or the move shown"
+            text = f"it goes by {its} or by the move shown, not told apart"
+    elif set(out[key] for key in TREND_LEAST) == {"none"}:
+        goes = "neither"
+        text = "it goes neither by the point's own speed nor by the gap, by as much as is asked"
+    else:
+        goes = "not read"
+        text = "what it goes by is not read"
+    if not why:
+        reasons = {
+            "looks": "could be made by a part of looks", "bends": "hangs on the bend of the readout",
+            "controls differ": "is not read, since the controls differ in theirs",
+        }  # fmt: skip
+        for key, its in (("by_point", "the point's speed"), ("by_gap", "the gap")):
+            if out[key] in reasons:
+                text += f"; its trend by {its} {reasons[out[key]]}"
+            elif out[key] == "none" and before[key] != "none" and controls:
+                text += f"; what it has by {its} the controls have too"
+        text += {
+            "mixed": "; points differ: some are more a distance and others more a speed",
+            "alike": "; points from 8 px up are alike, as far as this can see",
+            "not told": "; whether points are alike is not told",
+        }[out["mix"]]
+        if not controls:
+            text += " (NO CONTROL: nothing to be concluded)"
+        elif len(controls) == 1:
+            text += " (ONE CONTROL: what was taken off may be its own)"
+    return {**out, "goes_by": goes, "text": text}
+
+
+def format_by_distance(report, fitted=(CANONICAL_FRAMES,)):
+    """A report of `by_distance` as text: the readouts fitted at `fitted` (the
+    others are in the file).  At the pair of the label both perfect codes are
+    answered exactly, so that readout is the one given unless told."""
+
+    def cell(entry):
+        if not entry or not entry.get("groups") or entry["value"] != entry["value"]:
+            return "n/a"
+        beside = f" (distance code {entry['distance_code']:+.2f})" if "distance_code" in entry else ""
+        return f"{entry['value']:+.2f} [{entry['low']:+.2f}, {entry['high']:+.2f}]{beside}"
+
+    def name_of(part):
+        if part["to_px"] is None:
+            return f"{part['from_px']:g} px and over"
+        return f"{part['from_px']:g} to {part['to_px']:g} px" if part["from_px"] else f"under {part['to_px']:g} px"
+
+    def wide(name):
+        return "every pair" if name == "all" else name.replace("-", " to ")
+
+    steps = [f"{low}-{high}" for low, high in report["steps"]]
+    lines = [
+        f"by how far the point moves ({report['layout']}), read against {report['read_against']}: the rows of each "
+        "readout in parts by the label, px in 0.25 s.",
+        "place: 1 where the answer changes with the pair as a code of the distance does on those rows, 0 as a code of "
+        f"the speed does.  By step: {', '.join(wide(step) for step in steps)} frames.",
+    ]
+    for pair in fitted:
+        entry = report["pairs"].get(str(pair))
+        if entry is None:
+            continue
+        left = f"; folds left out: {entry['folds_left_out']}" if entry["folds_left_out"] else ""
+        lines.append(
+            f"  readout fitted at {pair} frames ({entry['rows']} rows, sensitivity {cell(entry['sensitivity'])}{left})"
+            + (":" if entry["readable"] else ": NOT READABLE, its parts are in the file and not here")
+        )
+        if not entry["readable"]:
+            continue
+        lines.append("      all its rows, place: " + "; ".join(cell(entry["place"][step]) for step in steps))
+        trend = entry["trend"]
+        few = "" if trend["read"] else " (too few rows or videos: not read)"
+        lines.append(
+            f"      from {trend['from_px']:g} px and from 2 to 6 frames, {trend['rows']} rows in {trend['videos']} "
+            f"videos{few}: how the place changes per octave"
+        )
+        for form, said in (("as_answered", "as answered"), ("straightened", "straightened")):
+            for end, looks in (("no_looks", ""), ("all_looks", ", if the rest is looks")):
+                if form in trend:
+                    found = trend[form][end]
+                    lines.append(
+                        f"          {said}{looks}: of the point's speed {cell(found['by_point'])}; of the gap "
+                        f"{cell(found['by_gap'])}; the first less the second {cell(found['point_less_gap'])}"
+                    )
+        if "mix" in entry:
+            mix = entry["mix"]
+            inside = "; ".join(
+                f"{said} {cell(trend['by_point_inside_videos'][form])}"
+                for form, said in (("as_answered", "as answered"), ("straightened", "straightened"))
+                if form in trend["by_point_inside_videos"]
+            )
+            lines.append(f"          of the point's speed inside videos: {inside}")
+            lines.append(
+                f"      alike or mixed: {mix['value']:+.3f} [{mix['low']:+.3f}, {mix['high']:+.3f}], 0 if every "
+                f"point is alike and {mix['if_wholly_mixed']:+.3f} if each is wholly a distance or a speed"
+                + (f" (distance code {mix['distance_code']:+.3f})" if "distance_code" in mix else "")
+                + (f"; inside videos {mix['inside_videos']['value']:+.3f}" if "inside_videos" in mix else "")
+            )
+        if "says" in entry:
+            for form, its in (("as_answered", "as answered"), ("straightened", "straightened")):
+                if "less_controls" in entry["says"]:
+                    found = entry["says"]["less_controls"]
+                    point, gap = (
+                        "{value:+.2f} [{low:+.2f}, {high:+.2f}]".format(**found[key][form])
+                        for key in ("by_point", "by_gap")
+                    )
+                    lines.append(f"          {its}, less the controls: of the point's speed {point}; of the gap {gap}")
+            lines.append(f"      SAYS: {entry['says']['text']}")
+        for part in entry["parts"]:
+            if not part["rows"]:
+                lines.append(f"      {name_of(part)}: no rows")
+                continue
+            few = "" if part["read"] else " (too few rows or videos: not read, its numbers are in the file)"
+            own = part["all"]["sensitivity"]["value"]
+            lines.append(
+                f"      {name_of(part)}: {part['rows']} rows in {part['videos']} videos{few}, median "
+                f"{part['median_move_px']:.1f} px, its own sensitivity {own:+.2f}; shown, in patches: "
+                + ", ".join(f"{part['shown'][step]['patches']:.2f}" for step in steps)
+            )
+            if not part["read"]:
+                continue
+            lines.append("          place: " + "; ".join(cell(part["place"][step]) for step in steps))
+            if "displacement" in part["raw"]:
+                lines.append(
+                    "          the perfect codes here, distance / speed: "
+                    + "; ".join(
+                        f"{part['raw']['displacement'][step]:+.2f} / {part['raw']['rescaled'][step]:+.2f}"
+                        for step in steps
+                    )
+                    + "; the model as it is: "
+                    + ", ".join(f"{part['raw']['model'][step]:+.2f}" for step in steps)
+                )
+            lines.append(
+                "          the same points, a longer gap: "
+                + "; ".join(f"{key.replace('-', ' to ')} {cell(value)}" for key, value in part["longer_gap"].items())
+            )
+        for key, found in entry["same_pair_other_move"].items():
+            if key == "all":
+                continue
+            near = "; ".join(
+                f"part {d['faster'] + 1} less part {d['slower'] + 1} ({d['octaves_apart']:.1f} octaves) {cell(d)}"
+                for d in found["neighbours"]
+            )
+            lines.append(
+                f"      the same pair ({wide(key)} frames), other points: {near or 'n/a'}; fastest less slowest read "
+                f"{cell(found['fastest_less_slowest'])}"
+                + (
+                    f", with it added {cell(found['fastest_less_slowest']['added'])}"
+                    if "added" in (found["fastest_less_slowest"] or {})
+                    else ""
+                )
+            )
+        same = "; ".join(
+            f"part {d['longer_pair_part'] + 1} at 2 to 4 less part {d['shorter_pair_part'] + 1} at 1 to 2 {cell(d)}"
+            for d in entry["same_move_other_pair"]
+        )
+        lines.append(f"      the same move shown, twice the time: {same or 'n/a'}")
     return "\n".join(lines)
 
 

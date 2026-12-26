@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import pickle
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -1536,6 +1537,1223 @@ class ByMotion(unittest.TestCase):
         self.assertEqual(five.count("part 5:"), 0)
 
 
+def _octaves(report, n_videos=20, base=20, seed=0):
+    """Rows whose labels are the same in every octave: in each video `base`
+    lengths of 2 to 4 px, and each of them again at 2, 4, 8 and 16 times
+    that, so that a part of `by_distance` holds, video by video, the labels
+    of the part before it at twice the length.  Feature of a row at a pair:
+    [report(length, pair), cos, sin], `report` the log2 length the encoder
+    gives.  The speed of these points is even: `report` is given the label."""
+    rng = np.random.default_rng(seed)
+    first = 2.0 ** rng.uniform(1.02, 1.98, (n_videos, base))
+    length = (first[:, :, None] * 2.0 ** np.arange(5)).reshape(-1)
+    n = len(length)
+    video = np.repeat(np.arange(n_videos), base * 5).astype(np.int32)
+    angle = rng.uniform(-np.pi, np.pi, n)
+    rows = {
+        "video": video,
+        "point": (np.arange(n) % (base * 5)).astype(np.int32),
+        "frame": np.zeros(n, dtype=np.int32),
+        "dx": length * np.cos(angle),
+        "dy": length * np.sin(angle),
+        "position": np.zeros(n, dtype=np.int8),
+        "x": {
+            int(pair): np.stack([report(length, pair), np.cos(angle), np.sin(angle)], axis=1).astype(np.float32)
+            for pair in PAIRS
+        },
+    }
+    names = [f"v{v:02d}" for v in range(n_videos)]
+    fold = np.array([pointtrack.fold_of(names)[names[v]] for v in video])
+    return rows, fold
+
+
+def _uneven(anchor="last", stop=0.15, n_videos=30, n_points=12, n_frames=30, seed=0):
+    """Moving labels on tracks that do NOT move evenly: every point has a
+    speed of its own (0.4 to 10 px a frame), which changes from frame to
+    frame, and stands still in a share `stop` of the frames.  Returns (the
+    rows without features, how far each moves between the two frames of every
+    pair [rows, pairs, 2], the fold of each row)."""
+    rng = np.random.default_rng(seed)
+    side = 2048
+    keys = {key: [] for key in ("video", "point", "frame", "dx", "dy")}
+    moved = []
+    for v in range(n_videos):
+        speed = 2.0 ** rng.uniform(np.log2(0.4), np.log2(10.0), (n_points, 1))
+        angle = rng.uniform(-np.pi, np.pi, (n_points, 1))
+        step = speed * np.exp(0.5 * rng.normal(size=(n_points, n_frames)))
+        step = step * (rng.uniform(size=(n_points, n_frames)) >= stop)
+        turn = angle + 0.15 * rng.normal(size=(n_points, n_frames))
+        path = np.stack([step * np.cos(turn), step * np.sin(turn)], axis=2).cumsum(axis=1)
+        points = (rng.uniform(700, 1300, (n_points, 1, 2)) + path) / side
+        seen = np.zeros((n_points, n_frames), dtype=bool)
+        labels = pointtrack.labels_of(points, seen, side, side, side, 16, anchor=anchor)
+        keep = np.flatnonzero(labels["moving"])
+        keys["video"].append(np.full(len(keep), v, dtype=np.int32))
+        for key in ("point", "frame", "dx", "dy"):
+            keys[key].append(labels[key][keep])
+        square = pointtrack.to_square(points, side, side, side)
+        moved.append(pointtrack.moves_between(square, labels["point"][keep], labels["frame"][keep], anchor))
+    rows = {key: np.concatenate(values) for key, values in keys.items()}
+    rows["position"] = np.zeros(len(rows["video"]), dtype=np.int8)
+    names = [f"v{v:02d}" for v in range(n_videos)]
+    fold = np.array([pointtrack.fold_of(names)[names[v]] for v in rows["video"]])
+    return rows, np.concatenate(moved), fold
+
+
+def _coded(rows, moved, share, noise=0.0, seed=0):
+    """`rows` with the features of an encoder that reads the true move
+    between the two frames shown and is `share` of the way from a code of the
+    speed (0) to a code of the distance (1), with `noise` octaves of its own."""
+    rng = np.random.default_rng(seed)
+    x = {}
+    for p, pair in enumerate(pointtrack.PAIR_FRAMES):
+        angle = np.arctan2(moved[:, p, 1], moved[:, p, 0])  # the way of the move shown, as the perfect codes have it
+        code = np.log2(np.maximum(np.linalg.norm(moved[:, p], axis=1), 0.25)) + (1.0 - share) * np.log2(6.0 / pair)
+        code = code + noise * rng.normal(size=len(code))
+        x[pair] = np.stack([code, np.cos(angle), np.sin(angle)], axis=1).astype(np.float32)
+    return {**rows, "x": x}
+
+
+class ByDistance(unittest.TestCase):
+    """What a readout does when the pair changes, by how far the point moves."""
+
+    STEPS = ("1-2", "2-4", "4-6")
+
+    def _found(self, report, **kw):
+        rows, fold = _octaves(report)
+        arrays, analysed = _saved(rows, fold)
+        return pointtrack.by_distance(arrays, n_boot=50, **kw), analysed, arrays
+
+    def test_the_moves_of_a_pair_are_read_off_the_track_from_either_end(self):
+        rng = np.random.default_rng(0)
+        points = rng.uniform(0.3, 0.7, (5, 1, 2)) + rng.normal(0, 0.004, (5, 20, 2)).cumsum(axis=1)
+        square = pointtrack.to_square(points, 256, 256, 256)
+        for anchor, sign in (("first", 1), ("last", -1)):
+            labels = pointtrack.labels_of(points, np.zeros((5, 20), dtype=bool), 256, 256, 256, 16, anchor=anchor)
+            moved = pointtrack.moves_between(square, labels["point"], labels["frame"], anchor)
+            self.assertEqual(moved.shape, (len(labels["frame"]), 4, 2))
+            np.testing.assert_allclose(moved[:, 3, 0], labels["dx"], atol=1e-12)  # the pair of 6 frames is the label
+            np.testing.assert_allclose(moved[:, 3, 1], labels["dy"], atol=1e-12)
+            for p, pair in enumerate(pointtrack.PAIR_FRAMES):
+                point, frame = labels["point"], labels["frame"]
+                start, end = (frame, frame + pair) if sign > 0 else (frame - pair, frame)
+                np.testing.assert_allclose(moved[:, p], square[point, end] - square[point, start], atol=1e-12)
+        self.assertGreater(len(labels["frame"]), 10)
+        with self.assertRaisesRegex(ValueError, "outside its track"):
+            pointtrack.moves_between(square, np.array([0]), np.array([3]), "last")
+        with self.assertRaisesRegex(ValueError, "outside its track"):
+            pointtrack.moves_between(square, np.array([0]), np.array([16]), "first")
+        with self.assertRaisesRegex(ValueError, "one of"):
+            pointtrack.moves_between(square, np.array([0]), np.array([8]), "middle")
+        none = np.array([], dtype=int)
+        self.assertEqual(pointtrack.moves_between(square, none, none).shape, (0, 4, 2))
+
+    def test_the_perfect_codes_are_those_of_the_reference_command_fitted_on_the_same_rows(self):
+        videos, squares = _steady_tracks(n_videos=10, jitter=0.4)
+        fold_of = pointtrack.fold_of([name for name, _ in videos])
+        made = None
+        for kind in pointtrack.REFERENCES:
+            rows, names, _ = pointtrack.reference_rows(videos, squares, kind)
+            fold = np.array([fold_of[names[v]] for v in rows["video"]])
+            _, expected = pointtrack.analyse(rows, fold, n_boot=2)
+            if made is None:
+                of = [rows["video"] == v for v in range(len(names))]
+                moved = np.concatenate(
+                    [
+                        pointtrack.moves_between(squares[name], rows["point"][of[v]], rows["frame"][of[v]])
+                        for v, name in enumerate(names)
+                    ]
+                )
+                made = pointtrack.reference_predictions(moved, rows["dx"], rows["dy"], fold)
+            self.assertEqual(made[kind].shape, expected.shape)
+            np.testing.assert_allclose(made[kind], expected, atol=1e-5)
+        self.assertEqual(sorted(made), sorted(pointtrack.REFERENCES))
+        self.assertGreater(float(np.abs(made["displacement"][:, 3, 0] - made["rescaled"][:, 3, 0]).mean()), 1.0)
+        with self.assertRaisesRegex(ValueError, "moves"):
+            pointtrack.reference_predictions(moved[:, :3], rows["dx"], rows["dy"], fold)
+        with self.assertRaisesRegex(ValueError, "moves"):
+            pointtrack.reference_predictions(moved, rows["dx"], rows["dy"], fold[:-1])
+
+    def test_on_uneven_tracks_a_perfect_code_is_read_as_itself_only_against_the_perfect_codes(self):
+        rows, moved, fold = _uneven()
+        references = pointtrack.reference_predictions(moved, rows["dx"], rows["dy"], fold)
+        for share in (1.0, 0.0):
+            arrays, _ = _saved(_coded(rows, moved, share), fold)
+            # against an even speed: the parts are cut by the move over 6 frames, and among points that moved
+            # little in 6 the move in 1 is more than a sixth of it
+            plain = pointtrack.by_distance(arrays, n_boot=20)
+            self.assertEqual(plain["read_against"], "an even speed")
+            parts = plain["pairs"]["6"]["parts"]
+            self.assertTrue(all(part["read"] for part in parts))
+            self.assertGreater(parts[-1]["place"]["1-2"]["value"] - parts[0]["place"]["1-2"]["value"], 0.15)
+            ends = plain["pairs"]["6"]["same_pair_other_move"]["1-2"]["fastest_less_slowest"]
+            self.assertGreater(ends["low"], 0.1)  # a finding that is none
+            # against the two perfect codes on the same rows
+            found = pointtrack.by_distance(arrays, n_boot=20, references=references)
+            self.assertEqual(found["read_against"], "two perfect codes read off the tracks")
+            self.assertEqual(set(found["pairs"]), {"1", "2", "4", "6"})
+            for fitted, entry in found["pairs"].items():
+                self.assertEqual(entry["folds_left_out"], [])
+                self.assertEqual(entry["rows"], len(fold))
+                for name in ("all", *self.STEPS):
+                    said = f"{share} {fitted} {name}"
+                    self.assertAlmostEqual(entry["place"][name]["value"], share, delta=0.03, msg=said)
+                for part in entry["parts"]:
+                    self.assertTrue(part["read"])
+                    for name in ("all", *self.STEPS):
+                        said = f"{share} {fitted} {name}"
+                        self.assertAlmostEqual(part["place"][name]["value"], share, delta=0.03, msg=said)
+                    for value in part["longer_gap"].values():
+                        self.assertAlmostEqual(value["value"], 0.0, delta=0.03)
+                for name in self.STEPS:
+                    other = entry["same_pair_other_move"][name]
+                    for d in (*other["neighbours"], other["fastest_less_slowest"]):
+                        self.assertAlmostEqual(d["value"], 0.0, delta=0.03, msg=f"{share} {fitted} {name}")
+                for d in entry["same_move_other_pair"]:
+                    self.assertAlmostEqual(d["value"], 0.0, delta=0.03)
+            # how far the perfect codes themselves are from 1 and 0, part by part: what was taken off
+            raw = [part["raw"] for part in found["pairs"]["6"]["parts"]]
+            self.assertGreater(raw[-1]["displacement"]["1-2"] - raw[0]["displacement"]["1-2"], 0.15)
+            for part in raw:  # at the pair of the label the two are one octave per octave apart, row by row
+                for name in ("all", *self.STEPS):
+                    self.assertAlmostEqual(part["displacement"][name] - part["rescaled"][name], 1.0, delta=1e-3)
+
+    def test_a_token_that_answers_by_looks_shows_what_the_distance_code_beside_a_difference_says(self):
+        """A token that holds the label itself whatever pair it is shown: its
+        answer does not change with the pair.  It is not between the two
+        perfect codes, and where the points do not move evenly its place
+        differs from part to part with nothing in it going by the point."""
+        rows, moved, fold = _uneven()
+        references = pointtrack.reference_predictions(moved, rows["dx"], rows["dy"], fold)
+        looks = _coded(rows, moved, 1.0)
+        looks["x"] = {pair: looks["x"][6] for pair in pointtrack.PAIR_FRAMES}
+        arrays, _ = _saved(looks, fold)
+        found = pointtrack.by_distance(arrays, n_boot=20, references=references)
+        self.assertAlmostEqual(found["pairs"]["6"]["perfect_codes"]["sensitivity"]["displacement"], 1.0, delta=0.01)
+        for fitted, entry in found["pairs"].items():
+            for part in entry["parts"]:
+                for name in ("all", *self.STEPS):
+                    self.assertAlmostEqual(part["raw"]["model"][name], 0.0, places=6)  # the pair changes nothing
+                for key, value in part["longer_gap"].items():
+                    self.assertAlmostEqual(value["value"], -value["distance_code"], places=5, msg=f"{fitted} {key}")
+            for name in ("all", *self.STEPS):
+                other = entry["same_pair_other_move"][name]
+                for d in (*other["neighbours"], other["fastest_less_slowest"]):
+                    self.assertAlmostEqual(d["value"], -d["distance_code"], places=5, msg=f"{fitted} {name}")
+            for d in entry["same_move_other_pair"]:
+                self.assertAlmostEqual(d["value"], -d["distance_code"], places=5)
+        entry = found["pairs"]["6"]  # at the pair of the label the two perfect codes are 1 apart on every row
+        for part in entry["parts"]:
+            for name in ("all", *self.STEPS):
+                self.assertAlmostEqual(part["place"][name]["value"], 1.0 - part["raw"]["displacement"][name], places=4)
+        ends = entry["same_pair_other_move"]["1-2"]["fastest_less_slowest"]
+        self.assertLess(ends["high"], -0.1)  # a difference between the parts, and none in the token
+        self.assertGreater(ends["distance_code"], 0.1)
+        slowest, fastest = entry["parts"][0], entry["parts"][-1]
+        self.assertGreater(slowest["place"]["1-2"]["value"], 0.05)
+        self.assertLess(fastest["place"]["1-2"]["value"], -0.05)
+        # the two perfect codes themselves: the distance code's difference beside theirs, which is 0
+        arrays, _ = _saved(_coded(rows, moved, 1.0), fold)
+        entry = pointtrack.by_distance(arrays, n_boot=20, references=references)["pairs"]["6"]
+        ends = entry["same_pair_other_move"]["1-2"]["fastest_less_slowest"]
+        self.assertAlmostEqual(ends["value"], 0.0, places=5)
+        self.assertGreater(ends["distance_code"], 0.1)
+        self.assertAlmostEqual(
+            ends["distance_code"],
+            pointtrack._difference(
+                arrays["alone_prediction"][:, 3, 1].astype(np.float64) - arrays["alone_prediction"][:, 3, 0],
+                np.hypot(rows["dx"], rows["dy"]) >= 32, np.hypot(rows["dx"], rows["dy"]) < 4,
+                rows["video"], fold, 2, 0,
+            )["value"],
+            delta=0.005,
+        )  # fmt: skip
+
+    def test_a_noisy_code_part_way_between_the_two_is_read_at_its_share_in_every_part(self):
+        rows, moved, fold = _uneven()
+        references = pointtrack.reference_predictions(moved, rows["dx"], rows["dy"], fold)
+        arrays, _ = _saved(_coded(rows, moved, 0.3, noise=0.4), fold)
+        found = pointtrack.by_distance(arrays, n_boot=50, references=references)
+        for fitted in ("2", "4", "6"):
+            entry = found["pairs"][fitted]
+            self.assertLess(entry["sensitivity"]["value"], 0.95)  # a noisy readout
+            own = entry["perfect_codes"]["sensitivity"]  # the perfect codes follow the label more than it does
+            self.assertGreater(own["displacement"], entry["sensitivity"]["value"] + 0.03)
+            self.assertAlmostEqual(own["displacement"], own["rescaled"], places=5)  # one readout but for a shift
+            self.assertAlmostEqual(entry["place"]["all"]["value"], 0.3, delta=0.04, msg=fitted)
+            for part in entry["parts"]:
+                self.assertAlmostEqual(part["place"]["all"]["value"], 0.3, delta=0.08, msg=fitted)
+                for name in self.STEPS:
+                    here = part["place"][name]
+                    self.assertAlmostEqual(here["value"], 0.3, delta=0.15, msg=f"{fitted} {name}")
+                    self.assertLess(here["low"], 0.3 + 0.05)
+                    self.assertGreater(here["high"], 0.3 - 0.05)
+            ends = entry["same_pair_other_move"]["all"]["fastest_less_slowest"]
+            self.assertAlmostEqual(ends["value"], 0.0, delta=0.08)
+
+    def test_a_plain_code_of_the_distance_or_of_the_speed_is_the_same_in_every_part(self):
+        for expected in (1.0, 0.0):
+            found, analysed, _ = self._found(lambda length, pair: np.log2(length) + expected * np.log2(pair / 6.0))
+            self.assertEqual(set(found["pairs"]), {"1", "2", "4", "6"})
+            self.assertEqual(found["edges_px"], [4.0, 8.0, 16.0, 32.0])
+            self.assertEqual(found["steps"], [[1, 2], [2, 4], [4, 6]])
+            self.assertEqual((found["min_rows"], found["min_videos"]), (300, 20))
+            for fitted, entry in found["pairs"].items():
+                self.assertEqual((entry["rows"], entry["scored"]), (2000, 2000))
+                self.assertTrue(entry["readable"])
+                # the readout on all its rows is the one `analyse` reports, intervals and all
+                for key in ("slope", "sensitivity", "share"):
+                    for number in ("value", "low", "high", "groups"):
+                        self.assertAlmostEqual(
+                            entry["whole"]["all"][key][number], analysed["readout"][fitted][key][number], places=6
+                        )  # the answers are saved to seven figures
+                self.assertEqual(entry["perfect_codes"], {"sensitivity": {}, "apart_by_fold": {}})
+                self.assertEqual(entry["folds_left_out"], [])
+                self.assertEqual([part["rows"] for part in entry["parts"]], [400] * 5)
+                if expected and fitted == "6":  # a part of just as many rows as are asked is read; one fewer, not
+                    for asked, read in ((400, True), (401, False)):
+                        with mock.patch.object(pointtrack, "DISTANCE_ROWS", asked):
+                            parts = self._found(lambda length, pair: np.log2(length))[0]["pairs"]["6"]["parts"]
+                        self.assertEqual([part["read"] for part in parts], [read] * 5)
+                    with mock.patch.object(pointtrack, "DISTANCE_VIDEOS", 21):
+                        parts = self._found(lambda length, pair: np.log2(length))[0]["pairs"]["6"]["parts"]
+                    self.assertEqual([part["read"] for part in parts], [False] * 5)
+                self.assertEqual([part["from_px"] for part in entry["parts"]], [0.0, 4.0, 8.0, 16.0, 32.0])
+                self.assertEqual([part["to_px"] for part in entry["parts"]], [4.0, 8.0, 16.0, 32.0, None])
+                for name in ("all", *self.STEPS):
+                    self.assertAlmostEqual(entry["place"][name]["value"], expected, delta=0.01)
+                for part in entry["parts"]:
+                    self.assertTrue(part["read"])
+                    self.assertEqual(part["videos"], 20)
+                    self.assertEqual(sorted(part["raw"]), ["model"])
+                    for name in ("all", *self.STEPS):
+                        here = part["place"][name]
+                        self.assertAlmostEqual(here["value"], expected, delta=0.01, msg=f"{expected} {fitted} {name}")
+                        self.assertAlmostEqual(part["raw"]["model"][name], here["value"], places=9)
+                        self.assertLessEqual(here["low"], here["value"] + 1e-9)
+                        self.assertGreaterEqual(here["high"], here["value"] - 1e-9)
+                    self.assertEqual(sorted(part["longer_gap"]), ["2-4 less 1-2", "4-6 less 2-4"])
+                    for value in part["longer_gap"].values():
+                        self.assertAlmostEqual(value["value"], 0.0, delta=1e-4)
+                        self.assertNotIn("distance_code", value)  # no perfect codes were given
+                for name in ("all", *self.STEPS):
+                    other = entry["same_pair_other_move"][name]
+                    ends = other["fastest_less_slowest"]
+                    near = [(d["faster"], d["slower"]) for d in other["neighbours"]]
+                    self.assertEqual(near, [(1, 0), (2, 1), (3, 2), (4, 3)])
+                    self.assertEqual((ends["faster"], ends["slower"]), (4, 0))
+                    self.assertAlmostEqual(ends["octaves_apart"], 4.0, places=6)
+                    for d in other["neighbours"]:
+                        self.assertAlmostEqual(d["octaves_apart"], 1.0, places=6)
+                    for d in (*other["neighbours"], ends):
+                        self.assertAlmostEqual(d["value"], 0.0, delta=1e-4)
+                        self.assertNotIn("distance_code", d)
+                self.assertEqual(
+                    [(d["longer_pair_part"], d["shorter_pair_part"]) for d in entry["same_move_other_pair"]],
+                    [(b, b + 1) for b in range(4)],
+                )
+                for d in entry["same_move_other_pair"]:  # the same everywhere: neither is told from the other
+                    self.assertAlmostEqual(d["value"], 0.0, delta=1e-4)
+
+    def test_a_place_that_goes_by_the_pair_alone_shows_as_such(self):
+        """The answer gains an octave from 1 to 2 frames, half of one from 2 to
+        4 and nothing from 4 to 6, however far the point moves."""
+        gain = {1: 0.0, 2: 1.0, 4: 1.5, 6: 1.5}
+        found, _, _ = self._found(lambda length, pair: np.log2(length) + gain[int(pair)])
+        for fitted, entry in found["pairs"].items():
+            for name, expected in (("1-2", 1.0), ("2-4", 0.5), ("4-6", 0.0)):  # over all its rows, step by step
+                self.assertAlmostEqual(entry["place"][name]["value"], expected, delta=0.01)
+            self.assertTrue(0.3 < entry["place"]["all"]["value"] < 0.9)
+            for part in entry["parts"]:
+                self.assertAlmostEqual(part["place"]["1-2"]["value"], 1.0, delta=0.01)
+                self.assertAlmostEqual(part["place"]["2-4"]["value"], 0.5, delta=0.01)
+                self.assertAlmostEqual(part["place"]["4-6"]["value"], 0.0, delta=0.01)
+                self.assertAlmostEqual(part["steps"]["2-4"]["slope"]["value"], 0.5, delta=0.01)
+                # the same points, a longer gap
+                self.assertAlmostEqual(part["longer_gap"]["2-4 less 1-2"]["value"], -0.5, delta=0.01)
+                self.assertAlmostEqual(part["longer_gap"]["4-6 less 2-4"]["value"], -0.5, delta=0.01)
+                self.assertLess(part["longer_gap"]["2-4 less 1-2"]["high"], -0.4)
+            for name in self.STEPS:
+                for d in entry["same_pair_other_move"][name]["neighbours"]:
+                    self.assertAlmostEqual(d["value"], 0.0, delta=1e-4, msg=f"{fitted} {name}")
+            self.assertEqual(len(entry["same_move_other_pair"]), 4)
+            for d in entry["same_move_other_pair"]:  # 2 to 4 frames less 1 to 2 frames
+                self.assertAlmostEqual(d["value"], -0.5, delta=0.01)
+                self.assertLess(d["high"], -0.4)
+
+    def test_a_place_that_goes_by_the_point_alone_shows_as_such(self):
+        """A speed for points that move under 8 px in 0.25 s and a distance
+        for the others, at every pair alike."""
+
+        def report(length, pair):
+            return np.log2(length) + (length >= 8.0) * np.log2(pair / 6.0)
+
+        entry = self._found(report)[0]["pairs"]["6"]  # its own pair is answered exactly
+        for part, expected in zip(entry["parts"], (0.0, 0.0, 1.0, 1.0, 1.0)):
+            for name in ("all", *self.STEPS):
+                self.assertAlmostEqual(part["place"][name]["value"], expected, delta=0.01)
+            for value in part["longer_gap"].values():  # the same points: nothing
+                self.assertAlmostEqual(value["value"], 0.0, delta=1e-4)
+                self.assertAlmostEqual(value["high"] - value["low"], 0.0, delta=1e-4)
+        for name in self.STEPS:
+            other = entry["same_pair_other_move"][name]
+            self.assertEqual([round(d["value"], 2) for d in other["neighbours"]], [0.0, 1.0, 0.0, 0.0])
+            self.assertAlmostEqual(other["fastest_less_slowest"]["value"], 1.0, delta=0.01)
+        # "the same move shown" is the longer gap less the other points: it is not 0, and adds nothing to the two
+        self.assertEqual([round(d["value"], 2) for d in entry["same_move_other_pair"]], [0.0, -1.0, 0.0, 0.0])
+
+    def test_a_place_that_goes_by_the_move_shown_alone_shows_as_such(self):
+        """A distance while the point is shown to move under 4 px between the
+        two frames, a speed over that."""
+
+        def report(length, pair):
+            return np.log2(length) + np.minimum(np.log2(length * pair / 6.0), 2.0) - 2.0
+
+        found, _, _ = self._found(report)
+        for fitted, entry in found["pairs"].items():
+            slowest, fastest = entry["parts"][0], entry["parts"][-1]
+            for name in self.STEPS:  # the slowest part is shown under 4 px at every pair, the fastest over it
+                self.assertGreater(slowest["place"][name]["value"], 0.4, msg=f"{fitted} {name}")
+                self.assertAlmostEqual(fastest["place"][name]["value"], 0.0, delta=1e-4)
+                ends = entry["same_pair_other_move"][name]["fastest_less_slowest"]
+                self.assertLess(ends["value"], -0.4)
+                self.assertLess(ends["high"], 0.0)
+            self.assertEqual(len(entry["same_move_other_pair"]), 4)
+            for d in entry["same_move_other_pair"]:
+                # a part from 2 to 4 frames and the part at twice the length from 1 to 2: the same moves shown
+                self.assertAlmostEqual(d["value"], 0.0, delta=1e-4, msg=fitted)
+                self.assertAlmostEqual(d["low"], 0.0, delta=1e-4)
+                self.assertAlmostEqual(d["high"], 0.0, delta=1e-4)
+            near = [d["value"] for d in entry["same_pair_other_move"]["1-2"]["neighbours"]]
+            self.assertLess(min(near), -0.2)  # where the 4 px fall between two parts, they differ
+            gaps = [part["longer_gap"]["2-4 less 1-2"]["value"] for part in entry["parts"]]
+            self.assertLess(min(gaps), -0.2)  # and so does a longer gap for the same points
+
+    def test_a_place_that_differs_with_the_move_at_one_step_shows_at_that_step_only(self):
+        """Points that move 8 px or more are answered an octave short at 1
+        frame apart, and at no other pair; the others never."""
+
+        def report(length, pair):
+            return np.log2(length) - (length >= 8.0) * (pair == 1)
+
+        found, _, _ = self._found(report)
+        for fitted in ("2", "4", "6"):  # their own pairs are answered exactly
+            entry = found["pairs"][fitted]
+            first = entry["same_pair_other_move"]["1-2"]
+            self.assertEqual([round(d["value"], 2) for d in first["neighbours"]], [0.0, 1.0, 0.0, 0.0])
+            self.assertAlmostEqual(first["fastest_less_slowest"]["value"], 1.0, delta=0.01)
+            self.assertGreater(first["fastest_less_slowest"]["low"], 0.9)
+            for name in ("2-4", "4-6"):
+                other = entry["same_pair_other_move"][name]
+                for d in (*other["neighbours"], other["fastest_less_slowest"]):
+                    self.assertAlmostEqual(d["value"], 0.0, delta=1e-4, msg=f"{fitted} {name}")
+            whole = entry["same_pair_other_move"]["all"]["fastest_less_slowest"]["value"]
+            self.assertTrue(0.05 < whole < 0.95)  # over every pair: some of it
+            # a part from 2 to 4 frames (never short) less the next from 1 to 2 (short from 8 px on)
+            self.assertEqual([round(d["value"], 2) for d in entry["same_move_other_pair"]], [0.0, -1.0, -1.0, -1.0])
+            for part, short in zip(entry["parts"], (0.0, 0.0, 1.0, 1.0, 1.0)):
+                self.assertAlmostEqual(part["place"]["1-2"]["value"], short, delta=0.01)
+                self.assertAlmostEqual(part["steps"]["1-2"]["slope"]["value"], short, delta=0.01)
+                self.assertAlmostEqual(part["steps"]["2-4"]["slope"]["value"], 0.0, delta=0.01)
+                self.assertAlmostEqual(part["longer_gap"]["2-4 less 1-2"]["value"], -short, delta=0.01)
+                self.assertAlmostEqual(part["longer_gap"]["4-6 less 2-4"]["value"], 0.0, delta=0.01)
+
+    def test_the_numbers_of_a_part_are_those_of_its_rows(self):
+        rows, fold = _rows(np.random.default_rng(3).uniform(0.0, 1.0, 1200), noise=0.4)
+        arrays, _ = _saved(rows, fold)
+        on_edge = np.array([4.0, 8.0, 16.0, 32.0] * 6)  # a label on an edge is of the part that begins there
+        arrays["alone_dx"], arrays["alone_dy"] = arrays["alone_dx"].copy(), arrays["alone_dy"].copy()
+        along = np.arange(24) % 2
+        arrays["alone_dx"][:24], arrays["alone_dy"][:24] = on_edge * along, on_edge * (1 - along)
+        with mock.patch.object(pointtrack, "DISTANCE_ROWS", 30), mock.patch.object(pointtrack, "DISTANCE_VIDEOS", 2):
+            found = pointtrack.by_distance(arrays, n_boot=30, patch=14.0)
+        self.assertEqual(int((np.hypot(arrays["alone_dx"], arrays["alone_dy"]) == 8.0).sum()), 6)
+        self.assertEqual(found["patch_px"], 14.0)
+        self.assertEqual((found["min_rows"], found["min_videos"]), (30, 2))
+        length = np.hypot(arrays["alone_dx"], arrays["alone_dy"])
+        target = np.log2(length)
+        at = list(pointtrack.PAIR_FRAMES)
+        for q, (fitted, entry) in enumerate(found["pairs"].items()):
+            answer = arrays["alone_prediction"][:, q].astype(np.float64)
+            # the sensitivity of the readout: least squares of its answer on the label, within folds
+            together = variance = 0.0
+            for k in np.unique(fold):
+                centred = target[fold == k] - target[fold == k].mean()
+                together += (centred * answer[fold == k, q]).sum()
+                variance += (centred**2).sum()
+            gain = together / variance
+            self.assertAlmostEqual(entry["sensitivity"]["value"], gain, places=6)
+            self.assertLess(gain, 0.97)  # a noisy readout
+            octaves = np.log2(np.array(at, dtype=np.float64))
+            centred = octaves - octaves.mean()
+            every = (answer * centred).sum(axis=1) / (centred**2).sum()  # per row, least squares over every pair
+            self.assertAlmostEqual(entry["place"]["all"]["value"], float((every / gain).mean()), places=5)
+            for part in entry["parts"]:
+                low, high = part["from_px"], np.inf if part["to_px"] is None else part["to_px"]
+                here = (length >= low) & (length < high)
+                self.assertEqual(part["rows"], int(here.sum()))
+                self.assertEqual(part["videos"], len(np.unique(arrays["alone_video"][here])))
+                self.assertAlmostEqual(part["median_move_px"], float(np.median(length[here])), places=6)
+                self.assertAlmostEqual(part["mean_log2_move"], float(target[here].mean()), places=6)
+                moved = {}
+                for (first, second), name in zip(((1, 2), (2, 4), (4, 6)), self.STEPS):
+                    shown = float(np.median(length[here])) * np.sqrt(first * second) / 6.0
+                    self.assertAlmostEqual(part["shown"][name]["px"], shown, places=6)
+                    self.assertAlmostEqual(part["shown"][name]["patches"], shown / 14.0, places=6)
+                    # between two pairs: how far the answer moves, per octave of the pair
+                    moved[name] = (answer[:, at.index(second)] - answer[:, at.index(first)]) / np.log2(second / first)
+                    mean = float(moved[name][here].mean())
+                    self.assertAlmostEqual(part["steps"][name]["slope"]["value"], mean, places=5)
+                    self.assertAlmostEqual(part["place"][name]["value"], mean / gain, places=5)
+                    self.assertAlmostEqual(part["raw"]["model"][name], part["place"][name]["value"], places=9)
+                for later, before in (("2-4", "1-2"), ("4-6", "2-4")):
+                    gap = float(((moved[later] - moved[before]) / gain)[here].mean())
+                    self.assertAlmostEqual(part["longer_gap"][f"{later} less {before}"]["value"], gap, places=5)
+                self.assertAlmostEqual(part["all"]["slope"]["value"], float(every[here].mean()), places=5)
+                self.assertAlmostEqual(part["place"]["all"]["value"], float((every / gain)[here].mean()), places=5)
+                whole = entry["whole"]["all"]["slope"]["value"]
+                self.assertNotAlmostEqual(part["all"]["slope"]["value"], whole, places=3)
+            self.assertEqual(sum(part["rows"] for part in entry["parts"]), entry["rows"])
+            near = entry["same_pair_other_move"]["2-4"]["neighbours"]
+            centres = [part["mean_log2_move"] for part in entry["parts"]]
+            ends = entry["same_pair_other_move"]["2-4"]["fastest_less_slowest"]
+            for d in (*near, ends):
+                self.assertAlmostEqual(d["octaves_apart"], centres[d["faster"]] - centres[d["slower"]], places=6)
+            for d in entry["same_move_other_pair"]:
+                apart = centres[d["shorter_pair_part"]] - centres[d["longer_pair_part"]]
+                self.assertAlmostEqual(d["octaves_apart"], apart, places=6)
+
+    def test_a_part_of_few_rows_or_of_few_videos_is_given_and_not_read(self):
+        rows, fold = _rows("displacement", noise=0.3)
+        arrays, _ = _saved(rows, fold)
+        length = np.hypot(arrays["alone_dx"], arrays["alone_dy"])
+        bounds = list(zip((0, 4, 8, 16, 32), (4, 8, 16, 32, 1e9)))
+        counts = [int(((length >= low) & (length < high)).sum()) for low, high in bounds]
+        videos = [len(np.unique(arrays["alone_video"][(length >= low) & (length < high)])) for low, high in bounds]
+        any_fold = mock.patch.object(pointtrack, "DISTANCE_FOLD_VIDEOS", 0)
+        any_fold.start()
+        self.addCleanup(any_fold.stop)
+        with mock.patch.object(pointtrack, "DISTANCE_VIDEOS", 2):
+            found = pointtrack.by_distance(arrays, n_boot=20)
+        entry = found["pairs"]["6"]
+        self.assertEqual([part["rows"] for part in entry["parts"]], counts)
+        read = [b for b, count in enumerate(counts) if count >= 300]
+        self.assertTrue(0 < len(read) < 5)  # the test is of both kinds
+        self.assertEqual([b for b, part in enumerate(entry["parts"]) if part["read"]], read)
+        for name in ("all", *self.STEPS):
+            other = entry["same_pair_other_move"][name]
+            wanted = [(b + 1, b) for b in range(4) if b in read and b + 1 in read]
+            self.assertEqual([(d["faster"], d["slower"]) for d in other["neighbours"]], wanted)
+            if len(read) > 1:
+                ends = other["fastest_less_slowest"]
+                self.assertEqual((ends["faster"], ends["slower"]), (read[-1], read[0]))
+            else:
+                self.assertIsNone(other["fastest_less_slowest"])
+        self.assertEqual(
+            [(d["longer_pair_part"], d["shorter_pair_part"]) for d in entry["same_move_other_pair"]],
+            [(b, b + 1) for b in range(4) if b in read and b + 1 in read],
+        )
+        text = pointtrack.format_by_distance(found)
+        self.assertEqual(text.count("(too few rows or videos: not read, its numbers are in the file)"), 5 - len(read))
+        self.assertEqual(text.count("\n          place: "), len(read))  # of a part that is not read, no place is said
+        # rows enough, from too few videos: the intervals resample videos
+        with mock.patch.object(pointtrack, "DISTANCE_ROWS", 30), mock.patch.object(pointtrack, "DISTANCE_VIDEOS", 13):
+            few = pointtrack.by_distance(arrays, n_boot=20)["pairs"]["6"]
+        by_videos = [b for b in range(5) if counts[b] >= 30 and videos[b] >= 13]
+        self.assertTrue(0 < len(by_videos) < sum(count >= 30 for count in counts))
+        self.assertEqual([b for b, part in enumerate(few["parts"]) if part["read"]], by_videos)
+        with mock.patch.object(pointtrack, "DISTANCE_ROWS", 30):  # and as it is set: 20 videos
+            parts = pointtrack.by_distance(arrays, n_boot=20)["pairs"]["6"]["parts"]
+            self.assertEqual(
+                [b for b, part in enumerate(parts) if part["read"]],
+                [b for b in range(5) if counts[b] >= 30 and videos[b] >= 20],
+            )
+        # a part with no row in it
+        with mock.patch.object(pointtrack, "DISTANCE_VIDEOS", 2):
+            empty = pointtrack.by_distance(arrays, edges=(1000.0,), n_boot=20)["pairs"]["6"]
+        self.assertEqual([part["rows"] for part in empty["parts"]], [1200, 0])
+        self.assertEqual(empty["same_pair_other_move"]["all"], {"neighbours": [], "fastest_less_slowest": None})
+        self.assertEqual(empty["same_move_other_pair"], [])
+        text = pointtrack.format_by_distance({**found, "pairs": {"6": empty}})
+        self.assertIn("the same move shown, twice the time: n/a", text)
+        self.assertIn("1000 px and over: no rows", text)
+        self.assertIn("under 1000 px: 1200 rows", text)
+
+    def test_rows_and_folds_that_cannot_be_read_are_left_out(self):
+        rows, fold = _rows(np.random.default_rng(5).uniform(0.0, 1.0, 1200), noise=0.4)
+        arrays, _ = _saved(rows, fold)
+        gone = (np.arange(1200) % 7 == 0) | (arrays["alone_video"] == 3)
+        holed = dict(arrays)
+        holed["alone_prediction"] = arrays["alone_prediction"].copy()
+        holed["alone_prediction"][gone] = np.nan
+        fewer = {key: value[~gone] for key, value in arrays.items()}
+        with mock.patch.object(pointtrack, "DISTANCE_ROWS", 30), mock.patch.object(pointtrack, "DISTANCE_VIDEOS", 2):
+            first = pointtrack.by_distance(holed, n_boot=20)
+            second = pointtrack.by_distance(fewer, n_boot=20)
+        self.assertEqual(first["pairs"]["6"]["rows"], int((~gone).sum()))
+        self.assertLess(first["pairs"]["6"]["rows"], 1200)
+        first, second = (json.dumps(run.without_nan(found), sort_keys=True) for found in (first, second))
+        self.assertEqual(first, second)
+        # one pair of one readout not scored on a row: the row is out of that readout and in the others
+        one = dict(arrays)
+        one["alone_prediction"] = arrays["alone_prediction"].copy()
+        one["alone_prediction"][:50, 1, 2] = np.nan
+        found = pointtrack.by_distance(one, n_boot=20)
+        self.assertEqual([found["pairs"][pair]["rows"] for pair in "1246"], [1200, 1150, 1200, 1200])
+        # the same when it is a perfect code that is not scored on a row
+        octaves = np.log2(np.array(pointtrack.PAIR_FRAMES) / 6.0)
+        both = {kind: arrays["alone_prediction"].copy() for kind in pointtrack.REFERENCES}
+        both["rescaled"] = both["rescaled"] - octaves[None, None, :]
+        both["displacement"][:40, 3, 0] = np.nan
+        found = pointtrack.by_distance(arrays, n_boot=20, references=both)
+        self.assertEqual([found["pairs"][pair]["rows"] for pair in "1246"], [1200, 1200, 1200, 1160])
+        # a fold in which the two perfect codes are one code: no place between them there, and it is said
+        both = {kind: arrays["alone_prediction"].copy() for kind in pointtrack.REFERENCES}
+        both["rescaled"][fold != 2] = both["rescaled"][fold != 2] - octaves[None, None, :]
+        found = pointtrack.by_distance(arrays, n_boot=20, references=both)
+        for fitted, entry in found["pairs"].items():
+            self.assertEqual(entry["folds_left_out"], [2])
+            self.assertEqual((entry["rows"], entry["scored"]), (int((fold != 2).sum()), 1200))
+            self.assertEqual(sum(part["rows"] for part in entry["parts"]), entry["rows"])
+            apart = entry["perfect_codes"]["apart_by_fold"]
+            self.assertEqual(sorted(apart), ["0", "1", "2", "3", "4"])
+            self.assertAlmostEqual(apart["2"], 0.0, places=6)
+            gain = entry["perfect_codes"]["sensitivity"]
+            self.assertAlmostEqual(gain["displacement"], entry["sensitivity"]["value"], places=6)
+            for k in "0134":  # a shift of an octave per octave of the pair, over the sensitivity
+                self.assertAlmostEqual(apart[k], 1.0 / gain["displacement"], places=4)
+            self.assertAlmostEqual(entry["place"]["all"]["value"], 1.0, places=4)  # the model is the code of distance
+        self.assertIn("folds left out: [2]", pointtrack.format_by_distance(found))
+
+    def _asked(self, place, noise=0.4, seen=None, n_videos=60, looks=0.0, seed=3):
+        """The readout fitted at 6 frames of a token whose place at each step is `place` (label in octaves, octaves of
+        the move shown at the step, the rows) on uneven tracks, through `seen` (what its features make of its code)."""
+        rows, moved, fold = _uneven(n_videos=n_videos)
+        references = pointtrack.reference_predictions(moved, rows["dx"], rows["dy"], fold)
+        pairs = np.array(pointtrack.PAIR_FRAMES, dtype=np.float64)
+        label = np.log2(np.hypot(rows["dx"], rows["dy"]))
+        far = np.log2(np.maximum(np.linalg.norm(moved, axis=2), 0.25))
+        speed, code = far + np.log2(6.0 / pairs), np.zeros((len(label), 4))
+        code[:, 3] = far[:, 3]
+        for j in (2, 1, 0):
+            gap = np.log2(pairs[j + 1] / pairs[j])
+            shown = label + np.log2(np.sqrt(pairs[j] * pairs[j + 1]) / 6.0)
+            share = place(label, shown, rows)
+            code[:, j] = code[:, j + 1] - share * gap - (speed[:, j + 1] - speed[:, j])
+        code = (1.0 - looks) * code + looks * label[:, None]
+        rng = np.random.default_rng(seed)
+        code = code + noise * rng.normal(size=code.shape)
+        told = (seen or (lambda z: z))(code)
+        rows["x"] = {pair: told[:, p, None].astype(np.float32) for p, pair in enumerate(pointtrack.PAIR_FRAMES)}
+        arrays, _ = _saved(rows, fold)
+        return pointtrack.by_distance(arrays, n_boot=200, references=references)["pairs"]["6"]
+
+    def _says(self, entry, least=0.05):
+        """What the rule of the protocol asks of a trend: this much per octave and 0 left out, at both ends of what
+        looks can do, as answered and straightened, and of one sign."""
+        out = {}
+        for key in ("by_point", "by_gap"):
+            found = [entry["trend"][form][end][key] for form in ("as_answered", "straightened")
+                     for end in ("no_looks", "all_looks")]  # fmt: skip
+            signs = {np.sign(d["value"]) for d in found}
+            out[key] = len(signs) == 1 and all(abs(d["value"]) >= least and d["low"] * d["high"] > 0 for d in found)
+        return out
+
+    def test_the_trends_say_what_the_place_goes_by(self):
+        for name, place, wanted in (
+            ("one share for every point", lambda label, shown, rows: 0.3, (0.0, 0.0)),
+            ("the point's own speed", lambda label, shown, rows: 0.3 - 0.1 * (label - 4.0), (-0.1, 0.0)),
+            ("the move shown", lambda label, shown, rows: 0.3 - 0.1 * (shown - 3.0), (-0.1, -0.1)),
+            ("the gap", lambda label, shown, rows: 0.3 - 0.25 * (shown - label + 1.0), (0.0, -0.25)),
+        ):
+            entry = self._asked(place)
+            trend = entry["trend"]
+            self.assertEqual((trend["from_px"], trend["steps"], trend["read"]), (8.0, ["2-4", "4-6"], True))
+            for form in ("as_answered", "straightened"):
+                found = trend[form]["no_looks"]
+                self.assertAlmostEqual(found["by_point"]["value"], wanted[0], delta=0.03, msg=name)
+                self.assertAlmostEqual(found["by_gap"]["value"], wanted[1], delta=0.05, msg=name)
+                self.assertAlmostEqual(
+                    found["point_less_gap"]["value"], found["by_point"]["value"] - found["by_gap"]["value"], places=9
+                )
+            said = self._says(entry)
+            self.assertEqual((said["by_point"], said["by_gap"]), (wanted[0] != 0.0, wanted[1] != 0.0), name)
+            apart = trend["as_answered"]["no_looks"]["point_less_gap"]
+            self.assertEqual(apart["low"] <= 0.0 <= apart["high"], wanted[0] == wanted[1], name)  # else not the move
+
+    def test_a_token_that_is_part_looks_is_no_trend(self):
+        entry = self._asked(lambda label, shown, rows: 1.0, looks=0.5, noise=0.0)
+        found = entry["trend"]["as_answered"]
+        # over the parts from 8 px, and no others
+        longer = [part["rows"] for part in entry["parts"] if part["from_px"] >= 8.0]
+        self.assertEqual(entry["trend"]["rows"], sum(longer))
+        self.assertLess(entry["trend"]["rows"], entry["rows"])
+        # as it is, a longer gap raises its place; had it been looks altogether, that would be less than nothing
+        self.assertGreater(found["no_looks"]["by_gap"]["low"], 0.02)
+        self.assertLess(found["all_looks"]["by_gap"]["high"], -0.02)
+        self.assertEqual(self._says(entry), {"by_point": False, "by_gap": False})
+
+    def test_a_readout_that_bends_makes_no_trend_once_it_is_straightened(self):
+        def bent(code):
+            return 2.0 ** (0.3 * code)
+
+        entry = self._asked(lambda label, shown, rows: 0.3, seen=bent, noise=0.2)
+        self.assertGreater(entry["trend"]["as_answered"]["no_looks"]["by_point"]["low"], 0.05)  # a trend that is none
+        for end in ("no_looks", "all_looks"):
+            self.assertLess(abs(entry["trend"]["straightened"][end]["by_point"]["value"]), 0.03)
+        self.assertEqual(self._says(entry), {"by_point": False, "by_gap": False})
+        entry = self._asked(lambda label, shown, rows: 0.4 - 0.12 * (label - 4.0), seen=bent, noise=0.2)
+        self.assertLess(entry["trend"]["straightened"]["no_looks"]["by_point"]["high"], -0.05)  # one that is, is found
+
+    def test_a_mix_is_told_from_points_that_are_all_part_way(self):
+        def some(label, shown, rows):
+            return (np.random.default_rng(5).uniform(size=len(label)) < 0.3).astype(float)
+
+        for name, place, part_of in (
+            ("part way", lambda label, shown, rows: 0.3, 0.0),
+            ("a third of the points a distance", some, 1.0),
+            ("half the videos a distance", lambda label, shown, rows: (rows["video"] % 2).astype(float), 1.0),
+        ):
+            entry = self._asked(place)
+            mix = entry["mix"]
+            self.assertAlmostEqual(mix["if_wholly_mixed"], mix["mean_place"] * (1.0 - mix["mean_place"]), places=12)
+            self.assertGreater(mix["if_wholly_mixed"], 0.18)
+            self.assertAlmostEqual(mix["value"], part_of * mix["if_wholly_mixed"], delta=0.04, msg=name)
+            self.assertEqual(mix["low"] > 0.0, part_of > 0.0, name)
+            self.assertEqual(mix["groups"], entry["trend"]["videos"])
+            self.assertLess(abs(mix["distance_code"]), 0.03)
+            self.assertEqual(self._says(entry), {"by_point": False, "by_gap": False}, name)  # no trend says it
+
+    def _readings(self, point=0.0, gap=0.0, wide=0.01, looks=-0.1, straightened=None, mix=0.0, mean=0.3, place=1.0,
+                  read=True):  # fmt: skip
+        """What `by_distance` gives of a readout, made up: trends of so much an octave, the intervals `wide` to each
+        side, `looks` added to the trend by the gap at the other end."""
+
+        def of(point, gap):
+            def one(value):
+                return {"value": value, "low": value - wide, "high": value + wide}
+
+            return {
+                end: {"by_point": one(point), "by_gap": one(gap + more), "point_less_gap": one(point - gap - more)}
+                for end, more in (("no_looks", 0.0), ("all_looks", looks))
+            }
+
+        return {
+            "trend": {
+                "read": read, "as_answered": of(point, gap), "straightened": of(*(straightened or (point, gap))),
+                "place": {"straightened": {"value": place}},
+            },
+            "mix": {
+                "value": mix, "low": mix - 0.02, "high": mix + 0.02, "mean_place": mean,
+                "if_wholly_mixed": mean * (1.0 - mean), "distance_code": 0.0,
+            },
+        }  # fmt: skip
+
+    def test_the_rule_says_what_follows_and_no_more(self):
+        distances = [self._readings(), self._readings()]
+        for given, goes, by_point, by_gap in (
+            (dict(), "neither", "none", "none"),
+            (dict(point=0.049, wide=0.001), "neither", "none", "none"),  # under what is asked
+            (dict(point=0.08, wide=0.09), "neither", "none", "none"),  # 0 is not left out
+            (dict(point=0.12), "the point", "rises", "none"),  # 0.12 and 0.22 over the gap's
+            (dict(point=0.08), "the point or the move shown", "rises", "none"),  # apart by less than is asked
+            (dict(point=-0.22), "the point", "falls", "none"),
+            (dict(point=-0.18), "the point or the move shown", "falls", "none"),  # apart by 0.08 with looks added
+            (dict(gap=-0.25), "the gap", "none", "falls"),
+            (dict(gap=0.15), "not read", "none", "looks"),  # a part of looks makes a rising one
+            (dict(gap=0.25), "the gap", "none", "rises"),
+            (dict(point=-0.16, gap=-0.16, looks=-0.02), "the move shown", "falls", "falls"),
+            (dict(point=-0.08, gap=-0.3), "the point and the gap", "falls", "falls"),
+            (dict(point=0.1, gap=-0.3), "the point and the gap, opposite", "rises", "falls"),
+            (dict(point=0.1, straightened=(0.0, 0.0)), "not read", "bends", "none"),
+            (dict(point=0.0, straightened=(-0.1, 0.0)), "not read", "bends", "none"),
+            (dict(point=0.1, straightened=(-0.1, 0.0)), "not read", "bends", "none"),
+            (dict(point=0.1, gap=0.15), "the point or the move shown", "rises", "looks"),
+            (dict(gap=-0.25, point=0.1, straightened=(0.0, -0.25)), "the gap or the move shown", "bends", "falls"),
+            (dict(gap=0.25, straightened=(0.0, 0.15)), "not read", "none", "looks"),  # looks could make it in one form
+            # apart by 0.12, and their intervals do not say so
+            (dict(point=0.34, gap=0.22, looks=0.0, wide=0.13), "the move shown", "rises", "rises"),
+        ):
+            said = pointtrack.what_it_goes_by(self._readings(**given), distances)
+            self.assertEqual((said["goes_by"], said["by_point"], said["by_gap"]), (goes, by_point, by_gap), given)
+            self.assertEqual(said["as_it_is"], {"by_point": by_point, "by_gap": by_gap})  # the controls show nothing
+            self.assertEqual((said["mix"], said["controls"]), ("alike", 2))
+            self.assertNotIn("CONTROL", said["text"])
+        said = pointtrack.what_it_goes_by(self._readings(point=0.08))
+        self.assertIsNone(said["controls"])
+        self.assertIn("NO CONTROL: nothing to be concluded", said["text"])
+        self.assertNotIn("less_controls", said)
+        said = pointtrack.what_it_goes_by(self._readings(point=0.08), [self._readings()])
+        self.assertIn("ONE CONTROL: what was taken off may be its own", said["text"])
+
+    def test_the_rule_takes_off_what_a_control_shows(self):
+        # an error of the annotation, in both controls alike; it takes the distance code's own with it (`looks`)
+        controls = [self._readings(gap=-0.15, looks=0.03), self._readings(gap=-0.17, looks=0.03)]
+        for given, goes, by_gap, before in (
+            (dict(gap=-0.15), "neither", "none", "falls"),  # a token with no trend: what it shows is the annotation's
+            (dict(gap=-0.4), "the gap", "falls", "falls"),
+            (dict(gap=-0.24), "neither", "none", "falls"),  # 0.08 more than theirs, and 0.10 is asked
+            (dict(gap=0.15), "the gap", "rises", "rises"),
+            (dict(gap=0.0), "not read", "looks", "none"),  # 0.16 over theirs, and looks could make that
+            (dict(gap=-0.32, wide=0.17), "neither", "none", "falls"),  # -0.16, and not sure with the error of theirs
+        ):
+            said = pointtrack.what_it_goes_by(self._readings(**{"looks": 0.03, **given}), controls)
+            self.assertEqual((said["goes_by"], said["by_gap"]), (goes, by_gap), given)
+            self.assertEqual(said["as_it_is"]["by_gap"], before)
+            left = said["less_controls"]["by_gap"]["straightened"]["value"]
+            self.assertAlmostEqual(left, given["gap"] + 0.16, places=9)
+        # what the controls have is off the difference of the two trends too: 0.22 apart as read, 0.06 without theirs
+        said = pointtrack.what_it_goes_by(self._readings(point=0.12, gap=-0.10, looks=0.03), controls)
+        self.assertEqual((said["by_point"], said["by_gap"], said["apart"]), ("rises", "none", False))
+        self.assertEqual(said["goes_by"], "the point or the move shown")
+        said = pointtrack.what_it_goes_by(controls[0], controls)  # a control against the two: nothing of its own
+        self.assertEqual((said["goes_by"], said["by_gap"]), ("neither", "none"))
+        self.assertIn("; what it has by the gap the controls have too", said["text"])
+        # what the controls do not agree on is one model's own
+        for other, key, state in (
+            (dict(gap=-0.12), "by_gap", "controls differ"), (dict(gap=-0.09), "by_gap", "falls"),
+            (dict(point=0.06), "by_point", "controls differ"), (dict(point=0.04), "by_point", "none"),
+            (dict(gap=-0.12, straightened=(0.0, 0.0)), "by_gap", "controls differ"),  # in one form is enough
+            (dict(straightened=(0.0, -0.12)), "by_gap", "controls differ"),
+        ):  # fmt: skip
+            said = pointtrack.what_it_goes_by(self._readings(gap=-0.3), [self._readings(), self._readings(**other)])
+            self.assertEqual(said[key], state, other)
+            self.assertEqual("since the controls differ in theirs" in said["text"], state == "controls differ")
+        # they agree on each trend and not on the difference of the two, by which the two are told apart
+        near = [self._readings(point=-0.02, gap=0.045), self._readings(point=0.02, gap=-0.045)]
+        for controls_of_it, apart, goes in (
+            ([self._readings()] * 2, True, "the point"), (near, False, "the point or the move shown"),
+            ([self._readings(point=-0.02, gap=0.025), self._readings(point=0.02, gap=-0.025)], True, "the point"),
+        ):  # fmt: skip
+            said = pointtrack.what_it_goes_by(self._readings(point=0.3), controls_of_it)
+            self.assertEqual((said["by_point"], said["by_gap"]), ("rises", "none"))
+            self.assertEqual((said["apart"], said["goes_by"]), (apart, goes))
+        # each form of a trend less the same form of the controls'
+        bent = [self._readings(point=0.03, straightened=(0.0, 0.0)) for _ in range(2)]
+        said = pointtrack.what_it_goes_by(self._readings(point=0.1), bent)["less_controls"]["by_point"]
+        self.assertAlmostEqual(said["as_answered"]["value"], 0.07, places=9)
+        self.assertAlmostEqual(said["straightened"]["value"], 0.10, places=9)
+
+    def test_two_models_read_on_the_same_labels_are_resampled_alike(self):
+        rng = np.random.default_rng(0)
+        shared = 0.1 * rng.normal(size=400)  # what the videos drawn do to every model
+
+        def entry(value, own, of="labels"):
+            out = self._readings(gap=value, wide=0.2)
+            keys = ("by_point", "by_gap", "point_less_gap")
+            draws = {key: value + shared + own * rng.normal(size=400) for key in keys}
+            out["trend"]["draws"] = {form: {end: draws for end in ("no_looks", "all_looks")}
+                                     for form in ("as_answered", "straightened")}  # fmt: skip
+            out["trend"]["draws_of"] = (0, 400, of)
+            return out
+
+        controls = [entry(0.0, 0.01), entry(0.0, 0.01)]
+        value, low, high = pointtrack._less_controls(entry(-0.3, 0.01), "as_answered", "no_looks", "by_gap", controls)
+        self.assertAlmostEqual(value, -0.3, places=9)
+        self.assertLess(high - low, 0.08)  # the videos' part is taken off with the controls'
+        other = [entry(0.0, 0.01), entry(0.0, 0.01, of="other labels")]
+        _, low, high = pointtrack._less_controls(entry(-0.3, 0.01), "as_answered", "no_looks", "by_gap", other)
+        self.assertAlmostEqual(high - low, 2 * np.hypot(0.2, 0.2), places=9)  # not alike: as of separate things
+        # with all that can be is looks, nothing reads the move and nothing is taken off
+        end = pointtrack._less_controls(entry(-0.3, 0.01), "as_answered", "all_looks", "by_gap", controls)
+        np.testing.assert_allclose(end, (-0.4, -0.6, -0.2))
+        # through `by_distance`: a model less itself is nothing, to the last draw
+        rows, moved, fold = _uneven(n_videos=30)
+        references = pointtrack.reference_predictions(moved, rows["dx"], rows["dy"], fold)
+        arrays, _ = _saved(_coded(rows, moved, 0.7, noise=0.4), fold)
+        found = pointtrack.by_distance(arrays, n_boot=50, references=references, keep_draws=True)
+        one = found["pairs"]["6"]
+        nothing = pointtrack._less_controls(one, "straightened", "no_looks", "by_gap", [one, one])
+        self.assertEqual(nothing, (0.0, 0.0, 0.0))
+        plain = pointtrack.by_distance(arrays, n_boot=50, references=references)
+        self.assertEqual(json.dumps(pointtrack.without_draws(found)), json.dumps(plain))
+        fewer = {key: value[:-9] for key, value in arrays.items()}
+        fewer = pointtrack.by_distance(fewer, n_boot=50, keep_draws=True)["pairs"]["6"]
+        self.assertNotEqual(fewer["trend"]["draws_of"], one["trend"]["draws_of"])  # other labels
+
+    def test_what_is_between_videos_is_told_from_what_is_inside_them(self):
+        def by_video(label, shown, rows):  # a place for each video
+            return (np.random.default_rng(1).uniform(size=60) < 0.4).astype(float)[rows["video"]]
+
+        def by_speed_of_the_video(label, shown, rows):
+            n = np.bincount(rows["video"])
+            return 0.3 + 2.0 * ((np.bincount(rows["video"], label) / n)[rows["video"]] - label.mean())
+
+        entry = self._asked(by_video)
+        self.assertGreater(entry["mix"]["low"], 0.08)
+        self.assertLess(abs(entry["mix"]["inside_videos"]["value"]), 0.03)
+        entry = self._asked(lambda label, shown, rows: (np.random.default_rng(5).uniform(size=len(label)) < 0.4) * 1.0)
+        self.assertAlmostEqual(entry["mix"]["inside_videos"]["value"], 0.24, delta=0.04)
+        self.assertEqual(entry["mix"]["inside_videos"]["groups"], entry["trend"]["videos"])
+        entry = self._asked(by_speed_of_the_video)
+        self.assertGreater(entry["trend"]["as_answered"]["no_looks"]["by_point"]["low"], 0.03)
+        self.assertLess(abs(entry["trend"]["by_point_inside_videos"]["straightened"]["value"]), 0.03)
+        entry = self._asked(lambda label, shown, rows: 0.3 + 0.16 * (label - 4.0))
+        self.assertAlmostEqual(entry["trend"]["by_point_inside_videos"]["as_answered"]["value"], 0.16, delta=0.03)
+        values, others, cell = np.array([1.0, 3.0, 5.0]), np.array([2.0, 6.0, 9.0]), np.array([4, 4, 7])
+        first, second, share = pointtrack._inside(values, others, cell)
+        np.testing.assert_allclose((first, second, share), ([-1, 1, 0], [-2, 2, 0], [0.5, 0.5, 0.0]))
+
+    def test_the_rule_refuses_controls_that_are_none(self):
+        for bad, why in (
+            (self._readings(place=0.69), "a model held to be a distance is not read as one"),
+            (self._readings(read=False), "a control is not read itself"),
+        ):
+            said = pointtrack.what_it_goes_by(self._readings(point=0.2, mix=0.2), [self._readings(), bad])
+            self.assertEqual((said["goes_by"], said["by_point"], said["mix"]), ("not read", "not read", "not told"))
+            self.assertEqual((said["text"], said["apart"]), (f"nothing is read: {why}", False))
+        said = pointtrack.what_it_goes_by(self._readings(point=0.2, read=False), [self._readings()])
+        self.assertIn("too few rows or videos", said["text"])
+        unbent = self._readings(point=0.2)
+        del unbent["trend"]["straightened"]
+        said = pointtrack.what_it_goes_by(unbent, [self._readings()])
+        self.assertIn("the curve of the readout could not be found", said["text"])
+
+    def test_the_rule_on_a_mix(self):
+        for mix, mean, own, wanted in (
+            (0.0, 0.3, 0.0, "alike"), (0.21, 0.3, 0.0, "mixed"),
+            (0.071, 0.3, 0.0, "mixed"), (0.069, 0.3, 0.0, "not told"),  # a third of 0.3 x 0.7 is 0.070
+            (0.045, 0.3, 0.0, "alike"),
+            (0.04, 1.02, 0.0, "not told"), (0.02, 1.02, 0.0, "alike"),  # a third of nothing is no mark
+            # near a whole distance or a whole speed: gains that differ from point to point give as much
+            (0.12, 1.0, 0.0, "not told"), (0.12, 0.76, 0.0, "not told"), (0.12, 0.74, 0.0, "mixed"),
+            (0.12, 0.14, 0.0, "not told"), (0.12, 0.16, 0.0, "mixed"),
+            # the distance code's own, which a part of looks has: off what is there, and on what may be hidden
+            (0.12, 0.3, 0.04, "mixed"), (0.12, 0.3, 0.06, "not told"), (0.12, 0.3, -0.06, "mixed"),
+            (0.03, 0.3, -0.03, "not told"), (0.03, 0.3, 0.03, "alike"),
+        ):  # fmt: skip
+            entry = self._readings(mix=mix, mean=mean)
+            entry["mix"]["distance_code"] = own
+            said = pointtrack.what_it_goes_by(entry, [self._readings()] * 2)
+            self.assertEqual(said["mix"], wanted, (mix, mean, own))
+            self.assertEqual("points differ" in said["text"], wanted == "mixed")
+        entry = self._readings()
+        entry["mix"].update(value=0.08, low=-0.01, high=0.17)
+        self.assertEqual(pointtrack.what_it_goes_by(entry, [self._readings()] * 2)["mix"], "not told")
+        entry["mix"].update(value=0.12, low=0.03, high=0.21, distance_code=0.04)  # 0 is in what is left
+        self.assertEqual(pointtrack.what_it_goes_by(entry, [self._readings()] * 2)["mix"], "not told")
+
+    def test_points_of_one_share_whose_gains_differ_are_no_mix(self):
+        """A distance for every point, answered by more for some than for others."""
+        rng = np.random.default_rng(2)
+        gain = rng.uniform(0.5, 1.5, 100_000)
+        entry = self._asked(lambda label, shown, rows: gain[: len(label)], noise=0.1)
+        self.assertGreater(entry["mix"]["value"], pointtrack.MIX_LEAST)  # as large as a mix's
+        self.assertAlmostEqual(entry["mix"]["mean_place"], 1.0, delta=0.05)
+        said = pointtrack.what_it_goes_by(entry, [self._asked(lambda label, shown, rows: 1.0)] * 2)
+        self.assertEqual(said["mix"], "not told")
+
+    def test_the_rule_on_tokens_whose_place_is_known(self):
+        control = [self._asked(lambda label, shown, rows: 1.0, seed=seed) for seed in (11, 12)]
+        self.assertAlmostEqual(control[0]["trend"]["place"]["straightened"]["value"], 1.0, delta=0.03)
+        some, move = np.random.default_rng(5), {"the move shown", "the point or the move shown"}
+        for place, goes, mix in (
+            (lambda label, shown, rows: 0.3, {"neither"}, "alike"),
+            (lambda label, shown, rows: 0.3 + 0.16 * (label - 4.0), {"the point"}, None),
+            (lambda label, shown, rows: 0.3 - 0.16 * (shown - 3.0), move, None),
+            (lambda label, shown, rows: 0.3 - 0.35 * (shown - label + 1.0), {"the gap"}, "alike"),
+            (lambda label, shown, rows: (rows["video"] % 3 == 0).astype(float), {"neither"}, "mixed"),
+        ):
+            said = pointtrack.what_it_goes_by(self._asked(place, seed=int(some.integers(100))), control)
+            self.assertIn(said["goes_by"], goes)
+            if mix:
+                self.assertEqual(said["mix"], mix)
+
+    def test_the_trends_and_the_mix_are_worked_out_again_from_the_rows(self):
+        rng = np.random.default_rng(2)
+        n, video = 900, rng.integers(0, 40, 900)
+        fold, part = video % 5, rng.integers(0, 3, n)
+        target = rng.uniform(3, 6, n) + 0.4 * fold
+        low = 0.3 + 0.2 * target + 0.5 * fold + rng.normal(0, 0.3, n)
+        high = low + 0.1 + 0.05 * rng.normal(size=n)
+        rows = rng.uniform(size=n) < 0.8
+        kept = {}
+        found = pointtrack._trends(low, high, 0.8, target, video, fold, rows, 400, 0, kept)
+        self.assertEqual(sorted(kept), sorted(found))
+        for key, draws in kept.items():  # the resampled values of each are those its interval is of
+            np.testing.assert_allclose(np.percentile(draws, [2.5, 97.5]), (found[key]["low"], found[key]["high"]))
+        own = np.eye(5)[fold[rows]]  # least squares with a constant for every fold
+        slope = np.linalg.lstsq(np.column_stack([target[rows], own]), ((low + high) / 2)[rows], rcond=None)[0][0]
+        self.assertAlmostEqual(found["by_point"]["value"], slope, places=9)
+        self.assertAlmostEqual(found["by_gap"]["value"], float((high - low)[rows].mean() / 0.8), places=9)
+        self.assertEqual(found["by_point"]["groups"], 40)
+        # rows of a video that are all alike: the interval is as wide as videos make it, not rows
+        by_video = np.random.default_rng(0).normal(size=40)[video]
+        wide = pointtrack._trends(by_video, by_video + by_video, 1.0, target, video, fold, rows, 400, 0)["by_gap"]
+        self.assertTrue(0.4 < wide["high"] - wide["low"] < 1.0)  # 2 x 1.96 / sqrt(40) is 0.62; over 720 rows, 0.15
+        alike = pointtrack._alike(low, high, video, fold, part, rows, 300, 0)
+        total = 0.0
+        for k in range(5):
+            for b in range(3):
+                pick = rows & (fold == k) & (part == b)
+                total += float(((low[pick] - low[pick].mean()) * (high[pick] - high[pick].mean())).sum())
+        self.assertAlmostEqual(alike["value"], total / rows.sum(), places=9)
+        self.assertTrue(alike["low"] < alike["value"] < alike["high"])
+        nothing = np.zeros(n, dtype=bool)
+        self.assertNotEqual(pointtrack._alike(low, high, video, fold, part, nothing, 5, 0)["value"], 0.0)  # NaN
+        self.assertEqual(pointtrack._trends(low, high, 0.8, target, video, fold, nothing, 5, 0)["by_gap"]["groups"], 0)
+
+    def test_an_answer_is_put_straight_along_the_readouts_own_curve(self):
+        rng = np.random.default_rng(1)
+        target, fold = rng.uniform(1, 6, 4000), rng.integers(0, 5, 4000)
+        code = target[:, None] + np.array([-1.0, -0.5, 0.2, 0.0])
+        constant = np.array([0.5, -0.2, 0.0, 0.1, -0.4])[fold][:, None]
+        rows = np.arange(4000) % 9 != 0
+        bent = 0.12 * code**2 + 0.3 * code + constant  # rising, and steeper at the top
+        out = pointtrack._straightened(bent, 3, target, fold, rows)
+        self.assertTrue(np.isnan(out[~rows]).all())
+        inside = rows & (target > 2.1) & (target < 5.7)
+        self.assertLess(np.abs(out - code)[inside].max(), 0.06)  # a bend is a line between knots
+        straight = pointtrack._straightened(0.6 * code + constant, 3, target, fold, rows)
+        np.testing.assert_allclose(straight[rows], code[rows], atol=1e-6)  # also past the lengths it was fitted on
+        flat = pointtrack._straightened(np.minimum(code, 4.0), 3, target, fold, rows)  # it stops rising: a number
+        self.assertTrue(np.isfinite(flat[rows]).all())
+        dips = np.where(code < 4.0, code, 4.0 - 0.1 * (code - 4.0))  # past 4 it falls again, a little
+        back = pointtrack._straightened(dips, 3, target, fold, rows)
+        below = rows & (target < 3.4)
+        self.assertLess(np.abs(back[below, 3] - target[below]).max(), 0.1)  # the rest of the curve is as it was
+        self.assertTrue(((back[rows, 3] > 0.9) & (back[rows, 3] < 7.0)).all())  # and nothing is sent far away
+        # it falls in the middle: level there, and put right on both sides
+        falls = code - 1.5 * np.exp(-(((code - 3.5) / 0.5) ** 2))
+        back = pointtrack._straightened(falls, 3, target, fold, rows)
+        sides = rows & ((target < 1.9) | (target > 4.6))
+        self.assertLess(np.abs(back[sides, 3] - target[sides]).max(), 0.1)
+        # it falls at the bottom: level at the mean of that stretch, and not at its highest, which would send what
+        # lies just over it below the shortest length there is
+        first = np.where(code > 3.0, code, 3.0 + 0.2 * (3.0 - code))
+        back = pointtrack._straightened(first, 3, target, fold, rows)
+        self.assertGreater(back[rows & (target > 3.3) & (target < 3.45), 3].min(), 2.5)
+        # noise on an answer past the end of a curve that is nearly level there is not made into octaves
+        level = 0.02 * code + 0.98 * np.minimum(code, 4.0)
+        past = pointtrack._straightened(level + 0.3, 3, target, fold, rows)
+        self.assertLess(past[rows, 3].max(), 9.0)
+        for answer in (-code, np.full_like(code, 2.0)):  # falls with its label, or does not go with it
+            self.assertTrue(np.isnan(pointtrack._straightened(answer, 3, target, fold, rows)).all())
+
+    def test_a_part_with_few_videos_in_one_fold_is_not_read(self):
+        rows, fold = _octaves(lambda length, pair: np.log2(length))
+        arrays, _ = _saved(rows, fold)
+        self.assertTrue(all(part["read"] for part in pointtrack.by_distance(arrays, n_boot=5)["pairs"]["6"]["parts"]))
+        length = np.hypot(rows["dx"], rows["dy"])
+        two = np.unique(rows["video"][fold == 0])[:2]  # the fastest part keeps two videos of the first fold
+        gone = (length >= 32) & (fold == 0) & ~np.isin(rows["video"], two)
+        self.assertGreater(int(gone.sum()), 0)
+        fewer = {key: value[~gone] for key, value in arrays.items()}
+        with mock.patch.object(pointtrack, "DISTANCE_VIDEOS", 10), mock.patch.object(pointtrack, "DISTANCE_ROWS", 100):
+            entry = pointtrack.by_distance(fewer, n_boot=5)["pairs"]["6"]
+        self.assertEqual([part["read"] for part in entry["parts"]], [True] * 4 + [False])
+        self.assertTrue(entry["trend"]["read"])  # over the parts together there are enough
+
+    def test_the_intervals_resample_videos_and_the_comparisons_are_inside_folds(self):
+        """Answers made directly: every row of a video has that video's place."""
+        rng = np.random.default_rng(0)
+        n_videos, per_video = 40, 60
+        video = np.repeat(np.arange(n_videos), per_video).astype(np.int32)
+        fold = (video % 5).astype(np.int8)
+        own = (0.5 + 0.3 * rng.normal(size=n_videos))[video]
+        length = 2.0 ** rng.uniform(1.1, 5.9, len(video))
+        angle = rng.uniform(-np.pi, np.pi, len(video))
+        octaves = np.log2(np.array(pointtrack.PAIR_FRAMES, dtype=np.float64))
+        shift = octaves[None, None, :] - octaves[None, :, None]  # of the tested pair from the fitted one
+        prediction = np.log2(length)[:, None, None] + own[:, None, None] * shift
+        arrays = {
+            "alone_video": video, "alone_dx": length * np.cos(angle), "alone_dy": length * np.sin(angle),
+            "alone_fold": fold, "alone_prediction": prediction.astype(np.float32),
+        }  # fmt: skip
+        found = pointtrack.by_distance(arrays, edges=(1000.0,), n_boot=400)["pairs"]["6"]
+        for here in (found["parts"][0]["place"]["2-4"], found["place"]["2-4"], found["place"]["all"]):
+            self.assertAlmostEqual(here["value"], float(own.mean()), places=4)
+            # 40 videos whose places are 0.3 apart: about 0.19 wide.  Over the 2,400 rows it would be 0.02
+            self.assertGreater(here["high"] - here["low"], 0.12)
+            self.assertLess(here["high"] - here["low"], 0.30)
+            self.assertEqual(here["groups"], 40)
+        # a longer gap, the same rows: every row of a video is answered high at 6 frames by that video's own amount
+        bent = prediction.copy()
+        bent[:, :, 3] += (0.1 * rng.normal(size=n_videos))[video][:, None]
+        bent = {**arrays, "alone_prediction": bent.astype(np.float32)}
+        longer = pointtrack.by_distance(bent, edges=(1000.0,), n_boot=400)["pairs"]["4"]["parts"][0]
+        longer = longer["longer_gap"]["4-6 less 2-4"]
+        self.assertEqual(longer["groups"], 40)
+        self.assertGreater(longer["high"] - longer["low"], 0.06)  # over the rows it would be 0.014
+        # the place of a row goes by its fold and by nothing else; the fast points are mostly in the folds that
+        # are high.  Inside a fold a fast point and a slow one are alike
+        own = np.array([0.2, 0.4, 0.6, 0.8, 1.0])[fold]
+        fast = rng.uniform(size=len(video)) < 0.15 + 0.17 * fold
+        length = 2.0 ** np.where(fast, rng.uniform(4.1, 4.9, len(video)), 3.5)
+        prediction = (np.log2(length)[:, None, None] + own[:, None, None] * shift).astype(np.float32)
+        arrays.update(alone_dx=length * np.cos(angle), alone_dy=length * np.sin(angle), alone_prediction=prediction)
+        with mock.patch.object(pointtrack, "DISTANCE_ROWS", 30):
+            found = pointtrack.by_distance(arrays, edges=(16.0,), n_boot=50)["pairs"]["6"]
+        slow, fast = found["parts"]
+        self.assertGreater(fast["place"]["2-4"]["value"] - slow["place"]["2-4"]["value"], 0.05)  # pooled, they differ
+        for name in self.STEPS:
+            ends = found["same_pair_other_move"][name]["fastest_less_slowest"]
+            self.assertAlmostEqual(ends["value"], 0.0, delta=1e-4)
+
+    def test_a_readout_that_follows_nothing_is_marked_and_what_cannot_be_read_is_refused(self):
+        rows, fold = _rows("displacement", noise=6.0)
+        arrays, _ = _saved(rows, fold)
+        found = pointtrack.by_distance(arrays, n_boot=20)
+        entry = found["pairs"]["6"]
+        self.assertFalse(entry["readable"])  # given, and not in the text
+        self.assertLess(entry["sensitivity"]["value"], 0.25)
+        text = pointtrack.format_by_distance(found)
+        self.assertIn("NOT READABLE", text)
+        self.assertNotIn("  place:", text)  # its parts are in the file and not in the text
+        self.assertNotIn("the same pair", text)
+        self.assertEqual(len(text.split("\n")), 3)
+        rows, fold = _rows("displacement")
+        arrays, _ = _saved(rows, fold)
+        self.assertEqual(pointtrack.by_distance(arrays, "alone", n_boot=5)["layout"], "alone")
+        with self.assertRaisesRegex(ValueError, "not the rows of a pointtrack run"):
+            pointtrack.by_distance(arrays, "past")
+        with self.assertRaisesRegex(ValueError, "not the rows of a pointtrack run"):
+            pointtrack.by_distance({key: value for key, value in arrays.items() if key != "alone_fold"})
+        with self.assertRaisesRegex(ValueError, "expected 4 fitted and 4 tested"):
+            pointtrack.by_distance({**arrays, "alone_prediction": arrays["alone_prediction"][:, :, :3]})
+        with self.assertRaisesRegex(ValueError, "expected 4 fitted and 4 tested"):
+            pointtrack.by_distance({**arrays, "alone_prediction": arrays["alone_prediction"][:-1]})
+        for edges in ((), (8.0, 4.0), (4.0, 4.0), (0.0, 4.0), (-1.0,)):
+            with self.assertRaisesRegex(ValueError, "rising lengths"):
+                pointtrack.by_distance(arrays, edges=edges)
+        for patch in (0.0, -16.0, float("nan")):
+            with self.assertRaisesRegex(ValueError, "rising lengths"):
+                pointtrack.by_distance(arrays, patch=patch)
+        nothing = {**arrays, "alone_prediction": np.full_like(arrays["alone_prediction"], np.nan)}
+        with self.assertRaisesRegex(ValueError, "no readout has rows scored"):
+            pointtrack.by_distance(nothing)
+        # a readout whose answer is the same whatever the label: left out, the others stay
+        flat = {**arrays, "alone_prediction": arrays["alone_prediction"].copy()}
+        flat["alone_prediction"][:, 2] = 3.0
+        self.assertEqual(set(pointtrack.by_distance(flat, n_boot=5)["pairs"]), {"1", "2", "6"})
+        # the perfect codes: both, and of the rows' shape
+        same = arrays["alone_prediction"]
+        with self.assertRaisesRegex(ValueError, "both"):
+            pointtrack.by_distance(arrays, references={"displacement": same})
+        with self.assertRaisesRegex(ValueError, "both"):
+            pointtrack.by_distance(arrays, references={"displacement": same, "speed": same})
+        with self.assertRaisesRegex(ValueError, "the rescaled reference has shape"):
+            pointtrack.by_distance(arrays, references={"displacement": same, "rescaled": same[:-1]})
+        # two perfect codes that are one code: no place between them
+        with self.assertRaisesRegex(ValueError, "no readout has rows scored"):
+            pointtrack.by_distance(arrays, references={"displacement": same, "rescaled": same})
+
+    def test_the_text_gives_the_parts_and_the_comparisons(self):
+        rows, moved, fold = _uneven()
+        references = pointtrack.reference_predictions(moved, rows["dx"], rows["dy"], fold)
+        arrays, _ = _saved(_coded(rows, moved, 0.3, noise=0.4), fold)
+        found = pointtrack.by_distance(arrays, n_boot=20, references=references)
+        text_of_found = pointtrack.format_by_distance(found)
+        lines = text_of_found.split("\n")
+        self.assertIn("(alone), read against two perfect codes read off the tracks", lines[0])
+        self.assertTrue(lines[0].startswith("by how far the point moves (alone)"))
+        self.assertIn("By step: 1 to 2, 2 to 4, 4 to 6 frames.", lines[1])
+        self.assertEqual(sum("readout fitted at" in line for line in lines), 1)  # 6 frames; the rest in the file
+        entry = found["pairs"]["6"]
+        self.assertIn(f"readout fitted at 6 frames ({entry['rows']} rows, sensitivity", lines[2])
+        self.assertTrue(lines[2].endswith("):"))
+        steps = self.STEPS
+        cell = pointtrack.format_by_distance.__code__  # noqa: F841  (the cells are rebuilt below, not borrowed)
+
+        def shown(value):
+            beside = f" (distance code {value['distance_code']:+.2f})" if "distance_code" in value else ""
+            return f"{value['value']:+.2f} [{value['low']:+.2f}, {value['high']:+.2f}]{beside}"
+
+        whole = "; ".join(shown(entry["place"][step]) for step in steps)
+        self.assertEqual(lines[3], "      all its rows, place: " + whole)
+        trend, mix = entry["trend"], entry["mix"]
+        self.assertEqual(
+            lines[4],
+            f"      from 8 px and from 2 to 6 frames, {trend['rows']} rows in {trend['videos']} videos: how the place "
+            "changes per octave",
+        )
+        said = [form + end for form in ("as answered", "straightened") for end in ("", ", if the rest is looks")]
+        ends = [trend[form][end] for form in ("as_answered", "straightened") for end in ("no_looks", "all_looks")]
+        for line, name, end in zip(lines[5:9], said, ends):
+            self.assertEqual(
+                line,
+                f"          {name}: of the point's speed {shown(end['by_point'])}; of the gap {shown(end['by_gap'])}; "
+                f"the first less the second {shown(end['point_less_gap'])}",
+            )
+        inside = trend["by_point_inside_videos"]
+        self.assertEqual(
+            lines[9],
+            f"          of the point's speed inside videos: as answered {shown(inside['as_answered'])}; straightened "
+            f"{shown(inside['straightened'])}",
+        )
+        self.assertEqual(
+            lines[10],
+            f"      alike or mixed: {mix['value']:+.3f} [{mix['low']:+.3f}, {mix['high']:+.3f}], 0 if every point is "
+            f"alike and {mix['if_wholly_mixed']:+.3f} if each is wholly a distance or a speed (distance code "
+            f"{mix['distance_code']:+.3f}); inside videos {mix['inside_videos']['value']:+.3f}",
+        )
+        lines = lines[:4] + lines[11:]  # the rest is as it was
+        part = entry["parts"][1]
+        at = 4 + 4  # the second part: four lines a part
+        head = f"      4 to 8 px: {part['rows']} rows in {part['videos']} videos, median "
+        self.assertTrue(lines[at].startswith(head))
+        own = part["all"]["sensitivity"]["value"]
+        self.assertIn(f"its own sensitivity {own:+.2f}; shown, in patches: ", lines[at])
+        self.assertTrue(lines[at].endswith(", ".join(f"{part['shown'][step]['patches']:.2f}" for step in steps)))
+        self.assertEqual(lines[at + 1], "          place: " + "; ".join(shown(part["place"][step]) for step in steps))
+        raw = part["raw"]
+        self.assertEqual(
+            lines[at + 2],
+            "          the perfect codes here, distance / speed: "
+            + "; ".join(f"{raw['displacement'][step]:+.2f} / {raw['rescaled'][step]:+.2f}" for step in steps)
+            + "; the model as it is: "
+            + ", ".join(f"{raw['model'][step]:+.2f}" for step in steps),
+        )
+        gaps = part["longer_gap"]
+        self.assertEqual(
+            lines[at + 3],
+            "          the same points, a longer gap: "
+            + f"2 to 4 less 1 to 2 {shown(gaps['2-4 less 1-2'])}; 4 to 6 less 2 to 4 {shown(gaps['4-6 less 2-4'])}",
+        )
+        self.assertTrue(lines[4].startswith("      under 4 px: "))
+        self.assertTrue(lines[4 + 16].startswith("      32 px and over: "))
+        near = entry["same_pair_other_move"]["1-2"]
+        first = near["neighbours"][0]
+        self.assertTrue(
+            lines[24].startswith(
+                f"      the same pair (1 to 2 frames), other points: part 2 less part 1 ({first['octaves_apart']:.1f} "
+                f"octaves) {shown(first)}; "
+            )
+        )
+        ends = near["fastest_less_slowest"]
+        self.assertTrue(
+            lines[24].endswith(f"fastest less slowest read {shown(ends)}, with it added {shown(ends['added'])}")
+        )
+        self.assertAlmostEqual(ends["added"]["value"], ends["value"] + ends["distance_code"], places=9)
+        self.assertLess(ends["added"]["low"], ends["added"]["high"])
+        self.assertIn("the same pair (4 to 6 frames)", lines[26])
+        same = entry["same_move_other_pair"][0]
+        head = "      the same move shown, twice the time: part 1 at 2 to 4 less part 2 at 1 to 2 "
+        self.assertTrue(lines[27].startswith(head + shown(same)))
+        self.assertEqual(len(lines), 28)
+        more = pointtrack.format_by_distance(found, fitted=(2, 3, 6))  # no readout of 3 frames: left out
+        self.assertEqual(sum("readout fitted at" in line for line in more.split("\n")), 2)
+        # against an even speed there are no perfect codes to show
+        plain = pointtrack.format_by_distance(pointtrack.by_distance(arrays, n_boot=5))
+        self.assertIn("read against an even speed", plain)
+        self.assertNotIn("the perfect codes here", plain)
+        self.assertNotIn("distance code", plain)
+        self.assertEqual(text_of_found.count("(distance code "), 1 + 5 * 2 + 3 * 5 + 4)
+        self.assertEqual(len(plain.split("\n")), 28 + 7 - 5)
+        # with the rule's sentence, what is left once the controls' own is taken off
+        control, _ = _saved(_coded(rows, moved, 1.0, noise=0.2), fold)
+        control = pointtrack.by_distance(control, n_boot=20, references=references)["pairs"]["6"]
+        entry["says"] = pointtrack.what_it_goes_by(entry, [control, control])
+        said = pointtrack.format_by_distance(found).split("\n")
+        self.assertEqual(len(said), len(text_of_found.split("\n")) + 3)
+        for line, form, its in ((11, "as_answered", "as answered"), (12, "straightened", "straightened")):
+            point, gap = (entry["says"]["less_controls"][key][form] for key in ("by_point", "by_gap"))
+            self.assertEqual(
+                said[line],
+                f"          {its}, less the controls: of the point's speed {shown(point)}; of the gap {shown(gap)}",
+            )
+        self.assertEqual(said[13], f"      SAYS: {entry['says']['text']}")
+
+
 class References(unittest.TestCase):
     def _report(self, kind, **kw):
         videos, squares = _steady_tracks(**kw)
@@ -2722,6 +3940,257 @@ class Command(unittest.TestCase):
                 self._run(root, ["--tag", "plain"], data=data, size="256", encoder=_BlobSpeed(follows))
                 with self.assertRaisesRegex(SystemExit, "no answers under false clocks"):
                     run.main(["pointtrack-rows", str(root / "out" / "g0_pointtrack_run_latest_plain_rows.npz")])
+
+    def _near_distance(self, entry, layout, fitted):
+        """The stand-in encoder of the distance sees whole pixels, so that a
+        short move is not, to it, what the track says: at the pair of the label
+        it is where the perfect code is, at the shorter ones nearer it than 0."""
+        place = entry["place"]["all"]["value"]
+        if fitted == "6":
+            self.assertAlmostEqual(place, 1.0, delta=0.15 if layout == "past" else 0.05, msg=layout)
+        else:
+            self.assertTrue(0.55 < place < 1.1, msg=f"{layout} {fitted}: {place}")
+
+    def _few_draws(self):
+        """The command draws 1,000 resamples for every interval; these tests look at none."""
+        real = pointtrack.by_distance
+        few = mock.patch.object(pointtrack, "by_distance", lambda *a, **k: real(*a, **{"n_boot": 20, **k}))
+        few.start()
+        self.addCleanup(few.stop)
+
+    def test_the_distance_command_places_a_run_between_the_perfect_codes_without_an_encoder(self):
+        self._few_draws()
+        data = _dot_file(n_videos=10)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            report = self._run(root, ["--tag", "plain"], data=data, size="256", encoder=_BlobSpeed(False))
+            before = sorted(os.listdir(root / "out"))
+            saved = root / "out" / "g0_pointtrack_run_latest_plain_rows.npz"
+            loaded = mock.Mock(side_effect=AssertionError("no encoder is to be loaded"))
+            called = mock.Mock(wraps=pointtrack.by_distance)
+            with mock.patch.object(run, "load_encoder", loaded), mock.patch.object(pointtrack, "by_distance", called):
+                near = os.path.relpath(saved)  # the file says where its rows and its tracks are, in full
+                with self.assertLogs(run.logger, level="INFO") as logs:
+                    found = run.main(["pointtrack-distance", near, "--seed", "3"])[near]
+                with self.assertRaisesRegex(SystemExit, "_rows.npz"):
+                    run.main(["pointtrack-distance", str(root / "out" / "g0_pointtrack_run_latest_plain.json")])
+            name = "g0_pointtrack_run_latest_plain_bydistance.json"
+            self.assertEqual(sorted(os.listdir(root / "out")), sorted(before + [name]))  # one file more, none changed
+            written = json.loads((root / "out" / name).read_text())
+            self.assertEqual(set(found), {"clip", "alone", pointtrack.MOTION})
+            self.assertEqual(written["rows"], os.path.abspath(saved))
+            self.assertEqual(written["tracks"], os.path.abspath(root / "tapvid.pkl"))
+            self.assertEqual(written["seed"], 3)
+            self.assertEqual(len(called.call_args_list), 3)
+            for call in called.call_args_list:  # the run's own patch, the seed asked for, both perfect codes
+                self.assertEqual((call.kwargs["patch"], call.kwargs["seed"]), (16, 3))
+                self.assertEqual(sorted(call.kwargs["references"]), sorted(pointtrack.REFERENCES))
+            for layout in found:
+                self.assertEqual(written[layout]["patch_px"], 16.0)
+                self.assertEqual(written[layout]["read_against"], "two perfect codes read off the tracks")
+                self.assertEqual(set(found[layout]["pairs"]), {"1", "2", "4", "6"})
+                for fitted, entry in found[layout]["pairs"].items():
+                    # the readout on all its rows is the one the run reported
+                    whole = entry["whole"]["all"]["share"]
+                    reported = report[layout]["readout"][fitted]["share"]
+                    self.assertAlmostEqual(whole["value"], reported["value"], places=5)
+                    self.assertEqual(written[layout]["pairs"][fitted]["rows"], entry["rows"])
+                    self.assertEqual(sum(part["rows"] for part in entry["parts"]), entry["rows"])
+                    # an encoder of the distance between the two frames: where the perfect code of it is
+                    self._near_distance(entry, layout, fitted)
+            text = "\n".join(logs.output)
+            self.assertEqual(text.count("by how far the point moves ("), 2)  # the tokens as they are
+            self.assertNotIn(f"({pointtrack.MOTION})", text)
+            self.assertEqual(text.count("readout fitted at"), 2)  # at 6 frames, unless told
+            self.assertIn("readout fitted at 6 frames", text)
+            with mock.patch.object(run, "load_encoder", loaded):
+                with self.assertLogs(run.logger, level="INFO") as logs:
+                    again = run.main(["pointtrack-distance", str(saved), "--all-layouts", "--fitted", "2", "6"])
+                text = "\n".join(logs.output)
+                self.assertEqual(text.count("by how far the point moves ("), 3)
+                self.assertEqual(text.count("readout fitted at"), 6)
+                self.assertEqual(json.loads((root / "out" / name).read_text())["seed"], 0)
+                same = again[str(saved)]["alone"]["pairs"]["6"]["place"]["all"]["value"]
+                self.assertEqual(same, found["alone"]["pairs"]["6"]["place"]["all"]["value"])
+                self.assertIsNone(found["alone"]["pairs"]["6"]["says"]["controls"])
+                self.assertEqual(text.count("SAYS: nothing is read: too few rows or videos"), 6)  # ten videos
+                self.assertEqual(written["controls"], [])
+                # an encoder of the speed: where the perfect code of the speed is
+                self._run(root, ["--tag", "fast"], data=data, size="256", encoder=_BlobSpeed(True))
+                fast = str(root / "out" / "g0_pointtrack_run_latest_fast_rows.npz")
+                real, asked = pointtrack.what_it_goes_by, []
+
+                def kept(entry, controls):
+                    asked.append((entry, controls))
+                    return real(entry, controls)
+
+                with mock.patch.object(pointtrack, "what_it_goes_by", kept), \
+                        self.assertLogs(run.logger, level="INFO") as logs:
+                    both = run.main(["pointtrack-distance", fast, "--control", str(saved)])
+                self.assertEqual(list(both), [str(saved), fast])  # the control first, and each once
+                self.assertEqual(len(asked), 2 * 3 * 4)  # files, layouts, readouts
+                for path, layouts in both.items():
+                    for layout, part in layouts.items():
+                        for fitted, entry in part["pairs"].items():
+                            (controls,) = [its for one, its in asked if one is entry]
+                            self.assertEqual(len(controls), 1)
+                            self.assertIs(controls[0], both[str(saved)][layout]["pairs"][fitted])
+                            self.assertEqual(entry["says"]["controls"], 1)
+                said = "\n".join(logs.output)
+                self.assertEqual(said.count(" (a control)"), 1)
+                self.assertEqual(said.count("      SAYS: "), 4)  # two files, two layouts as they are, one readout
+                again = json.loads(Path(fast.replace("_rows.npz", "_bydistance.json")).read_text())
+                self.assertEqual(again["controls"], [str(saved)])
+                self.assertEqual(again["alone"]["pairs"]["6"]["says"], both[fast]["alone"]["pairs"]["6"]["says"])
+                self.assertIn("draws", both[fast]["alone"]["pairs"]["6"]["trend"])  # for the rule, and not written
+                self.assertNotIn("draws", again["alone"]["pairs"]["6"]["trend"])
+                # a control without a layout: said, and nothing is said of that layout
+                extra = ["--layouts", "alone", "--tag", "less"]
+                self._run(root, extra, data=data, size="256", encoder=_BlobSpeed(False))
+                (less,) = [str(path) for path in (root / "out").glob("*_less_rows.npz")]
+                with self.assertLogs(run.logger, level="INFO") as logs:
+                    part = run.main(["pointtrack-distance", fast, "--control", less])[fast]
+                self.assertIn("says", part["alone"]["pairs"]["6"])
+                self.assertNotIn("says", part["clip"]["pairs"]["6"])
+                self.assertIn("clip, fitted at 6 frames: a control has no such reading", "\n".join(logs.output))
+                for layout, part in run.main(["pointtrack-distance", fast])[fast].items():
+                    for fitted, entry in part["pairs"].items():
+                        said = f"{layout} {fitted}"
+                        self.assertAlmostEqual(entry["place"]["all"]["value"], 0.0, delta=0.05, msg=said)
+                # pairs that end at the label, and a token at the end of a clip of its past
+                extra = ["--anchor", "last", "--layouts", "alone", "past", "--tag", "back"]
+                self._run(root, extra, data=data, size="256", encoder=_BlobSpeed(False))
+                (back,) = [str(path) for path in (root / "out").glob("*anchorlast*back_rows.npz")]
+                ended = run.main(["pointtrack-distance", back])[back]
+                self.assertEqual(set(ended), {"alone", "past", pointtrack.MOTION})
+                for layout, part in ended.items():
+                    self.assertGreater(part["pairs"]["6"]["rows"], 100)
+                    for fitted, entry in part["pairs"].items():
+                        self._near_distance(entry, layout, fitted)
+                # the tracks are those the run was made on, or the rows are refused
+                other = root / "other.pkl"
+                with open(other, "wb") as handle:
+                    pickle.dump(_dot_file(n_videos=10, seed=1), handle)
+                with self.assertRaisesRegex(SystemExit, "do not give the labels of these rows back"):
+                    run.main(["pointtrack-distance", str(saved), "--tapvid", str(other)])
+                with open(other, "wb") as handle:
+                    pickle.dump({key: value for key, value in data.items() if key != "dot3"}, handle)
+                with self.assertRaisesRegex(SystemExit, "dot3 is not among the tracks"):
+                    run.main(["pointtrack-distance", str(saved), "--tapvid", str(other)])
+                partly = {**data, "dot3": {**data["dot3"], "points": data["dot3"]["points"] * 0.9}}
+                with open(other, "wb") as handle:  # the run's tracks but for one video
+                    pickle.dump(partly, handle)
+                with self.assertRaisesRegex(SystemExit, "do not give the labels of these rows back"):
+                    run.main(["pointtrack-distance", str(saved), "--tapvid", str(other)])
+                with open(other, "wb") as handle:  # the same tracks, kept elsewhere
+                    pickle.dump(data, handle)
+                moved = run.main(["pointtrack-distance", str(saved), "--tapvid", os.path.relpath(other)])[str(saved)]
+                self.assertEqual(moved["alone"]["pairs"]["6"]["place"]["all"]["value"], same)
+                self.assertEqual(json.loads((root / "out" / name).read_text())["tracks"], os.path.abspath(other))
+                # the settings of the run are read from the file beside its rows
+                alone = root / "out" / "lonely_rows.npz"
+                shutil.copy(saved, alone)
+                with self.assertRaisesRegex(SystemExit, "no lonely.json beside it"):
+                    run.main(["pointtrack-distance", str(alone)])
+                settings = json.loads((root / "out" / "g0_pointtrack_run_latest_plain.json").read_text())
+                settings["settings"]["patch_size"] = 14  # the patch is the run's
+                (root / "out" / "lonely.json").write_text(json.dumps(settings))
+                with_patch = run.main(["pointtrack-distance", str(alone)])[str(alone)]
+                self.assertEqual(with_patch["alone"]["patch_px"], 14.0)
+                self.assertEqual(with_patch["alone"]["pairs"]["6"]["place"]["all"]["value"], same)
+                np.savez_compressed(alone, videos=np.array(["dot0"]))
+                with self.assertRaisesRegex(SystemExit, "no predictions of a layout"):
+                    run.main(["pointtrack-distance", str(alone)])
+                # a file that stores a point as (y, x): the run says so, and the tracks are read that way
+                turned = _dot_file("yx", n_videos=10)
+                extra = ["--layouts", "alone", "--tag", "yx"]
+                self._run(root, extra, data=turned, size="256", encoder=_BlobSpeed(False))
+                (yx,) = [str(path) for path in (root / "out").glob("*_yx_rows.npz")]
+                said = json.loads(Path(yx[: -len("_rows.npz")] + ".json").read_text())["settings"]
+                self.assertEqual(said["point_order"], "yx")
+                self._near_distance(run.main(["pointtrack-distance", yx])[yx]["alone"]["pairs"]["6"], "alone", "6")
+
+    def test_the_distance_command_hands_on_the_moves_of_every_layout_and_the_runs_own_folds(self):
+        """Dots that speed up and slow down: the move over a pair is no share of the move over six frames."""
+        self._few_draws()
+        data = _dot_file(n_videos=10)
+        rng = np.random.default_rng(4)
+        for record in data.values():
+            step = np.array([1.2, 1.4]) * rng.uniform(0.3, 2.0, (56, 1))
+            centre = np.array([360.0, 160.0]) + step.cumsum(axis=0)
+            record["points"] = (centre / np.array([854.0, 480.0]))[None].astype(np.float32)
+            record["video"][:] = 0
+            for k, (x, y) in enumerate(np.rint(centre).astype(int)):
+                record["video"][k, y - 12 : y + 13, x - 12 : x + 13] = 255
+        real, given = pointtrack.reference_predictions, []
+
+        def kept(moved, dx, dy, fold):
+            given.append((moved, fold))
+            return real(moved, dx, dy, fold)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            for anchor, layouts in (("last", ["alone", "past"]), ("first", ["clip", "alone"])):
+                extra = ["--anchor", anchor, "--layouts", *layouts, "--tag", anchor]
+                self._run(root, extra, data=data, size="256", encoder=_BlobSpeed(False))
+                (path,) = (root / "out").glob(f"*_{anchor}_rows.npz")
+                with np.load(path) as saved:
+                    arrays = {key: saved[key] for key in saved.files}
+                given.clear()
+                with mock.patch.object(pointtrack, "reference_predictions", kept):
+                    run.main(["pointtrack-distance", str(path)])
+                order = [name for name in ("clip", "alone", "past", pointtrack.MOTION) if f"{name}_dx" in arrays]
+                self.assertEqual(len(given), len(order))
+                uneven = 0.0
+                for layout, (moved, fold) in zip(order, given):
+                    np.testing.assert_array_equal(fold, arrays[f"{layout}_fold"])
+                    for row in range(0, len(fold), 7):
+                        name = str(arrays["videos"][arrays[f"{layout}_video"][row]])
+                        track = pointtrack.to_square(data[name]["points"], 854, 480, 256)[0]
+                        s = int(arrays[f"{layout}_frame"][row])
+                        for p, pair in enumerate(pointtrack.PAIR_FRAMES):
+                            there = track[s] - track[s - pair] if anchor == "last" else track[s + pair] - track[s]
+                            np.testing.assert_allclose(moved[row, p], there, atol=1e-6, err_msg=f"{layout} {pair}")
+                            uneven = max(uneven, float(np.abs(there - moved[row, 3] * pair / 6.0).max()))
+                self.assertGreater(uneven, 0.5)  # px: at an even speed this is 0, and the test would show little
+                for layout in order:  # the labels of each are checked, not of the first alone
+                    spoiled = {**arrays, f"{layout}_dx": arrays[f"{layout}_dx"] + 1.0}
+                    np.savez_compressed(path, **spoiled)
+                    with self.assertRaisesRegex(SystemExit, f"{layout}: the tracks of .* do not give the labels"):
+                        run.main(["pointtrack-distance", str(path)])
+                np.savez_compressed(path, **arrays)
+                beside = Path(str(path)[: -len("_rows.npz")] + ".json")
+                settings = json.loads(beside.read_text())
+                other = {"first": "last frame", "last": "first frame"}[anchor]
+                settings["settings"]["pairs_share_their"] = other
+                beside.write_text(json.dumps(settings))
+                with self.assertRaisesRegex(SystemExit, "not the tracks the run was made on"):
+                    run.main(["pointtrack-distance", str(path)])
+                del settings["settings"]["pairs_share_their"]
+                beside.write_text(json.dumps(settings))
+                with self.assertRaisesRegex(SystemExit, "does not say which frame"):
+                    run.main(["pointtrack-distance", str(path)])
+
+    def test_the_distance_command_says_which_layout_it_cannot_read_and_goes_on(self):
+        self._few_draws()
+        data = _dot_file(n_videos=10)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pointtrack, "MIN_LABELS", 10):
+            root = Path(tmp)
+            self._run(root, ["--layouts", "alone"], data=data, size="256", encoder=_BlobSpeed(False))
+            (saved,) = (root / "out").glob("*_rows.npz")
+            with np.load(saved) as kept:
+                arrays = {key: kept[key] for key in kept.files}
+            arrays["alone_prediction"] = np.full_like(arrays["alone_prediction"], 3.0)  # the same whatever the label
+            np.savez_compressed(saved, **arrays)
+            with self.assertLogs(run.logger, level="INFO") as logs:
+                found = run.main(["pointtrack-distance", str(saved)])[str(saved)]
+            self.assertEqual(set(found["alone"]), {"layout", "not_read"})
+            self.assertIn("no readout has rows scored", found["alone"]["not_read"])
+            self.assertIn("pairs", found[pointtrack.MOTION])  # the other layout is read
+            text = "\n".join(logs.output)
+            self.assertIn("by how far the point moves (alone): NOT READ, no readout has rows scored", text)
+            written = json.loads(Path(str(saved)[: -len("_rows.npz")] + "_bydistance.json").read_text())
+            self.assertEqual(written["alone"]["not_read"], found["alone"]["not_read"])
 
     def test_the_rows_show_the_pixels_of_their_point(self):
         """On videos of one moving blob, the token of every row is where the

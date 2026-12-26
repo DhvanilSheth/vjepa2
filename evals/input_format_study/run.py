@@ -1001,6 +1001,107 @@ def run_pointtrack_rows(args):
     return reports
 
 
+def run_pointtrack_distance(args):
+    """What a readout's answer does when the pair changes, by how far the
+    point moves (pointtrack.by_distance), from the rows any `pointtrack` run
+    saved and the tracks it was made on.  No encoder: the tracks give what a
+    perfect code of the distance and one of the speed answer on the same rows
+    (`pointtrack.reference_predictions`), and the model is placed between
+    them.  The size, the anchor and the order of a point are read from the
+    run's `.json` beside its rows, and the rows are refused unless the tracks
+    give their labels back.  What each token goes by is said by a rule in the
+    code (`pointtrack.what_it_goes_by`), against the runs given as --control:
+    models held to be a distance.  Writes `..._bydistance.json` beside each
+    file, once every file has been read."""
+    reports, tracks, sources = {}, {}, {}
+    for path in dict.fromkeys([*args.control, *args.rows]):  # each once
+        if not path.endswith("_rows.npz"):
+            raise SystemExit(f"{path}: expected the `_rows.npz` a `pointtrack` run wrote")
+        beside = path[: -len("_rows.npz")] + ".json"
+        if not os.path.isfile(beside):
+            raise SystemExit(f"{path}: no {os.path.basename(beside)} beside it; the run's settings are read from it")
+        with open(beside) as f:
+            settings = json.load(f)["settings"]
+        with np.load(path) as saved:
+            arrays = {name: saved[name] for name in saved.files}
+        source = args.tapvid or settings["tapvid"]
+        if source not in tracks:
+            tracks[source] = tapvid.load(source)
+        data = tracks[source]
+        if "pairs_share_their" not in settings:
+            raise SystemExit(f"{beside} does not say which frame the pairs of a label share: run `pointtrack` again")
+        anchor = settings["pairs_share_their"].split()[0]
+        size, order, patch = settings["size"], settings["point_order"], settings.get("patch_size") or 16
+        names = [str(name) for name in arrays["videos"]] if "videos" in arrays else []
+        at_label = list(pointtrack.PAIR_FRAMES).index(pointtrack.CANONICAL_FRAMES)
+        squares, found = {}, {}
+        for layout in (*pointtrack.EVERY_LAYOUT, pointtrack.MOTION):
+            if f"{layout}_prediction" not in arrays:
+                continue
+            video, point, frame = (arrays[f"{layout}_{key}"] for key in ("video", "point", "frame"))
+            moved = np.zeros((len(video), len(pointtrack.PAIR_FRAMES), 2))
+            for v in np.unique(video):
+                name = names[int(v)]
+                if name not in data:
+                    raise SystemExit(f"{path}: its video {name} is not among the tracks of {source}")
+                if name not in squares:
+                    height, width = data[name]["video"].shape[1:3]
+                    squares[name] = pointtrack.to_square(data[name]["points"], width, height, size, order)
+                pick = video == v
+                try:
+                    moved[pick] = pointtrack.moves_between(squares[name], point[pick], frame[pick], anchor)
+                except ValueError as error:
+                    raise SystemExit(f"{path}, {layout}, {name}: {error}: not the tracks the run was made on")
+            label = np.stack([arrays[f"{layout}_dx"], arrays[f"{layout}_dy"]], axis=1)
+            off = float(np.abs(moved[:, at_label] - label).max()) if len(label) else 0.0
+            if not off <= 1e-3:
+                raise SystemExit(
+                    f"{path}, {layout}: the tracks of {source} do not give the labels of these rows back (off by up "
+                    f"to {off:.3f} px): not the tracks the run was made on"
+                )
+            references = pointtrack.reference_predictions(moved, label[:, 0], label[:, 1], arrays[f"{layout}_fold"])
+            try:
+                found[layout] = pointtrack.by_distance(
+                    arrays, layout, patch=patch, seed=args.seed, references=references, keep_draws=True
+                )
+            except ValueError as error:  # no readout of this layout follows its label: said, and the others go on
+                found[layout] = {"layout": layout, "not_read": str(error)}
+        if not found:
+            raise SystemExit(f"{path}: no predictions of a layout in it")
+        reports[path], sources[path] = found, source
+    for path, found in reports.items():
+        for layout, part in found.items():
+            for fitted, entry in part.get("pairs", {}).items():
+                controls = [reports[control].get(layout, {}).get("pairs", {}).get(fitted) for control in args.control]
+                if None in controls:
+                    logger.warning(
+                        f"{os.path.basename(path)}, {layout}, fitted at {fitted} frames: a control has no such "
+                        "reading; what the token goes by is not said"
+                    )
+                    continue
+                entry["says"] = pointtrack.what_it_goes_by(entry, controls)
+        source = sources[path]
+        logger.info(f"=== {os.path.basename(path)}" + (" (a control)" if path in args.control else ""))
+        for layout, part in found.items():
+            if "not_read" in part:
+                logger.info(f"by how far the point moves ({layout}): NOT READ, {part['not_read']}")
+                continue
+            if layout == pointtrack.MOTION and not args.all_layouts:
+                continue  # in the file; the text keeps to the tokens as they are
+            for line in pointtrack.format_by_distance(part, fitted=tuple(args.fitted)).split("\n"):
+                logger.info(line)
+        out = path[: -len("_rows.npz")] + "_bydistance.json"
+        said = {
+            "rows": os.path.abspath(path), "tracks": os.path.abspath(source), "seed": args.seed,
+            "controls": [os.path.abspath(control) for control in args.control],
+        }  # fmt: skip
+        whole = without_nan(pointtrack.without_draws({**said, **found}))
+        with open(out, "w") as f:
+            json.dump(whole, f, indent=2, allow_nan=False)
+        logger.info(f"wrote {out}")
+    return reports
+
+
 def run_pointtrack_told(args):
     """R3 with the pair told to the readout and not to the encoder
     (pointtrack.told_at_the_readout), from the rows a `pointtrack` or a
@@ -2295,6 +2396,29 @@ def build_parser():
     p.add_argument("--bins", type=int, default=pointtrack.MOTION_BINS, help="parts the rows of a pair are split into")
     p.add_argument("--seed", type=int, default=0)
     p.set_defaults(fn=run_pointtrack_rows)
+
+    p = sub.add_parser(
+        "pointtrack-distance",
+        help="what a readout does when the pair changes, by how far the point moves, from saved rows: no encoder",
+    )
+    p.add_argument("rows", nargs="+", help="`_rows.npz` files that `pointtrack` runs wrote, each beside its `.json`")
+    p.add_argument("--tapvid", help="the tracks the runs were made on, if no longer where the runs say they were")
+    p.add_argument(
+        "--control", nargs="+", default=[],
+        help="`_rows.npz` of models held to be a distance for every point: what they show is not a token's but the "
+        "reading's own, and is not read in the others",
+    )  # fmt: skip
+    p.add_argument("--all-layouts", action="store_true", help="print the tokens less the still frame's too")
+    p.add_argument(
+        "--fitted",
+        type=int,
+        nargs="+",
+        default=[pointtrack.CANONICAL_FRAMES],
+        choices=pointtrack.PAIR_FRAMES,
+        help="print the readouts fitted at these pairs (every one is in the file written)",
+    )
+    p.add_argument("--seed", type=int, default=0)
+    p.set_defaults(fn=run_pointtrack_distance)
 
     p = sub.add_parser(
         "pointtrack-told", help="R3 with the pair told to the readout, not to the encoder, from saved rows: no encoder"

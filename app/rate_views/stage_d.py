@@ -86,12 +86,34 @@ WHAT IS READ ON THE WAY
   run stops: the design's rule against failures F1 and F9.  Tracking is read
   after the run, on the weights kept, by its own command.
 
+A RUN THAT WAS CUT OFF
+  At every `--save-every` updates, before the reading, everything the run
+  needs to go on is written to `continue.pt`, over the one before: weights,
+  optimiser, loss scale, random state, update, report.  The same command with --resume
+  goes on from there: a reading that was cut off is taken again, one that
+  was finished is not.  Any other setting than --workers must be what it
+  was, or nothing is done.  With nothing to go on from, --resume begins the
+  run; with a run of these settings that has ended, it says so and does
+  nothing.  So a command of several runs can be given again as it is.  One
+  run at a time works in a folder: a second start, while the first or a
+  reading it began is still at work, is refused.  A run that goes on is shown
+  the videos and the lengths of view it would have been shown.  On rendered
+  frames it is the run it would have been, to the last bit.  On videos the
+  moments and the crops drawn inside them are others (each worker draws as
+  it goes, and where it was is not known).  Every file is written under
+  another name and then given its own, so that a cut leaves the old one or
+  the new one and never half of one.
+
 Writes <out>/<name>-<arm>-seed<seed>/: report.json (settings, the terms
-through training, every reading, why it ended), weights_<update>.pt.
+through training, every reading, why it ended), weights_<update>.pt, and
+continue.pt until the run has ended.
 """
 
 import argparse
+import fcntl
+import functools
 import glob
+import hashlib
 import json
 import math
 import os
@@ -128,6 +150,9 @@ DIFFERENCE_WEIGHT = stage_a.DIFFERENCE_WEIGHT  # as stage A: the weight of the p
 READ_PAIRS = (2, 4, 6)  # frames: the readouts whose sensitivity the stop rule reads, as gate B1 does
 # updates the released weights wait, and the rate term comes in over, in a run from the released model
 FREEZE, RAMP = 900, 1000
+CONTINUE = "continue.pt"  # what a run that was cut off goes on from
+FREE_TO_DIFFER = ("workers", "resume", "overwrite", "folder")  # settings a run may go on with changed
+PATHS = ("levjepa", "videos", "tapvid", "out", "start_from")  # settings that can be spelled in more ways than one
 READ_CLIP_TOKENS = 2  # pairs of frames in the clip a run shown several lengths is also read at the end of: 4 frames
 
 
@@ -347,17 +372,164 @@ def start_from(path, encoder, head, device):
     return {"path": os.path.abspath(path), "arm": str(state["arm"]), "update": int(state["update"])}
 
 
+def write_whole(path, write):
+    """`write(handle)` into a file beside `path` that is then given its name: whatever cuts the run off, `path` is
+    the old file or the new one, whole."""
+    part = path + ".part"
+    with open(part, "wb") as handle:
+        write(handle)
+        handle.flush()
+        os.fsync(handle.fileno())  # on the disk before it has the name
+    os.replace(part, path)
+
+
+def write_json(path, value):
+    write_whole(path, lambda handle: handle.write(json.dumps(value, indent=1, allow_nan=False).encode()))
+
+
 def save(path, encoder, head, update, arm):
-    torch.save(
-        {
-            "encoder": encoder.state_dict(),
-            "head": head.state_dict(),
-            "update": int(update),
-            "arm": arm,
-            "timed": bool(encoder.takes_frame_times),
-        },
-        path,
-    )
+    state = {
+        "encoder": encoder.state_dict(),
+        "head": head.state_dict(),
+        "update": int(update),
+        "arm": arm,
+        "timed": bool(encoder.takes_frame_times),
+    }
+    write_whole(path, lambda handle: torch.save(state, handle))
+
+
+def constants():
+    """What a run goes by that is set in the code and is no argument."""
+    return {
+        "gaps_s": video.GAPS_S,
+        "reference_s": video.REFERENCE_S,
+        "horizons_s": video.HORIZONS_S,
+        "step_horizons": video.STEP_HORIZONS,
+        "crop_scale": video.CROP_SCALE,
+        "regulariser_per_frame": stage_a.REGULARISER_PER_FRAME,
+        "difference_weight": DIFFERENCE_WEIGHT,
+        "read_pairs": READ_PAIRS,
+    }
+
+
+def one_run_at_a_time(folder):
+    """An open file whose lock is this run's until the file is let go of, by this process and by those it began.
+    Refused while another holds it: two runs in one folder would write over each other's files."""
+    os.makedirs(os.path.dirname(os.path.abspath(folder)), exist_ok=True)
+    handle = open(os.path.normpath(folder) + ".lock", "a")  # beside the folder, which holds a run's files alone
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        raise SystemExit(
+            f"another run is at work in {folder}, or a reading that one began: look with `ps aux | grep -E "
+            "'stage_d|input_format_study'` and wait for it to end, or stop it"
+        )
+    except OSError as error:
+        handle.close()
+        raise SystemExit(f"{handle.name} cannot be locked on this disk ({error}): give an --out on another")
+    return handle
+
+
+def settings_of(args, device, paths=None):
+    """What must be the same for a run to go on: every argument but `FREE_TO_DIFFER`, what the arm is, what is set in
+    the code, the kind of device, and the videos (the sampler draws their numbers in the list)."""
+    said = {key: value for key, value in vars(args).items() if key not in FREE_TO_DIFFER}
+    said.update({key: os.path.abspath(said[key]) for key in PATHS if said.get(key)})
+    said.update(setting=ARMS[args.arm], constants=constants(), device=device.type)
+    if paths is not None:
+        said["list_of_videos"] = [len(paths), hashlib.sha256("\n".join(paths).encode()).hexdigest()]
+    return json.loads(json.dumps(without_nan(said)))  # as it is when read back
+
+
+def refuse_other_settings(then, settings, folder):
+    other = [key for key in sorted({*then, *settings}) if then.get(key) != settings.get(key)]
+    if other:
+        said = "; ".join(f"{key} was {then.get(key)!r} and is {settings.get(key)!r}" for key in other)
+        raise SystemExit(f"--resume: not the settings {folder} was run with: {said}")
+
+
+def already_ended(folder, settings):
+    """The report of the run in `folder` if it has ended, else None.  Refused if its settings were others: to say that
+    a run has ended is to say that this one has."""
+    try:
+        with open(os.path.join(folder, "report.json")) as handle:
+            report = json.load(handle)
+    except FileNotFoundError:
+        return None
+    if os.path.isfile(os.path.join(folder, CONTINUE)) or not report.get("ended"):
+        return None
+    if "settings" not in report:
+        raise SystemExit(f"--resume: the run in {folder} has ended, from before a run could go on: see its report")
+    refuse_other_settings(report["settings"], settings, folder)
+    return report
+
+
+def to_go_on_from(folder, settings, log):
+    """The update a run that was cut off left off at in `folder`, or None where there is nothing to go on from.  The
+    weights themselves are read later (`take_up`), once the workers of the loader have been begun: a worker keeps what
+    is open when it is begun, for as long as it lives."""
+    path = os.path.join(folder, CONTINUE)
+    if not os.path.isfile(path):
+        if glob.glob(os.path.join(folder, "weights_*.pt")):
+            raise SystemExit(
+                f"--resume: {folder} holds weights and no {CONTINUE}: that run cannot be gone on with; give another "
+                "--out, or --overwrite to write over it"
+            )
+        log(f"--resume: nothing in {folder} to go on from; the run begins")
+        return None
+    state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)  # its tensors stay on the disk
+    refuse_other_settings(json.loads(state["settings"]), settings, folder)
+    return int(state["update"])
+
+
+def take_up(folder, encoder, head, optimizer, scaler):
+    """Put what a run that was cut off left in `folder` into its parts, and give back the rest of it.  Nothing is
+    left pointing into the file: an optimiser takes over those tensors it is given that are where they should be (the
+    step counts, which stay on the CPU), and the file, long since replaced, would stay on the disk as long as they."""
+    state = torch.load(os.path.join(folder, CONTINUE), map_location="cpu", weights_only=True, mmap=True)
+    encoder.load_state_dict(state["encoder"])
+    head.load_state_dict(state["head"])
+    optimizer.load_state_dict(state["optimizer"])
+    for its in optimizer.state.values():
+        # one on the GPU was copied there, and has nothing to do with the file
+        on_the_cpu = {key: v for key, v in its.items() if torch.is_tensor(v) and v.device.type == "cpu"}
+        its.update({key: value.clone() for key, value in on_the_cpu.items()})
+    scaler.load_state_dict(state["scaler"])
+    torch.set_rng_state(state["random"]["cpu"].clone())
+    if torch.cuda.is_available() and state["random"]["cuda"]:
+        torch.cuda.set_rng_state_all([one.clone() for one in state["random"]["cuda"]])
+    rest = {key: json.loads(state[key]) for key in ("report", "window", "by_length")}
+    rest["by_length"] = {int(length): its for length, its in rest["by_length"].items()}  # JSON's names are text
+    return {**rest, "seconds": state["seconds"], "waited": state["waited"]}
+
+
+def let_go_of_the_lock(like, worker=None):
+    """For a worker of the loader: close the lock of the run where it was handed down (`like`: number, device and
+    inode of the file).  A run that is killed is then gone with its lock, though a worker may hang on a video."""
+    number, device, inode = like
+    try:
+        its = os.fstat(number)
+    except OSError:
+        return  # a worker that was not forked has none of it
+    if (its.st_dev, its.st_ino) == (device, inode):
+        os.close(number)
+
+
+def reading_already_taken(folder, update):
+    """The reading at `update` if the run took it before it was cut off, else None.  report.json is written after a
+    reading and `continue.pt` before it.  One at update 0 is taken again (the file can be that of a run written
+    over), and so is one with a number missing."""
+    try:
+        with open(os.path.join(folder, "report.json")) as handle:
+            last = dict(json.load(handle)["along"][-1])
+    except (OSError, ValueError, KeyError, IndexError):
+        return None
+    if not update or last.pop("update", None) != update:
+        return None
+    parts = [last, last["in_a_clip"]] if "in_a_clip" in last else [last]
+    numbers = [value for part in parts for key in ("sensitivity", "share") for value in part.get(key, {}).values()]
+    return None if any(value is None for value in numbers) else last
 
 
 def mean_sensitivity(reading, pairs=READ_PAIRS):
@@ -421,10 +593,12 @@ class PointTrackReading:
         return {**reading, "seconds": time.time() - started, "file": found[0]}
 
 
-def train(args, encoder, head, batches, device, dtype=None, read=None, log=print):
+def train(args, encoder, head, batches, device, dtype=None, read=None, log=print, settings=None, go_on=None):
     """Train `encoder` and `head` on `batches` (an iterator of collated
     batches) and return the report.  read(path of saved weights, update) ->
-    a reading, or None for no readings."""
+    a reading, or None for no readings.  settings: what a run that goes on
+    from this one is checked against.  go_on: the update to go on from, that
+    `to_go_on_from` gave; the first of `batches` is then its."""
     setting = ARMS[args.arm]
     grid = args.size // encoder.patch_size
     tokens_per_frame = grid * grid
@@ -435,21 +609,51 @@ def train(args, encoder, head, batches, device, dtype=None, read=None, log=print
     )
     scaler = torch.amp.GradScaler(device.type, enabled=dtype is torch.float16 and device.type == "cuda")
     report = {"loss": [], "along": [], "ended": None, "kept": []}
+    window, by_length, started, waited, begin, taken = {}, {}, time.time(), 0.0, go_on or 0, None
     folder = args.folder
     os.makedirs(folder, exist_ok=True)
+    if go_on is not None:
+        left = take_up(folder, encoder, head, optimizer, scaler)
+        report, window, by_length, waited = (left[key] for key in ("report", "window", "by_length", "waited"))
+        report.setdefault("went_on_at", []).append(begin)
+        started = time.time() - left["seconds"]
+        taken = reading_already_taken(folder, begin)
 
     def write():
-        with open(os.path.join(folder, "report.json"), "w") as handle:
-            json.dump(without_nan(report), handle, indent=1, allow_nan=False)
+        write_json(os.path.join(folder, "report.json"), without_nan(report))
 
-    def save_and_read(update):
-        """Save, read, and say whether the run is to stop."""
+    def save_to_go_on(update):
+        """Before the weights and the reading of this update: a run cut off in either goes on from here."""
+        everything = {
+            "update": int(update),
+            "encoder": encoder.state_dict(),
+            "head": head.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "scaler": scaler.state_dict(),
+            "random": {
+                "cpu": torch.get_rng_state(),
+                "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
+            },
+            # as text: nothing but numbers and names is read back, whatever kind of number was put in
+            "report": json.dumps(report),
+            "window": json.dumps(window, default=float),
+            "by_length": json.dumps(by_length, default=float),
+            "seconds": time.time() - started,
+            "waited": waited,
+            "settings": json.dumps(settings or {}),
+        }
+        write_whole(os.path.join(folder, CONTINUE), lambda handle: torch.save(everything, handle))
+
+    def save_and_read(update, taken=None):
+        """Save, read (or use the reading already taken), and say whether the run is to stop."""
         path = os.path.join(folder, f"weights_{update:06d}.pt")
+        if go_on is None or update != begin:  # else it is what the run goes on from
+            save_to_go_on(update)
         save(path, encoder, head, update, args.arm)
         stop = False
         if read is not None:
             free_for_a_reading(device)
-            reading = read(path, update)
+            reading = taken or read(path, update)
             report["along"].append({"update": update, **reading})
             pairs = ", ".join(
                 f"{pair}: {reading['sensitivity'][pair]:.2f} / {reading['share'][pair]:+.2f}"
@@ -472,17 +676,31 @@ def train(args, encoder, head, batches, device, dtype=None, read=None, log=print
         write()
         return stop
 
+    def stopped_at(done):
+        report["ended"] = (
+            f"stopped at update {done}: sensitivity {mean_sensitivity(report['along'][-1]):.2f} against "
+            f"{mean_sensitivity(report['along'][0]):.2f} before the first update, a fall of "
+            f"{args.stop_fall} or more"
+        )
+        if not math.isfinite(mean_sensitivity(report["along"][-1])):
+            report["ended"] = f"stopped at update {done}: the sensitivity read is not a number"
+        log(report["ended"])
+
     encoder.train()
     head.train()
     for p in released:
-        p.requires_grad_(False)
-    if save_and_read(0):
-        if not math.isfinite(mean_sensitivity(report["along"][0])):
-            raise RuntimeError("the first reading is not a number: the rule that stops a run could not be read")
-        raise RuntimeError("the first reading cannot be under itself")
+        p.requires_grad_(begin > args.freeze)  # at --freeze itself the loop does it
+    if save_and_read(begin, taken):
+        if begin == 0:
+            if not math.isfinite(mean_sensitivity(report["along"][0])):
+                raise RuntimeError("the first reading is not a number: the rule that stops a run could not be read")
+            raise RuntimeError("the first reading cannot be under itself")
+        if begin < args.steps:
+            stopped_at(begin)
     several = len(getattr(args, "lengths", None) or (2,)) > 1
-    window, by_length, started, waited = {}, {}, time.time(), 0.0
-    for update in range(args.steps):
+    if begin == 0:
+        started = time.time()
+    for update in range(begin, begin if report["ended"] else args.steps):
         asked = time.time()
         batch = {key: value.to(device, non_blocking=True) for key, value in next(batches).items()}
         waited += time.time() - asked
@@ -548,16 +766,9 @@ def train(args, encoder, head, batches, device, dtype=None, read=None, log=print
             window, by_length = {}, {}
         if done % args.save_every == 0 or done == args.steps:
             if save_and_read(done) and done < args.steps:
-                report["ended"] = (
-                    f"stopped at update {done}: sensitivity {mean_sensitivity(report['along'][-1]):.2f} against "
-                    f"{mean_sensitivity(report['along'][0]):.2f} before the first update, a fall of "
-                    f"{args.stop_fall} or more"
-                )
-                if not math.isfinite(mean_sensitivity(report["along"][-1])):
-                    report["ended"] = f"stopped at update {done}: the sensitivity read is not a number"
-                log(report["ended"])
+                stopped_at(done)
                 break
-    else:
+    if report["ended"] is None:
         report["ended"] = f"ran its {args.steps} updates"
         if report["along"] and not math.isfinite(mean_sensitivity(report["along"][-1])):
             report["ended"] += "; the last sensitivity read is not a number"
@@ -609,6 +820,12 @@ def build_parser():
         help="weights a stage D run saved: begin from them and not from the released model (the folder gets -warm)",
     )
     parser.add_argument("--overwrite", action="store_true", help="write into a folder that holds a run's weights")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help=f"go on with a run that was cut off, from its {CONTINUE}: the same command with this added; with "
+        "nothing to go on from the run begins, and one that has ended is left as it is",
+    )
     parser.add_argument("--steps", type=int, default=9000)
     parser.add_argument("--batch", type=int, default=16, help="moments per update of two-frame views; fewer of longer")
     parser.add_argument("--size", type=int, default=224, help="pixels a side: LeVJEPA was trained at 224")
@@ -637,6 +854,15 @@ def build_parser():
 
 
 def main(argv=None, log=None, read=None):
+    held = []  # the lock of the folder, let go of however the run ends
+    try:
+        return run(argv, log, read, held)
+    finally:
+        for handle in held:
+            handle.close()  # not unlocked by hand: a reading that outlives the run would lose the lock with it
+
+
+def run(argv, log, read, held):
     log = log or (lambda *a: print(*a, flush=True))
     args = build_parser().parse_args(argv)
     if args.rendered and not args.toy:
@@ -659,10 +885,13 @@ def main(argv=None, log=None, read=None):
         raise SystemExit(f"--freeze {args.freeze} --ramp {args.ramp}: 0 or more")
     if lengths != (2,) and setting["on"] != "patches":
         raise SystemExit(f"--lengths: arm {args.arm} acts on the summary token; several lengths are not for it")
+    if args.resume and args.overwrite:
+        raise SystemExit("--resume goes on with the run in the folder and --overwrite writes over it: one of the two")
     if args.start_from and not os.path.isfile(args.start_from):
         raise SystemExit(f"--start-from {args.start_from}: no such file")
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     dtype = preflight.DTYPES[args.dtype] if device.type == "cuda" else None
+    paths = None if args.rendered else video.read_list(args.videos)
     torch.manual_seed(args.seed)
     log(f"arm {args.arm} ({PURPOSE[args.arm]}), seed {args.seed}; drawn views of {list(lengths)} frames")
     several = lengths != (2,)  # an arm of two frames draws exactly what it drew before there were lengths
@@ -677,10 +906,27 @@ def main(argv=None, log=None, read=None):
     grid = args.size // encoder.patch_size
     head = build_head(dim, grid, args.width, args.size, encoder.patch_size, setting, small=args.toy).to(device)
     args.folder = os.path.join(args.out, f"{name}-{args.arm}-seed{args.seed}" + folder_tag(args, setting, lengths))
-    if glob.glob(os.path.join(args.folder, "weights_*.pt")) and not args.overwrite:
+    held.append(one_run_at_a_time(args.folder))
+    settings, go_on = settings_of(args, device, paths), None
+    if args.resume:
+        report = already_ended(args.folder, settings)
+        if report is not None:
+            log(f"--resume: the run in {args.folder} has ended ({report['ended']}); nothing is done")
+            return report
+        go_on = to_go_on_from(args.folder, settings, log)
+    elif args.overwrite:
+        for left in (CONTINUE, "report.json"):  # else --resume could go on with the run that is written over
+            if os.path.isfile(os.path.join(args.folder, left)):
+                os.remove(os.path.join(args.folder, left))
+    elif glob.glob(os.path.join(args.folder, "weights_*.pt")):
         raise SystemExit(
-            f"{args.folder} holds the weights of a run already: give another --out, or --overwrite to write over them"
+            f"{args.folder} holds the weights of a run already: give another --out, or --overwrite to write over "
+            "them, or --resume to go on with a run that was cut off"
         )
+    for part in glob.glob(os.path.join(args.folder, "*.part")):
+        os.remove(part)  # half a file, of a run that was cut off as it wrote it: no run is at work here now but this
+    begin = go_on or 0
+    gone = min(begin, args.steps - 1)  # batches not asked for again; one is always needed, for the check below
 
     generator = torch.Generator().manual_seed(1000 + args.seed)
     if args.rendered:
@@ -693,17 +939,24 @@ def main(argv=None, log=None, read=None):
                 step += 1
 
         batches, frames = forever(), "the rendered world of stage A"
+        for _ in range(gone):
+            next(batches)
     else:
-        paths = video.read_list(args.videos)
-        dataset = video.VideoMoments(paths, args.size, setting["horizon"], seed=args.seed)
+        # a run that goes on draws other moments than those of its first updates, which a worker would else repeat
+        dataset = video.VideoMoments(paths, args.size, setting["horizon"], seed=args.seed + 1_000_003 * begin)
         how = dict(num_workers=args.workers, pin_memory=device.type == "cuda", persistent_workers=args.workers > 0)
+        if args.workers:
+            its = os.fstat(held[0].fileno())
+            how["worker_init_fn"] = functools.partial(let_go_of_the_lock, (held[0].fileno(), its.st_dev, its.st_ino))
         if several:
             by_length = video.BatchesOfOneLength(len(dataset), args.batch, args.steps, lengths, generator)
+            by_length = video.AfterTheFirst(by_length, gone) if gone else by_length
             loader = torch.utils.data.DataLoader(dataset, batch_sampler=by_length, **how)
         else:
             sampler = torch.utils.data.RandomSampler(
                 dataset, replacement=True, num_samples=args.steps * args.batch, generator=generator
             )
+            sampler = video.AfterTheFirst(sampler, gone * args.batch) if gone else sampler
             how.update(batch_size=args.batch, sampler=sampler, drop_last=True)
             loader = torch.utils.data.DataLoader(dataset, **how)
         batches, frames = iter(loader), f"{len(paths)} videos of {os.path.abspath(args.videos)}"
@@ -723,6 +976,9 @@ def main(argv=None, log=None, read=None):
             "(0 and 0 for a run begun from weights, where --freeze and --ramp do not say otherwise)"
         )
 
+    if go_on is not None:
+        log(f"goes on from update {begin} of {args.steps}, where the run in {args.folder} was cut off")
+
     def with_the_first():
         yield first
         yield from batches
@@ -731,8 +987,9 @@ def main(argv=None, log=None, read=None):
         read = PointTrackReading(
             args.levjepa, args.tapvid, os.path.join(args.folder, "readings"), args.read_videos, args.read_every,
             args.read_size, in_a_clip=several,
+            run=functools.partial(subprocess.run, pass_fds=[handle.fileno() for handle in held]),  # it holds the lock
         )  # fmt: skip
-    report = train(args, encoder, head, with_the_first(), device, dtype, read, log)
+    report = train(args, encoder, head, with_the_first(), device, dtype, read, log, settings, go_on)
     for length, counts in sorted(report.get("passed_over", {}).items(), key=lambda item: int(item[0])):
         if several or counts["too_short"] or counts["unreadable"]:
             log(
@@ -750,24 +1007,16 @@ def main(argv=None, log=None, read=None):
         "batch_by_length": {str(length): size for length, size in batch_by_length.items()},
         "started_from": started_from,
         "arguments": {key: value for key, value in vars(args).items()},
-        "constants": {
-            "gaps_s": video.GAPS_S,
-            "reference_s": video.REFERENCE_S,
-            "horizons_s": video.HORIZONS_S,
-            "step_horizons": video.STEP_HORIZONS,
-            "crop_scale": video.CROP_SCALE,
-            "regulariser_per_frame": stage_a.REGULARISER_PER_FRAME,
-            "difference_weight": DIFFERENCE_WEIGHT,
-            "read_pairs": READ_PAIRS,
-        },
+        "constants": constants(),
+        "settings": settings,
         "encoder": name,
         "frames": frames,
         "differs_from_released_before_training": apart,
         "most_gpu_memory_gb": None if most is None else {"in_use": most[0], "held": most[1]},
         **report,
     }
-    with open(os.path.join(args.folder, "report.json"), "w") as handle:
-        json.dump(without_nan(report), handle, indent=1, allow_nan=False)
+    write_json(os.path.join(args.folder, "report.json"), without_nan(report))
+    os.remove(os.path.join(args.folder, CONTINUE))  # it has ended: nothing to go on from
     log(f"{report['ended']}; written to {args.folder}")
     return report
 
