@@ -56,13 +56,17 @@ largest are given too.  The lines asked of it before any run are in the code (`A
 import numpy as np
 import torch
 
-from evals.input_format_study import follow, pointtrack
+from evals.input_format_study import follow, foresee, pointtrack
 
 GAPS = (2, 4)  # frames before t from which its velocity is taken
 AHEAD = (1, 2, 4, 6, 12, 24)  # frames ahead
 SOON = 6  # frames: the furthest ahead that the readings by distance moved take in
 NEAR = 16.0  # px: a patch
 KINDS = ("true", "tokens", "pixels", "both", "stays")
+PATH = ("path_true", "path")  # foreseen from the whole of the last frames, and trusted as far as such paths go on
+LAGS = (1, 2, 4)  # frames before t at which a point is searched for
+AFTER = (1, 2, 4, 6)  # frames after t by which it is learned how things move, in other videos
+LESSON = 400  # rows of a video, at most, that this is learned from
 WORTH = 0.05  # followed less watched, under which `gets` is a share of nothing
 # (name, encoder: "pair" of frames a token, "frame" a token, or any, kind, measure, least, under or over, value,
 # frames ahead, patches moved): the predictions, with g of 4 frames.  "over" asks for the interval too.
@@ -74,42 +78,150 @@ ASKED = (
     ("131", "frame", "both", "gets", "least", 0.50, (1, 6), (1.0, 2.0)),
     ("132", "pair", "true", "gets", "least", 0.70, (1, 6), (1.0, 2.0)),
     ("133", "any", "both", "over_stays", "over", 0.0, (1, 6), (0.0, np.inf)),
+    ("134", "any", "path", "over_stays", "over", 0.0, (2, 4), (0.0, np.inf)),
+    ("135", "any", "path", "gets", "least", 0.50, (2, 4), (1.0, np.inf)),
+    ("136", "any", "path", "over_stays", "least", -0.01, (2, 4), (0.0, 0.5)),
+    ("137", "any", "path", "over_both", "over", 0.0, (2, 4), (0.0, np.inf)),
+    ("142", "any", "path_true", "over_stays", "over", 0.0, (2, 4), (0.0, np.inf)),
 )
 ASKED_GAP = 4
 
 
-def velocities(looks, frames, tracks, point, now, gap, patch, pixels=True):
-    """The velocity of each row, [rows, 2] pixels a frame, in every way: {kind: array}, and for `both` which way
-    answered ("pixels", "tokens", "none": 0, 1, 2).
-
-    looks [T, G, G, D] and frames [T, 3, S, S] on one device; tracks [points, T, 2] pixels of the square; point,
-    now [rows]: which point, at which frame t."""
+def before(looks, frames, tracks, seen, patch, every, pixels=True):
+    """Where every point was found `LAGS` frames before each `every`th frame in which it is seen, by the match both
+    ways: {"point", "now" [n]; "row" [points, T], which of the n, or -1; "way": the ways of matching; "from"
+    [ways, n, lags, 2]: where it is less where it was found, pixels of the square; "sure" [ways, n, lags]}."""
     scale = 256.0 / frames.shape[-1]
-    at = tracks[point, now]
-    out = {"true": (at - tracks[point, now - gap]) / gap, "stays": np.zeros_like(at)}
-    here, before = (torch.as_tensor(x, device=looks.device) for x in (now, now - gap))
-    where = torch.as_tensor(at, device=looks.device, dtype=torch.float32)
+    point, now = np.nonzero(seen)
+    keep = (now % every == 0) & (now >= GAPS[0])
+    point, now = point[keep], now[keep]
+    row = np.full(seen.shape, -1)
+    row[point, now] = np.arange(len(point))
     ways = {"tokens": lambda f, p, o: follow.match_tokens(looks, f, p, o, patch)}
     if pixels:
         ways["pixels"] = lambda f, p, o: follow.match_pixels(frames, f, p, o, patch)
-    answers = {}
-    for name, search in ways.items():
-        place, alike, back = follow.match(search, here, where, before)
-        out[name] = (where - place).cpu().numpy().astype(np.float64) / gap
-        answers[name] = (back.cpu().numpy() * scale <= follow.WRONG[name]) & (alike.cpu().numpy() != 0)
-    by_pixels = answers.get("pixels", np.zeros(len(at), dtype=bool))
-    said = np.where(by_pixels, 0, np.where(answers["tokens"], 1, 2))
+    gone = np.full((len(ways), len(point), len(LAGS), 2), np.nan)
+    sure = np.zeros((len(ways), len(point), len(LAGS)), dtype=bool)
+    for j, lag in enumerate(LAGS):
+        some = np.flatnonzero(now >= lag)
+        if len(some) == 0:
+            continue
+        here, then = (torch.as_tensor(x, device=looks.device) for x in (now[some], now[some] - lag))
+        where = torch.as_tensor(tracks[point[some], now[some]], device=looks.device, dtype=torch.float32)
+        for i, (name, search) in enumerate(ways.items()):
+            place, alike, back = follow.match(search, here, where, then)
+            gone[i, some, j] = (where - place).cpu().numpy().astype(np.float64)
+            sure[i, some, j] = (back.cpu().numpy() * scale <= follow.WRONG[name]) & (alike.cpu().numpy() != 0)
+    return {"point": point, "now": now, "row": row, "way": tuple(ways), "from": gone, "sure": sure}
+
+
+def _said(found, rows, lag):
+    """By which way `both` goes of the rows, at one of `LAGS`: 0 pixels, 1 tokens, 2 none."""
+    sure = dict(zip(found["way"], found["sure"][:, rows, LAGS.index(lag)]))
+    return np.where(sure.get("pixels", False), 0, np.where(sure["tokens"], 1, 2))
+
+
+def velocities(found, rows, tracks, gap):
+    """The velocity of `rows` of `before`'s, [rows, 2] pixels a frame, in every way: {kind: array}, and for `both`
+    which way answered ("pixels", "tokens", "none": 0, 1, 2)."""
+    point, now = found["point"][rows], found["now"][rows]
+    at = tracks[point, now]
+    out = {"true": (at - tracks[point, now - gap]) / gap, "stays": np.zeros_like(at)}
+    for name, gone in zip(found["way"], found["from"]):
+        out[name] = gone[rows, LAGS.index(gap)] / gap
+    said = _said(found, rows, gap)
     out["both"] = np.where(said[:, None] == 0, out.get("pixels", out["stays"]), out["tokens"])
     out["both"][said == 2] = 0.0
     return out, said
 
 
-def of_video(looks, frames, tracks, seen, patch, every, pixels=True):
+def paths(found, rows, tracks, seen, scale, lags=LAGS):
+    """The places of `rows` before, relative to where they are now, in pixels of 256: {"places" [n, lags, 2] as `both`
+    found them, "way" [n, lags]: by 0 pixels, 1 tokens, 2 none; "true" [n, lags, 2] and "seen" [n, lags]: as people
+    marked them}."""
+    point, now = found["point"][rows], found["now"][rows]
+    way = np.stack([_said(found, rows, lag) for lag in lags], axis=1)
+    here = [LAGS.index(lag) for lag in lags]
+    by = {name: -gone[rows][:, here] * scale for name, gone in zip(found["way"], found["from"])}
+    places = np.where(way[..., None] == 0, by.get("pixels", by["tokens"]), by["tokens"])
+    then = now[:, None] - np.array(lags)[None]
+    marked = seen[point[:, None], np.maximum(then, 0)] & (then >= 0)
+    true = (tracks[point[:, None], np.maximum(then, 0)] - tracks[point, now][:, None]) * scale
+    return {"places": np.where(way[..., None] < 2, places, 0.0), "way": way, "true": true, "seen": marked}
+
+
+def lesson(found, tracks, seen, scale):
+    """What one video has to teach of how things move: `paths` of `LESSON` of its rows at most, evenly; where those
+    points were marked after: "after" [n, `AFTER`, 2] and "later" [n, `AFTER`], whether they were; and how far off
+    their matches by token are, whichever way `both` goes: "off" [n, lags, 2], and "sure" [n, lags] of them."""
+    n = len(found["point"])
+    rows = np.unique(np.linspace(0, n - 1, min(n, LESSON)).round().astype(int)) if n else np.arange(0)
+    out = paths(found, rows, tracks, seen, scale)
+    tokens = found["way"].index("tokens")
+    out["sure"] = found["sure"][tokens][rows] & out["seen"]
+    out["off"] = np.where(out["sure"][..., None], -found["from"][tokens][rows] * scale - out["true"], 0.0)
+    point, now = found["point"][rows], found["now"][rows]
+    then = now[:, None] + np.array(AFTER)[None]
+    inside = np.minimum(then, seen.shape[1] - 1)
+    out["later"] = seen[point[:, None], inside] & (then < seen.shape[1])
+    out["after"] = (tracks[point[:, None], inside] - tracks[point, now][:, None]) * scale
+    return out
+
+
+def _errors(way, sizes):
+    return np.array([*sizes[:2], np.inf])[way]
+
+
+def _size(off):
+    """The size of an error from the middle one, as of a bell curve, so that a few wrong matches do not make it."""
+    return max(1.4826 * float(np.median(off)), foresee.HAND) if len(off) else follow.WRONG["tokens"]
+
+
+def learn(lessons, names):
+    """How things move and how far off the matches are, for every video from the others and for any other video from
+    all: {"names"; "sizes" [videos + 1, 3], px: how far off a match is that `both` has by pixels, one that it has by
+    tokens (the pixels having failed), and any sure one by tokens; "found", "true" [videos + 1, grid]: `foresee.fit`
+    for places found so and for places marked}."""
+    all_ = {key: np.concatenate([one[key] for one in lessons]) for key in lessons[0]}
+    video = np.repeat(np.arange(len(lessons)), [len(one["way"]) for one in lessons])
+    n = len(video)
+    times = np.tile(np.array([-lag for lag in LAGS] + list(AFTER), dtype=np.float64), (n, 1))
+    after = np.where(all_["later"], foresee.HAND, np.inf)
+    by_hand = [False] * len(LAGS) + [True] * len(AFTER)
+    by_eye = np.concatenate([np.where(all_["seen"], foresee.HAND, np.inf), after], axis=1)
+    true = foresee.explains(np.concatenate([all_["true"], all_["after"]], axis=1), times, by_eye)
+    found = np.concatenate([all_["places"], all_["after"]], axis=1)
+    off = np.abs(all_["places"] - all_["true"])
+    out = {"names": list(names), "sizes": [], "found": [], "true": []}
+    for leave in [*range(len(lessons)), None]:
+        others = np.ones(n, dtype=bool) if leave is None else video != leave
+        there = all_["seen"] & others[:, None]
+        sizes = [_size(off[(all_["way"] == way) & there]) for way in (0, 1)]
+        sizes.append(_size(np.abs(all_["off"][all_["sure"] & others[:, None]])))
+        errors = np.concatenate([_errors(all_["way"], sizes), after], axis=1)
+        logs = foresee.explains(found[others], times[others], errors[others], marked=by_hand)
+        out["sizes"].append(sizes)
+        out["found"].append(foresee.fit(logs, video[others]))
+        out["true"].append(foresee.fit(true, video, leave))
+    return {key: value if key == "names" else np.array(value) for key, value in out.items()}
+
+
+def learned_for(learned, name):
+    """What `learn` has for the video `name`: from the others, if it was among those learned from."""
+    names = [str(one) for one in learned["names"]]
+    row = names.index(name) if name in names else len(names)
+    return {key: learned[key][row] for key in ("sizes", "found", "true")}
+
+
+def of_video(looks, frames, tracks, seen, patch, every, pixels=True, found=None, learned=None):
     """The rows of one video: {name: array [rows], or [kinds, rows] for "off", "carried" and "outside"}, or None.
-    seen [points, T]: visible and inside the square.  Every `every`th frame is a t."""
+    seen [points, T]: visible and inside the square.  Every `every`th frame is a t.  found: `before`'s, if it is
+    there already.  learned: `learned_for` this video, and then the kinds of `PATH` are read too."""
     scale, size = 256.0 / frames.shape[-1], frames.shape[-1]
-    kinds = [kind for kind in KINDS if pixels or kind != "pixels"]
+    kinds = [kind for kind in KINDS if pixels or kind != "pixels"] + (list(PATH) if learned is not None else [])
     n_frames, parts = tracks.shape[1], []
+    if found is None:
+        found = before(looks, frames, tracks, seen, patch, every, pixels)
     for gap in GAPS:
         point, now = np.nonzero(seen[:, gap:] & seen[:, : n_frames - gap])
         now = now + gap
@@ -117,7 +229,16 @@ def of_video(looks, frames, tracks, seen, patch, every, pixels=True):
         point, now = point[keep], now[keep]
         if len(point) == 0:
             continue
-        velocity, said = velocities(looks, frames, tracks, point, now, gap, patch, pixels)
+        rows = found["row"][point, now]
+        velocity, said = velocities(found, rows, tracks, gap)
+        if learned is not None:
+            lags = [lag for lag in LAGS if lag <= gap]
+            path = paths(found, rows, tracks, seen, scale, lags)
+            times = np.tile(-np.array(lags, dtype=np.float64), (len(rows), 1))
+            errors = {
+                "path": _errors(path["way"], learned["sizes"]),
+                "path_true": np.where(path["seen"], foresee.HAND, np.inf),
+            }
         for ahead in AHEAD:
             some = np.flatnonzero(now + ahead < n_frames)
             some = some[seen[point[some], now[some] + ahead]]
@@ -135,7 +256,14 @@ def of_video(looks, frames, tracks, seen, patch, every, pixels=True):
             def alike(places):
                 return (mine * look(then, places)).sum(dim=1).float().cpu().numpy().astype(np.float64)
 
-            foreseen = {kind: p + ahead * velocity[kind][some] for kind in kinds}
+            foreseen = {kind: p + ahead * velocity[kind][some] for kind in kinds if kind not in PATH}
+            if learned is not None:
+                h = np.full(len(some), float(ahead))
+                for kind, places, weights in (("path_true", "true", "true"), ("path", "places", "found")):
+                    goes = foresee.foretell(
+                        learned[weights], path[places][some], times[some], errors[kind][some], h
+                    )  # fmt: skip
+                    foreseen[kind] = p + goes / scale
             parts.append(
                 {
                     "gap": np.full(len(some), gap),
@@ -198,6 +326,9 @@ def reading(rows, some, kinds, n_boot=1000, seed=0, patch=16.0):
             "gets": _ratio(gain, to_be_had, video, some if worth else np.zeros_like(some), n_boot, seed),
             "outside": float(rows["outside"][k][some].mean()) if some.any() else float("nan"),
         }
+        if kind in PATH:
+            more = rows["carried"][k] - rows["carried"][list(kinds).index("both")]
+            out[kind]["over_both"] = _ratio(more, one, video, some, n_boot, seed)
     out["both_answered_by"] = {
         name: float((rows["said"][some] == i).mean()) if some.any() else float("nan")
         for i, name in enumerate(("pixels", "tokens", "none"))
@@ -210,10 +341,15 @@ def read_ahead(rows, kinds, n_boot=1000, seed=0, encoder="pair", patch=16.0):
     far the point goes; by how far ahead, where it goes a patch or more, and two; and the lines asked of this
     `encoder` ("pair" or "frame": what a token is of), which are for patches of 16 px of the 256-pixel square
     (`patch`) and for `both` with the pixels in it."""
-    soon, report = rows["ahead"] <= SOON, {"everywhere": {}, "by_move": {}, "by_ahead": {}, "asked": []}
+    soon = rows["ahead"] <= SOON
+    report = {"everywhere": {}, "every_ahead": {}, "by_move": {}, "by_ahead": {}, "asked": []}
     for gap in GAPS:
         mine = rows["gap"] == gap
         report["everywhere"][str(gap)] = reading(rows, mine & soon, kinds, n_boot, seed, patch)
+        report["every_ahead"][str(gap)] = [
+            {"frames": ahead, **reading(rows, mine & (rows["ahead"] == ahead), kinds, n_boot, seed, patch)}
+            for ahead in AHEAD
+        ]
         report["by_move"][str(gap)] = [
             {**name, **reading(rows, mine & soon & some, kinds, n_boot, seed, patch)}
             for name, some in follow._bins(rows["patches"])
@@ -225,13 +361,14 @@ def read_ahead(rows, kinds, n_boot=1000, seed=0, encoder="pair", patch=16.0):
             for here in [mine & (rows["ahead"] == ahead) & (rows["patches"] >= least)]
         ]
     for name, of_encoder, kind, measure, way, value, (near, far), (low, high) in ASKED:
-        if of_encoder not in ("any", encoder) or patch != NEAR or (kind == "both" and "pixels" not in kinds):
+        without = kind not in kinds or (kind in ("both", "path") and "pixels" not in kinds)
+        if of_encoder not in ("any", encoder) or patch != NEAR or without:
             continue  # another encoder's line, or not the reading it was written for
         some = (rows["gap"] == ASKED_GAP) & (rows["ahead"] >= near) & (rows["ahead"] <= far)
         found = reading(rows, some & (rows["patches"] >= low) & (rows["patches"] < high), kinds, n_boot, seed, patch)
         got = found[kind][measure]
         met = {"least": got["value"] >= value, "under": got["value"] < value, "over": got["low"] > value}[way]
-        met = bool(met) if np.isfinite(got["value"]) else None
+        met = bool(met) if np.isfinite([got["value"], got["low"], got["high"]]).all() else None
         report["asked"].append(
             {"name": name, "kind": kind, "measure": measure, "asked": f"{way} {value:g}", "met": met,
              "rows": found["rows"], "videos": found["videos"], "largest_video": found["largest_video"],
@@ -251,7 +388,7 @@ def format_report(report, kinds):
 
     def of(entry):
         out = [
-            f"      {kind:<7} on it {span(entry[kind]['on'])}, mean of videos "
+            f"      {kind:<9} on it {span(entry[kind]['on'])}, mean of videos "
             f"{entry[kind]['on_mean_of_videos']:.2f}   off by {entry[kind]['off_by']:5.1f} px, "
             f"{entry[kind]['off_by_share']:.2f} of the way, out of the picture {entry[kind]['outside']:.2f}   "
             f"carried {span(entry[kind]['carried'])}   gets {span(entry[kind]['gets'])}   "
@@ -272,6 +409,13 @@ def format_report(report, kinds):
             f"{count(entry)}",
             *(of(entry) if entry["rows"] else []),
         ]
+        for one in report["every_ahead"][gap]:
+            if one["rows"]:
+                lines.append(
+                    f"   every point, {one['frames']} frames ahead ({one['rows']} rows), over staying: "
+                    + ", ".join(f"{kind} {span(one[kind]['over_stays'])}" for kind in kinds if kind != "stays")
+                    + f"; to be had {span(one['to_be_had'])}"
+                )
     for gap, bins in report["by_move"].items():
         lines.append(f"velocity over the {gap} frames before, foreseen up to {SOON} frames ahead, by patches moved")
         for entry in bins:

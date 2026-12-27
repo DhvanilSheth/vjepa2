@@ -18,7 +18,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from evals.input_format_study import ahead, follow, pointtrack, run
+from evals.input_format_study import ahead, follow, foresee, pointtrack, run
 from tests.probes import test_follow
 from tests.probes.test_follow import PatchLooks, generator, slid
 
@@ -137,8 +137,13 @@ class TheRows(unittest.TestCase):
         with mock.patch.object(follow, "match", match), \
                 mock.patch.object(follow, "match_tokens", lambda *a: "tokens"), \
                 mock.patch.object(follow, "match_pixels", lambda *a: "pixels"):
-            got, said = ahead.velocities(looks, frames, tracks, np.arange(5), np.full(5, 6), 4, PATCH)
-            alone, by_tokens = ahead.velocities(looks, frames, tracks, np.arange(5), np.full(5, 6), 4, PATCH, False)
+            seen = np.zeros((5, 9), dtype=bool)
+            seen[:, 6] = True
+            found = ahead.before(looks, frames, tracks, seen, PATCH, 1)
+            np.testing.assert_array_equal(found["row"][:, 6], np.arange(5))
+            got, said = ahead.velocities(found, np.arange(5), tracks, 4)
+            found = ahead.before(looks, frames, tracks, seen, PATCH, 1, pixels=False)
+            alone, by_tokens = ahead.velocities(found, np.arange(5), tracks, 4)
         np.testing.assert_array_equal(said, [0, 1, 1, 2, 1])
         np.testing.assert_allclose(got["both"], np.array([1.0, 2.0, 2.0, 0.0, 2.0])[:, None] * [1, 1] / 4)
         np.testing.assert_allclose(got["pixels"], 0.25)
@@ -152,12 +157,154 @@ class TheRows(unittest.TestCase):
         tracks = 40 + speeds[:, None, None] * np.arange(30)[None, :, None] * np.array([1.0, 0.0])
         seen = np.random.default_rng(1).uniform(size=(4, 30)) < 0.7
 
-        def velocities(looks, frames, tracks, point, now, gap, patch, pixels):
-            return {kind: np.zeros((len(point), 2)) for kind in ahead.KINDS}, point
+        def before(looks, frames, tracks, seen, patch, every, pixels):
+            return {"row": np.repeat(np.arange(4)[:, None], 30, axis=1)}
 
-        with mock.patch.object(ahead, "velocities", velocities):
+        def velocities(found, rows, tracks, gap):
+            return {kind: np.zeros((len(rows), 2)) for kind in ahead.KINDS}, rows
+
+        with mock.patch.object(ahead, "velocities", velocities), mock.patch.object(ahead, "before", before):
             rows = ahead.of_video(field(np.zeros((30, 2))), torch.zeros(30, 3, 128, 128), tracks, seen, PATCH, 1)
         np.testing.assert_allclose(speeds[rows["said"]], rows["patches"] * PATCH / rows["ahead"], rtol=1e-9)
+
+    def lessons(self, n=4):
+        """Of made-up videos in which points go straight, each at its own speed, and are found where they were."""
+        out, scenes = [], []
+        for v in range(n):
+            steps = np.arange(20)[:, None] * np.array([[1, 0], [0, 2], [-1, 1], [0, 0]][v % 4])
+            looks, frames, tracks, seen = scene(steps, self.POINTS, seed=v)
+            seen[0, 7] = False  # said to be hidden, where it is found all the same
+            with mock.patch.object(follow, "REACH", 2):
+                found = ahead.before(looks, frames, tracks, seen, PATCH, 1)
+            out.append(ahead.lesson(found, tracks, seen, 2.0))
+            scenes.append((looks, frames, tracks, seen, found))
+        return out, scenes
+
+    def test_what_a_video_teaches(self):
+        (one, *_), (scene_, *_) = self.lessons(1)
+        looks, frames, tracks, seen, found = scene_
+        self.assertEqual(one["true"].shape, (len(found["point"]), 3, 2))
+        for r, (i, t) in enumerate(zip(found["point"], found["now"])):
+            for j, lag in enumerate(ahead.LAGS):
+                self.assertEqual(one["seen"][r, j], t >= lag and seen[i, t - lag])
+                if one["seen"][r, j]:
+                    np.testing.assert_allclose(one["true"][r, j], 2 * (tracks[i, t - lag] - tracks[i, t]))
+                    np.testing.assert_allclose(one["places"][r, j], one["true"][r, j], atol=1.0)  # px of 256
+                else:
+                    self.assertEqual(one["way"][r, j], 2 if t < lag else one["way"][r, j])
+            for j, h in enumerate(ahead.AFTER):
+                self.assertEqual(one["later"][r, j], t + h < 20 and seen[i, min(t + h, 19)])
+                if one["later"][r, j]:
+                    np.testing.assert_allclose(one["after"][r, j], 2 * (tracks[i, t + h] - tracks[i, t]))
+        tokens = found["way"].index("tokens")
+        for r, (i, t) in enumerate(zip(found["point"], found["now"])):
+            for j, lag in enumerate(ahead.LAGS):
+                sure = found["sure"][tokens, r, j] and t >= lag and seen[i, t - lag]
+                self.assertEqual(one["sure"][r, j], sure)
+                off = -2 * found["from"][tokens, r, j] - one["true"][r, j] if sure else 0.0
+                np.testing.assert_allclose(one["off"][r, j], off, atol=1e-9)
+        self.assertTrue((one["sure"] & (one["way"] == 0)).any())  # by token, though `both` goes by the pixels
+        self.assertTrue((found["sure"][tokens] & ~one["seen"]).any())
+        with mock.patch.object(ahead, "LESSON", 7):
+            few = ahead.lesson(found, tracks, seen, 2.0)
+        self.assertEqual(len(few["way"]), 7)
+
+    def test_nothing_is_learned_from_the_video_itself(self):
+        lessons, scenes = self.lessons()
+        learned = ahead.learn(lessons, ["a", "b", "c", "d"])
+        spoiled = [dict(one) for one in lessons]
+        spoiled[1] = {**spoiled[1], "after": spoiled[1]["after"] + 40.0, "places": spoiled[1]["places"] - 30.0,
+                      "true": spoiled[1]["true"] * 3.0}  # fmt: skip
+        other = ahead.learn(spoiled, ["a", "b", "c", "d"])
+        for key in ("sizes", "found", "true"):
+            np.testing.assert_array_equal(ahead.learned_for(learned, "b")[key], ahead.learned_for(other, "b")[key])
+            np.testing.assert_array_equal(ahead.learned_for(learned, "new")[key], learned[key][4])
+        for name in ("a", "new"):
+            self.assertGreater(
+                np.abs(ahead.learned_for(learned, name)["true"] - ahead.learned_for(other, name)["true"]).max(), 0.01
+            )
+
+        # the way there is `both`'s, a gap of 2 goes by two looks, and what goes straight is foreseen
+        looks, frames, tracks, seen, found = scenes[0]
+        mine, asked, real = ahead.learned_for(learned, "a"), [], foresee.foretell
+
+        def kept(weights, places, times, error, ahead_, now=0.0):
+            asked.append((weights, places, times, error, ahead_))
+            return real(weights, places, times, error, ahead_, now)
+
+        with mock.patch.object(foresee, "foretell", kept):
+            rows = ahead.of_video(looks, frames, tracks, seen, PATCH, 1, True, found, mine)
+        plain = ahead.of_video(looks, frames, tracks, seen, PATCH, 1, True, found)
+        np.testing.assert_array_equal(rows["off"][:5], plain["off"])
+        self.assertEqual(rows["off"].shape[0], 7)
+        near = (rows["ahead"] <= 6) & (rows["gap"] == 4)
+        self.assertLess(rows["off"][5][near].max(), 6.0)  # of 12 px of 256 at the most
+        self.assertLess(rows["off"][6][near].max(), 6.0)
+        self.assertEqual({call[2].shape[1] for call in asked}, {2, 3})
+        self.assertTrue(all((call[0] is mine["true"]) == (i % 2 == 0) for i, call in enumerate(asked)))
+        for _, _, when, error, h in asked:
+            np.testing.assert_array_equal(when[0], [-1, -2] if when.shape[1] == 2 else [-1, -2, -4])
+            self.assertEqual(len(set(h)), 1)
+        by_way = {round(float(x), 6) for call in asked[1::2] for x in np.unique(call[3])}
+        self.assertLessEqual(by_way, {*np.round(mine["sizes"], 6), np.inf})
+        self.assertLessEqual({float(x) for call in asked[::2] for x in np.unique(call[3])}, {foresee.HAND, np.inf})
+        # `path` goes by where it was found, and not by where it was: found 1 px off (2 of 256), it says so
+        asked.clear()
+        with mock.patch.object(foresee, "foretell", kept):
+            ahead.of_video(looks, frames, tracks, seen, PATCH, 1, True, {**found, "from": found["from"] + 1.0}, mine)
+        real_places = ahead.paths(found, np.arange(len(found["point"])), tracks, seen, 2.0)
+        some = found["row"][:, 4:][seen[:, 4:] & seen[:, :-4]]  # rows with four frames before them
+        there = real_places["way"][some] < 2
+        last = [call for call in asked[1::2] if call[2].shape[1] == 3 and call[4][0] == 1.0][0][1]
+        first = [i for i, r in enumerate(some) if seen[found["point"][r], min(found["now"][r] + 1, 19)]
+                 and found["now"][r] + 1 < 20]  # fmt: skip
+        np.testing.assert_allclose(last[there[first]], real_places["places"][some][first][there[first]] - 2.0)
+
+    def test_the_rows_are_of_every_nth_frame(self):
+        looks, frames, tracks, seen = scene(np.arange(20)[:, None] * np.array([1, 0]), self.POINTS)
+        found = ahead.before(looks, frames, tracks, seen, PATCH, 3, pixels=False)
+        self.assertEqual(sorted(set(found["now"])), [3, 6, 9, 12, 15, 18])
+
+    def test_the_size_of_an_error_is_that_of_its_own_way(self):
+        rng, lessons = np.random.default_rng(0), []
+        for _ in range(3):
+            way, true = rng.choice(3, (900, 3)), 5 * rng.normal(size=(900, 3, 2))
+            seen, sure = rng.uniform(size=way.shape) < 0.6, rng.uniform(size=way.shape) < 0.6
+            places = true + np.array([1.5, 6.0, 0.0])[way][..., None] * rng.normal(size=true.shape)
+            places[~seen] += 90.0  # what was not to be seen is no measure of a match
+            off = np.where(sure[..., None], 3.0 * rng.normal(size=true.shape), 0.0)
+            lessons.append({"places": np.where(way[..., None] < 2, places, 0.0), "way": way, "true": true,
+                            "seen": seen, "after": 5 * rng.normal(size=(900, 4, 2)), "off": off, "sure": sure,
+                            "later": np.ones((900, 4), dtype=bool)})  # fmt: skip
+        with mock.patch.object(foresee, "GRID", foresee.GRID[:4]):
+            sizes = ahead.learn(lessons, ["a", "b", "c"])["sizes"]
+            np.testing.assert_allclose(sizes, [[1.5, 6.0, 3.0]] * 4, rtol=0.08)
+            none = ahead.learn([{**one, "way": np.full_like(one["way"], 2)} for one in lessons], ["a", "b", "c"])
+        np.testing.assert_allclose(none["sizes"][:, :2], 16.0)  # no match of a way: as wrong as a wrong one
+
+    def test_every_video_teaches_as_much_and_marks_are_not_poor(self):
+        """One long video of still points and three short ones in which all goes 4 px a frame."""
+        def one(n, speed, seed):
+            rng = np.random.default_rng(seed)
+            v = speed * rng.choice([-1.0, 1.0], (n, 1, 2))
+            true = v * -np.array(ahead.LAGS)[None, :, None]
+            return {"places": true + rng.normal(size=true.shape), "way": np.zeros((n, 3), dtype=int), "true": true,
+                    "seen": np.ones((n, 3), dtype=bool), "after": v * np.array(ahead.AFTER)[None, :, None],
+                    "off": np.zeros_like(true), "sure": np.ones((n, 3), dtype=bool),
+                    "later": np.ones((n, 4), dtype=bool)}  # fmt: skip
+
+        calls, real = [], foresee.explains
+
+        def kept(*args, **more):
+            calls.append(more.get("marked"))
+            return real(*args, **more)
+
+        with mock.patch.object(foresee, "explains", kept):
+            learned = ahead.learn([one(400, 0.0, 0), *(one(20, 4.0, s) for s in (1, 2, 3))], list("abcd"))
+        still = np.array([s == 0 for s, _, _ in foresee.GRID])
+        for key in ("found", "true"):
+            np.testing.assert_allclose(learned[key][:, still].sum(axis=1), [0, 1 / 3, 1 / 3, 1 / 3, 1 / 4], atol=0.02)
+        self.assertEqual(calls, [None] + [[False] * 3 + [True] * 4] * 5)
 
     def test_a_place_outside_of_the_picture_is_counted(self):
         steps = np.arange(20)[:, None] * np.array([4, 0])
@@ -239,6 +386,13 @@ class TheReport(unittest.TestCase):
             for entry in (found["everywhere"]["4"], found["by_move"]["2"][3], found["by_ahead"]["4"][0]):
                 self.assertAlmostEqual(entry["stays"]["off_by_share"], 1.0, places=9, msg=str(patch))
 
+    def test_an_interval_that_is_not_there_is_no_failure(self):
+        rows, real = self.rows(), ahead._ratio
+        for end in ("low", "high"):
+            with mock.patch.object(ahead, "_ratio", lambda *a: {**real(*a), end: float("nan")}):
+                asked = ahead.read_ahead(rows, ahead.KINDS, n_boot=5)["asked"]
+            self.assertEqual({one["met"] for one in asked}, {None})
+
     def test_no_interval_no_value(self):
         """So that a line cannot fail for want of the end of its interval."""
         got = pointtrack._interval(0.3, np.array([np.nan, np.inf]), 3)
@@ -281,7 +435,7 @@ class TheReport(unittest.TestCase):
         lines = ahead.format_report(found, ahead.KINDS).split("\n")
         for i, kind in enumerate(ahead.KINDS):  # every kind under its own name
             entry = found["everywhere"]["2"][kind]
-            self.assertTrue(lines[1 + i].startswith(f"      {kind:<7} on it {entry['on']['value']:+.2f} ["))
+            self.assertTrue(lines[1 + i].startswith(f"      {kind:<9} on it {entry['on']['value']:+.2f} ["))
             self.assertIn(f"   carried {entry['carried']['value']:+.2f} [", lines[1 + i])
             self.assertIn(f"   gets {entry['gets']['value']:+.2f} [", lines[1 + i])
             self.assertIn(f"   over staying {entry['over_stays']['value']:+.2f} [", lines[1 + i])
@@ -299,7 +453,15 @@ class TheReport(unittest.TestCase):
                           ("116", "pair", "both", "gets", "least", 0.5), ("117", "any", "true", "on", "under", 0.5),
                           ("131", "frame", "both", "gets", "least", 0.5),
                           ("132", "pair", "true", "gets", "least", 0.7),
-                          ("133", "any", "both", "over_stays", "over", 0.0)])  # fmt: skip
+                          ("133", "any", "both", "over_stays", "over", 0.0),
+                          ("134", "any", "path", "over_stays", "over", 0.0),
+                          ("135", "any", "path", "gets", "least", 0.5),
+                          ("136", "any", "path", "over_stays", "least", -0.01),
+                          ("137", "any", "path", "over_both", "over", 0.0),
+                          ("142", "any", "path_true", "over_stays", "over", 0.0)])  # fmt: skip
+        self.assertEqual([one[6:] for one in ahead.ASKED[-5:]],
+                         [((2, 4), (0.0, np.inf)), ((2, 4), (1.0, np.inf)), ((2, 4), (0.0, 0.5)),
+                          ((2, 4), (0.0, np.inf)), ((2, 4), (0.0, np.inf))])  # fmt: skip
         rows = self.rows()
 
         def names(rows=rows, kinds=ahead.KINDS, **more):
@@ -329,6 +491,29 @@ class TheReport(unittest.TestCase):
         (line,) = [one for one in ahead.read_ahead(rows, ahead.KINDS, n_boot=200)["asked"] if one["name"] == "133"]
         self.assertTrue(line["value"] > 0 > line["low"])
         self.assertFalse(line["met"])
+
+    def test_the_path_is_held_against_both(self):
+        rows, kinds = self.rows(), [*ahead.KINDS, *ahead.PATH]
+        more = rows["carried"][3] + np.where(rows["patches"] < 0.5, -0.02, 0.05)
+        rows["carried"] = np.concatenate([rows["carried"], rows["followed"][None], more[None]])
+        for key in ("off", "outside"):
+            rows[key] = np.concatenate([rows[key], rows[key][:2]])
+        found = ahead.read_ahead(rows, kinds, n_boot=50)
+        asked = {one["name"]: one for one in found["asked"]}
+        some = (rows["gap"] == 4) & np.isin(rows["ahead"], (2, 4))
+        far, near = rows["patches"] >= 1, rows["patches"] < 0.5
+        for name, rows_ in (("134", some), ("135", some & far), ("136", some & near), ("137", some)):
+            self.assertEqual(asked[name]["rows"], rows_.sum())
+        self.assertAlmostEqual(asked["137"]["value"], np.where(rows["patches"] < 0.5, -0.02, 0.05)[some].mean())
+        self.assertAlmostEqual(asked["134"]["value"], (more - rows["watched"])[some].mean())
+        for entry, h in zip(found["every_ahead"]["2"], ahead.AHEAD):
+            self.assertEqual((entry["frames"], entry["rows"]), (h, ((rows["gap"] == 2) & (rows["ahead"] == h)).sum()))
+        text = ahead.format_report(found, kinds)
+        self.assertEqual(text.count("   every point, "), 2 * len(ahead.AHEAD))
+        self.assertIn(f"path {found['every_ahead']['2'][1]['path']['over_stays']['value']:+.2f} [", text)
+        less = {key: np.delete(value, 2, axis=0) if value.ndim == 2 else value for key, value in rows.items()}
+        names = [one["name"] for one in ahead.read_ahead(less, [k for k in kinds if k != "pixels"], n_boot=5)["asked"]]
+        self.assertEqual(names, ["114", "117", "132", "142"])
 
     def test_moving_that_sends_still_things_off_is_seen_over_every_point(self):
         """The reviewer's case: among the points that went a patch or more all is well, and moving costs more than it
@@ -379,8 +564,25 @@ class TheAheadCommand(unittest.TestCase):
                 written = json.loads((Path(folder) / f"{name}.json").read_text())
                 with np.load(Path(folder) / f"{name}_rows.npz") as saved:
                     rows = {key: saved[key] for key in saved.files}
-            self.assertEqual(list(rows["kinds"]), list(ahead.KINDS))
-            self.assertEqual(rows["off"].shape, (5, len(rows["video"])))
+                path = Path(folder) / f"{name}_path.npz"
+                with np.load(path) as saved:
+                    learned = {key: saved[key] for key in saved.files}
+                # read again with what was learned given: the same videos by name, each from the others
+                self.go(folder, "--point-order", order, "--tag", "again", "--path-from", str(path), data=data,
+                        tubelet=tubelet)  # fmt: skip
+                self.assertFalse((Path(folder) / f"{name[:-6]}again_path.npz").exists())
+                with self.assertRaisesRegex(SystemExit, "pixels"):
+                    self.go(folder, "--no-pixels", "--path-from", str(path), "--point-order", order, data=data,
+                            tubelet=tubelet)  # fmt: skip
+                self.assertEqual((str(learned["encoder"]), int(learned["size"])), ("made_up", 128))
+                with np.load(Path(folder) / f"{name[:-6]}again_rows.npz") as saved:
+                    for key in saved.files:
+                        np.testing.assert_array_equal(saved[key], rows[key], err_msg=key)
+            self.assertEqual(list(learned["names"]), [f"thing{v}" for v in range(6)])
+            self.assertEqual(learned["found"].shape, (7, len(foresee.GRID)))
+            np.testing.assert_allclose(written["settings"]["a_match_is_off_px"], learned["sizes"][-1], atol=0.01)
+            self.assertEqual(list(rows["kinds"]), [*ahead.KINDS, *ahead.PATH])
+            self.assertEqual(rows["off"].shape, (7, len(rows["video"])))
             self.assertEqual(set(rows["video"]), set(range(6)))
             self.assertEqual(written["settings"]["one_token_a_frame"], tubelet == 1)
             self.assertTrue(written["settings"]["pixels"])
@@ -391,13 +593,15 @@ class TheAheadCommand(unittest.TestCase):
             self.assertGreater(entry["both"]["on"]["value"], 0.9)
             self.assertGreater(entry["true"]["gets"]["value"], 0.9)
             self.assertGreater(entry["both"]["gets"]["value"], 0.6)
+            self.assertGreater(entry["path_true"]["gets"]["value"], 0.9)
+            self.assertGreater(entry["path"]["gets"]["value"], 0.6)
             self.assertAlmostEqual(entry["stays"]["over_stays"]["value"], 0.0, places=6)
             self.assertEqual(written["ahead"]["asked"], [])  # patches of 32 px of the 256-pixel square
 
     def test_its_lines_and_what_is_handed_on(self):
         """At 256 pixels: whose lines are read, points out of sight left out, every look that of its own frame alone,
         and the mean token of the place, over the OTHER videos, taken off; with a token a frame and one a pair."""
-        for tubelet, lines in ((1, ["114", "117"]), (2, ["114", "117", "132"])):  # `both` has no pixels
+        for tubelet, lines in ((1, ["114", "117", "142"]), (2, ["114", "117", "132", "142"])):  # no pixels
             with self.subTest(tubelet=tubelet):
                 self.handed_on(tubelet, lines)
 
@@ -406,12 +610,14 @@ class TheAheadCommand(unittest.TestCase):
         for record in data.values():
             record["occluded"][0, 5:12] = True  # in the middle of the picture
 
-        def kept(looks, frames, tracks, seen, patch, every, pixels):
-            given.append((looks, seen))
-            return real(looks, frames, tracks, seen, patch, every, pixels)
+        def kept(looks, frames, tracks, seen, *more):
+            given.append((looks, seen, more[-1]))
+            return real(looks, frames, tracks, seen, *more)
 
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(ahead, "of_video", kept):
             report = self.go(folder, "--no-pixels", data=data, tubelet=tubelet, size=256)
+            with np.load(next(Path(folder).glob("*_path.npz"))) as saved:
+                learned = {key: saved[key] for key in ("sizes", "found", "true")}
         self.assertEqual([one["name"] for one in report["ahead"]["asked"]], lines)
         encoder = PatchLooks(1)
 
@@ -420,13 +626,21 @@ class TheAheadCommand(unittest.TestCase):
 
         middles = [record["video"][len(record["video"]) // 2][None] for record in data.values()]
         middles = torch.stack([tokens(middle)[0] for middle in middles])
-        for number, (looks, seen) in enumerate(given):
+        self.assertGreater(np.abs(learned["true"][:3] - learned["true"][3]).max(axis=1).min(), 1e-4)
+        for number, (looks, seen, its) in enumerate(given):
+            for key in learned:  # what the other videos taught
+                np.testing.assert_array_equal(its[key], learned[key][number])
             record = data[f"thing{number}"]
             self.assertFalse(seen[0, 5:12].any())
             self.assertTrue(seen[1, 5:12].all())
             others = middles[[i for i in range(3) if i != number]].mean(dim=0)
             wanted = F.normalize(tokens(record["video"]) - others, dim=2).reshape(looks.shape)
             self.assertTrue(torch.allclose(looks, wanted, atol=1e-4))
+
+    def test_more_frames_than_can_be_held_ask_for_what_was_learned(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(run, "MOST_HELD", 239 * 64):
+            with self.assertRaisesRegex(SystemExit, "path-from"):
+                self.go(folder, "--no-pixels")
 
     def test_without_the_pixels_and_with_one_video(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -1356,7 +1356,7 @@ two need different things, and a sharp reader rejects a mix of them.
 | Where time enters | **Inside the encoder, which is told the seconds between its frames** | In the open: distance over time gives the velocity, and the step is told how far ahead |
 | What is new | That the time need be told once, to the encoder, and to no reader after it | The carrying and the memory. **Not the division** |
 | Rival | Meta's model with a reader that is told the time: on moving points it is as right as `w14` (within 0.04; protocol §11a, 2026-12-22). One reader told nothing is off by 0.73, 0.64, 0.52 and 0.50 octaves on `w14` and by 0.86, 0.73, 0.62 and 0.64 on Meta's. **So A counts only where the reader is not told.** On what moves at all there is no gain: fitted on moving and still points both are level (0.84 inside one point) | A step that moves nothing and is told the time; the last frame as it is |
-| Tested by | The common test; the false clock | `pointtrack-ahead`, which goes on by frames and is told no time; then the trained step, which is told how far ahead (section 23) |
+| Tested by | The common test; the false clock | `pointtrack-ahead`, which goes on by frames and is told no time (failed with a constant velocity, 2026-12-27; asked again with the whole of the last path, protocol §11, 2026-12-27); `pointtrack-loop`; then the trained step, which is told how far ahead (section 23) |
 | Work | `w14`; D1 to D10; run 3 | `pointtrack-follow`, `pointtrack-ahead`, the step, the memory |
 
 - **A is not "without the time".** `w14`, D9 and D10 are all told the seconds between their

@@ -95,6 +95,7 @@ WIDEN = 0.5  # patches more for each frame it has been lost
 KEEP = 16  # views at most; the first is never given up
 MIX = 0.2  # of the new look in `blended`
 STEADY = 0.7  # of the old velocity kept at each step
+PAST = 4  # places last found that a path is foreseen from
 SLOWS = 0.9  # of its velocity a thing out of sight is taken to keep from one frame to the next
 WITHIN = (1, 2, 4, 8, 16)  # pixels of a 256-pixel square
 HIDDEN = 6  # frames out of sight that count as hidden
@@ -335,16 +336,27 @@ def _likest_wrong(look, picture, at, middle, patch):
     return like.masked_fill(far < (2 * patch) ** 2, -1.0).flatten(1).max(dim=1).values
 
 
-def follow(looks, start, point, patch, kinds=KINDS):
+def follow(looks, start, point, patch, kinds=KINDS, foretells=None):
     """Follow points given once.  start [n]: the frame each is given in; point [n, 2]: where it is there, pixels.
     Returns [kinds, n, T, 2] places (before its start a point is where it is given) and [kinds, n, T] whether the
-    match was sure (for `fixed` too, which answers all the same)."""
+    match was sure (for `fixed` too, which answers all the same).
+
+    A kind is (memory, how it is foreseen).  False: it is looked for about where it was; True: about where the
+    velocity it is given here takes it.  "path": about where it was last found AND about the place foreseen by
+    foretells(places [rows, `PAST`, 2], frames [rows, `PAST`], t) -> [rows, 2], from the places last found, the
+    latest first, and the frames they were found in (-1: none).  "mirror": the same with the place foreseen turned
+    about where it was last found, so that it looks at as much and the other way.  "wide": about where it was, in a
+    window of twice the area, which is what the two windows of "path" have together when they are apart.  A thing
+    found only once has no path yet, and the first two look for it as "wide" does."""
     device, n_frames, grid = looks.device, looks.shape[0], looks.shape[1]
     n, k = len(start), len(kinds)
     size = float(grid * patch)
     middle = (torch.arange(grid, device=device) + 0.5) * patch
     memory = torch.tensor([MEMORIES.index(name) for name, _ in kinds], device=device).repeat_interleave(n)
-    foresee = torch.tensor([bool(way) for _, way in kinds], device=device).repeat_interleave(n)
+    foresee = torch.tensor([way is True for _, way in kinds], device=device).repeat_interleave(n)
+    by_path = torch.tensor([way in ("path", "mirror") for _, way in kinds], device=device).repeat_interleave(n)
+    mirror = torch.tensor([way == "mirror" for _, way in kinds], device=device).repeat_interleave(n)
+    wide = torch.tensor([way == "wide" for _, way in kinds], device=device).repeat_interleave(n)
     given, start = point.repeat(k, 1), start.repeat(k)
 
     def is_(name):
@@ -362,19 +374,34 @@ def follow(looks, start, point, patch, kinds=KINDS):
     slot = torch.arange(KEEP, device=device)
     places_ = given[:, None].repeat(1, n_frames, 1)
     sure_ = torch.zeros(n * k, n_frames, dtype=torch.bool, device=device)
+    last = given[:, None].repeat(1, PAST, 1)
+    when = torch.full((n * k, PAST), -1, device=device)
+    when[:, 0] = start
     for t in range(int(start.min()) + 1, n_frames):
         on = start < t
         go = torch.where(foresee[:, None], speed, torch.zeros_like(speed))
-        ahead = (where + go).clamp(0.0, size - 1e-3)
+        ahead = where + go
+        some = by_path & on
+        if some.any():
+            ahead[some] = foretells(last[some], when[some], t).to(ahead)
+            ahead = torch.where((some & mirror)[:, None], 2 * last[:, 0] - ahead, ahead)
+        ahead = ahead.clamp(0.0, size - 1e-3)
         like = torch.einsum("nvd,hwd->nvhw", bank, looks[t])
         like = like.masked_fill((slot[None] >= held[:, None])[:, :, None, None], -1.0)
         likest, view = like.max(dim=1)
         halves = is_("views")
         # a look less like the first than chance says no more against a place than one that is not like it at all
         like = torch.where(halves[:, None, None], (like[:, 0].clamp_min(0.0) + likest) / 2, likest)
-        far = (middle[None, None, :] - ahead[:, 0, None, None]) ** 2
-        far = far + (middle[None, :, None] - ahead[:, 1, None, None]) ** 2
-        allowed = far <= (((NEAR + WIDEN * lost) * patch) ** 2)[:, None, None]
+        twice = wide | (by_path & (when[:, 1] < 0))
+        within = (torch.where(twice, 2.0, 1.0) * ((NEAR + WIDEN * lost) * patch) ** 2)[:, None, None]
+
+        def near(place):
+            far = (middle[None, None, :] - place[:, 0, None, None]) ** 2
+            return far + (middle[None, :, None] - place[:, 1, None, None]) ** 2 <= within
+
+        allowed = near(ahead)
+        if by_path.any():
+            allowed = allowed | (by_path[:, None, None] & near(last[:, 0]))
         cost = (-like).masked_fill(~allowed, float("inf"))
         _, x, y = _best(cost)
         found = torch.stack([(x + 0.5) * patch, (y + 0.5) * patch], dim=1)
@@ -388,6 +415,8 @@ def follow(looks, start, point, patch, kinds=KINDS):
         speed = torch.where(taken[:, None], put_right, torch.where(on[:, None], SLOWS * speed, speed))
         where = torch.where(taken[:, None], found, torch.where(on[:, None], ahead, where))
         lost = torch.where(taken, torch.zeros_like(lost), torch.where(on, lost + 1, lost))
+        last = torch.where(taken[:, None, None], torch.cat([where[:, None], last[:, :-1]], dim=1), last)
+        when = torch.where(taken[:, None], torch.cat([torch.full_like(when[:, :1], t), when[:, :-1]], dim=1), when)
         places_[:, t] = torch.where(on[:, None], where, places_[:, t])
         sure_[:, t] = sure
 

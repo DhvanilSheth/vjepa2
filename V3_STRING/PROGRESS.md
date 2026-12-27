@@ -1360,8 +1360,8 @@ for an encoder without a teacher is not designed.
   the log); and `decord` gives the same frames in and out of order as played straight
   through (20 of 20 videos of the training list, 6 frames each), so that the change of
   order between D9 and D10 is no difference between them.
-- **What moving alone is worth on real video: `pointtrack-ahead` built, tested and reviewed,
-  2026-12-26, not run** (`evals/input_format_study/ahead.py`; protocol §11, 2026-12-24,
+- **What moving alone is worth on real video: `pointtrack-ahead` built, tested and reviewed
+  2026-12-26, run 2026-12-27** (`evals/input_format_study/ahead.py`; protocol §11, 2026-12-24,
   night, and "Built 2026-12-26" in it; predictions 114 to 117 as written then, 131 to 133
   new and before any run). Is a thing where its velocity says it will be, 1 to 24 frames
   later, and is its look there? Nothing is trained. An outside review proposed one
@@ -1374,6 +1374,35 @@ for an encoder without a teacher is not designed.
   and the largest video are printed with every reading; its two questions of other files are
   answered by a test (a look is of its own frame alone, shown twice) and by the code (a look
   between patches has length 1). 18 tests; 79 planted faults, all caught.
+  **Scored 2026-12-27 on DAVIS (§11a): it does not hold.** Up to a quarter of a second ahead
+  what is moved along its velocity is hardly nearer to what comes than what is left where it
+  was (0.01 of 0.08 over every point; with the tracks' own velocity 0.02), and only 0.64 of
+  the points that go one to two patches are where that velocity says. By the rule no step
+  that carries by a constant velocity is built. The odds I had given were 7 in 10 for it.
+- **Claim B asked again where it can be answered, built 2026-12-27, not run** (the user holds to
+  claim B and asked for the flaws; protocol §11, 2026-12-27, with predictions 134 to 143 and
+  the rule). The flaws: the memory was tested looking at every frame, between which 0.9 in
+  100 points go a patch; the velocity was two frames gone on with at full strength; the
+  test foretold and never looked again; and 133 had hardly any room. New: `foresee.py`
+  (where a thing will be from all the places it was last found at, trusted as far as such
+  paths go on, learned from other videos), read in `pointtrack-ahead` as `path`; and
+  `pointtrack-loop` (foretell, compare, put right, a look every 1 to 12 frames, against the
+  same with what is foreseen turned the other way, and against a wider window). A review
+  before any run found the comparison in the loop unfair to foreseeing as first written;
+  mended. RoboTAP decides the first; if it fails there it is not tried a third time.
+  48 tests in the three files (257 in all that this touches pass); 160 planted faults, all
+  caught. What was read before gives the same numbers to the last bit. A review from
+  outside, before any run: the rule now says that it is read encoder by encoder, and what
+  follows if 137 alone fails.
+- **By how far a point moves, scored 2026-12-27 (§11a).** What D9 goes by is not read: the two
+  controls differ too much in their own trends. D9's return to a distance at the end of a
+  clip is at every speed (129 met). **`w14`'s share near 0 is in part two errors that cancel**:
+  its answer for one point rises 1.5 times from 1 to 4 frames apart and falls back by 6
+  (D9's lone token 1.6 to 1.9, Meta's 3.8 to 5.5, a perfect distance 6). That factor is
+  given beside the share from here on.
+- **Is D10 good on one dataset only?** (the user, 2026-12-27; protocol §11, 2026-12-27, later.)
+  Not known: it has been read on RoboTAP alone, which was looked at while it was designed.
+  Queued on DAVIS (144 to 146); a set nobody has looked at is still to be found.
 - **Two claims, kept apart from here on** (the user, 2026-12-26; design notes §28). A: the
   token holds the speed, so that its reader need not be told the time (the encoder is
   told). B: what a place holds is moved along its velocity, had by dividing in the open,

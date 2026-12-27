@@ -50,6 +50,7 @@ from evals.input_format_study import (
     follow,
     formats,
     kinematics,
+    loop,
     pointtrack,
     reach,
     probes,
@@ -1344,6 +1345,20 @@ def run_pointtrack_follow(args):
     return report
 
 
+MOST_HELD = 3_000_000  # tokens held at once: near 12 GB for tokens of 1,024 numbers, 12,000 frames of 256
+
+
+def _learned_from(path, **its):
+    """What `pointtrack-ahead` learned of how things move, if it was with this encoder, square and ways of matching."""
+    with np.load(path, allow_pickle=False) as file:
+        learned = {key: file[key] for key in file.files}
+    for key, value in its.items():
+        if key not in learned or learned[key].item() != value:
+            had = learned[key].item() if key in learned else "nothing"
+            raise SystemExit(f"{path} was made with {key} {had!r} and this run has {value!r}: it does not fit")
+    return learned
+
+
 def run_pointtrack_ahead(args):
     """What moving alone is worth on real video (`ahead.py`): is a thing where its velocity says it will be, and is
     its look there?  Nothing is trained and no readout is fitted."""
@@ -1367,13 +1382,29 @@ def run_pointtrack_ahead(args):
     name_of += f"_first{args.max_videos}" if args.max_videos else ""
     name_of += "_nopixels" if args.no_pixels else ""  # `both` is then another thing: never a full run's name
     name_of += f"_{args.tag}" if args.tag else ""
-    kinds = [kind for kind in ahead.KINDS if kind != "pixels" or not args.no_pixels]
+    kinds = [kind for kind in ahead.KINDS if kind != "pixels" or not args.no_pixels] + list(ahead.PATH)
+    learned, held = None, []
+    if args.path_from:
+        learned = _learned_from(args.path_from, encoder=stem, size=args.size, pixels=not args.no_pixels)
+    elif sum(len(data[name]["video"]) for name, _ in videos) * tokens > MOST_HELD:
+        raise SystemExit(f"over {MOST_HELD} tokens: give --path-from, a file `..._path.npz` this wrote of another set")
     start, middles = time.time(), []
     for name, _ in videos:
         video = data[name]["video"]
         middle = len(video) // 2
         middles.append(looks_of(pointtrack.square_frames(video[middle : middle + 1], args.size).to(device))[0])
     place, parts = follow.places(torch.stack(middles)), []
+
+    def read(number, name, looks, tracks, seen, found):
+        size = torch.empty((1, 3, args.size, args.size))  # the pixels have been matched: only their number is asked
+        with torch.no_grad():
+            got = ahead.of_video(
+                looks, size, tracks, seen, args.patch_size, args.every, not args.no_pixels, found,
+                ahead.learned_for(learned, name),
+            )  # fmt: skip
+        if got is not None:
+            parts.append({**got, "video": np.full(len(got["gap"]), number, dtype=np.int32)})
+
     for number, (name, _) in enumerate(videos):
         record = data[name]
         height, width = record["video"].shape[1:3]
@@ -1383,10 +1414,26 @@ def run_pointtrack_ahead(args):
         frames = pointtrack.square_frames(record["video"], args.size).to(device)
         looks = follow.as_looks(looks_of(frames).to(device), place[number].to(device))
         with torch.no_grad():
-            found = ahead.of_video(looks, frames, tracks, seen, args.patch_size, args.every, not args.no_pixels)
-        if found is not None:
-            parts.append({**found, "video": np.full(len(found["gap"]), number, dtype=np.int32)})
+            found = ahead.before(looks, frames, tracks, seen, args.patch_size, args.every, not args.no_pixels)
+        if learned is None:
+            held.append((name, looks.cpu(), tracks, seen, found))  # read when all are there to learn from
+        else:
+            read(number, name, looks, tracks, seen, found)
         logger.info(f"{number + 1}/{len(videos)} {name}: {len(frames)} frames, {time.time() - start:.0f} s")
+    if learned is None:
+        scale = 256.0 / args.size
+        lessons = [ahead.lesson(found, tracks, seen, scale) for _, _, tracks, seen, found in held]
+        if sum(len(one["way"]) > 0 for one in lessons) < 2:
+            raise SystemExit("no point is seen in two videos or more: how things move is learned from the others")
+        learned = ahead.learn(lessons, [name for name, *_ in held])
+        path = os.path.join(args.out, f"g0_pointtrack_ahead_{name_of}_path.npz")
+        its = {"encoder": stem, "size": args.size, "pixels": not args.no_pixels}
+        np.savez_compressed(path, **{**learned, "names": np.array(learned["names"]), **its})
+        logger.info(f"wrote {path}: how things move, {time.time() - start:.0f} s")
+        for number, (name, looks, tracks, seen, found) in enumerate(held):
+            read(number, name, looks.to(device), tracks, seen, found)
+    sizes = [round(float(one), 2) for one in learned["sizes"][-1]]
+    logger.info(f"a match is off, in each direction, by {sizes} px: by pixels, by tokens for them, by any sure token")
     if not parts:
         raise SystemExit("no point is seen in the frames a velocity and what comes after it need")
     rows = {key: np.concatenate([part[key] for part in parts], axis=-1) for key in parts[0]}
@@ -1412,6 +1459,8 @@ def run_pointtrack_ahead(args):
             "one_token_a_frame": raw is not None,
             "takes_frame_times": timed,
             "pixels": not args.no_pixels,
+            "path_from": os.path.abspath(args.path_from) if args.path_from else None,
+            "a_match_is_off_px": sizes,
             **geometry,
         },
         "ahead": found,
@@ -1419,6 +1468,82 @@ def run_pointtrack_ahead(args):
         "seconds": time.time() - start,
     }
     write_report(args, "pointtrack_ahead", name_of, without_nan(report))
+    return report
+
+
+def run_pointtrack_loop(args):
+    """Foretell, compare, put right (`loop.py`): a point followed by its look through looks 1 to 12 frames apart, with
+    and without foreseeing where it goes.  Nothing is trained."""
+    os.makedirs(args.out, exist_ok=True)
+    data, _, order, _, videos, counts = _point_labels(args)
+    if len(videos) < 2:
+        raise SystemExit("two videos or more: the mean token of a place is taken from the others")
+    encoder, geometry, stem, device = load_encoder(args, args.size)
+    learned = _learned_from(args.path_from, encoder=stem, size=args.size, pixels=True)
+    student, raw = _pair_student(encoder, geometry, args)
+    timed = bool(getattr(encoder, "takes_frame_times", False))
+    tokens = (args.size // args.patch_size) ** 2
+
+    def looks_of(frames):
+        """The tokens of every frame alone (shown twice), [T, P, D]."""
+        return pointtrack._alone(
+            student, frames, np.arange(len(frames)), pointtrack.STATIC, timed, args.batch_size, tokens
+        )
+
+    name_of = stem + (f"_size{args.size}" if args.size != 256 else "")
+    name_of += f"_first{args.max_videos}" if args.max_videos else ""
+    name_of += f"_{args.tag}" if args.tag else ""
+    start, middles, parts = time.time(), [], []
+    for name, _ in videos:
+        video = data[name]["video"]
+        middle = len(video) // 2
+        middles.append(looks_of(pointtrack.square_frames(video[middle : middle + 1], args.size).to(device))[0])
+    place = follow.places(torch.stack(middles))
+    for number, (name, _) in enumerate(videos):
+        record = data[name]
+        height, width = record["video"].shape[1:3]
+        tracks = pointtrack.to_square(record["points"], width, height, args.size, order)
+        seen = ~np.asarray(record["occluded"], dtype=bool)
+        seen = seen & (tracks >= 0).all(axis=2) & (tracks < args.size).all(axis=2)
+        frames = pointtrack.square_frames(record["video"], args.size).to(device)
+        looks = follow.as_looks(looks_of(frames).to(device), place[number].to(device))
+        with torch.no_grad():
+            found = loop.of_video(looks, tracks, seen, args.patch_size, ahead.learned_for(learned, name))
+        if found is not None:
+            parts.append({**found, "video": np.full(len(found["away"]), number, dtype=np.int32)})
+        logger.info(f"{number + 1}/{len(videos)} {name}: {len(frames)} frames, {time.time() - start:.0f} s")
+    if not parts:
+        raise SystemExit(f"no point is seen in two of the frames that {loop.BEAT} divides")
+    rows = {key: np.concatenate([part[key] for part in parts], axis=-1) for key in parts[0]}
+    path = os.path.join(args.out, f"g0_pointtrack_loop_{name_of}_rows.npz")
+    flat = {key: value.astype(np.float32) if value.dtype == np.float64 else value for key, value in rows.items()}
+    np.savez_compressed(
+        path, names=np.array([name for name, _ in videos]), kinds=np.array(loop.NAMES), rates=np.array(loop.RATES),
+        **flat,
+    )  # fmt: skip
+    logger.info(f"wrote {path}: one number a row")
+    found = loop.read_loop(rows, seed=args.seed)
+    for line in loop.format_report(found).split("\n"):
+        logger.info(line)
+    report = {
+        "settings": {
+            "checkpoint": args.checkpoint if args.run else None,
+            "dtype": args.dtype,
+            "tapvid": os.path.abspath(args.tapvid),
+            "max_videos": args.max_videos,
+            "size": args.size,
+            "point_order": order,
+            "one_token_a_frame": raw is not None,
+            "takes_frame_times": timed,
+            "path_from": os.path.abspath(args.path_from),
+            "a_match_is_off_px": round(float(learned["sizes"][-1][2]), 2),
+            **geometry,
+        },
+        "loop": found,
+        "videos": counts,
+        "seconds": time.time() - start,
+    }
+    write_report(args, "pointtrack_loop", name_of, without_nan(report))
     return report
 
 
@@ -2430,7 +2555,20 @@ def build_parser():
     p.add_argument("--tag", help="added to the name of the file written")
     p.add_argument("--point-order", choices=("xy", "yx"), help="only used when the check on the pixels cannot tell")
     p.add_argument("--no-pixels", action="store_true", help="no match by pixels: `both` is then the tokens' alone")
+    p.add_argument("--path-from", help="how things move, from a file `..._path.npz` this wrote; else from the others")
     p.set_defaults(fn=run_pointtrack_ahead, anchor="last")
+
+    p = sub.add_parser("pointtrack-loop", help="foretell, compare, put right, at looks 1 to 12 frames apart (loop.py)")
+    common(p)
+    p.add_argument("--tapvid", required=True, help="a TAP-Vid file, or a folder `tapvid.py --unpack` wrote")
+    p.add_argument("--path-from", required=True, help="the file `..._path.npz` that pointtrack-ahead wrote")
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--patch-size", type=int, default=16)
+    p.add_argument("--batch-size", type=int, default=32, help="frames per forward pass")
+    p.add_argument("--max-videos", type=int, help="first N videos by name (a quick check)")
+    p.add_argument("--tag", help="added to the name of the file written")
+    p.add_argument("--point-order", choices=("xy", "yx"), help="only used when the check on the pixels cannot tell")
+    p.set_defaults(fn=run_pointtrack_loop, anchor="last", every=12)
 
     p = sub.add_parser("pointtrack-still", help="R3, lone tokens: the readouts' answers on points that do not move")
     common(p)

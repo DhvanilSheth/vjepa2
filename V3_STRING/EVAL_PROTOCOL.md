@@ -4871,6 +4871,154 @@ whole picture is not asked. Nothing is put into a grid: where two things land on
 place, and what is left behind, are the trained step's to answer. The memory is not in
 it: it is a part to be trained later (§11a, the ruling on 111).
 
+### 2026-12-27: claim B asked again, where it can be answered (`pointtrack-ahead` with `path`; `pointtrack-loop`), with predictions before any run
+
+**Why.** 114 and 133 failed on DAVIS (§11a, 2026-12-27) and by the rule no step that carries
+by a constant velocity is built. That stands, and is not read again here. The user holds to
+claim B and asked for the flaws in how it was tested. There are four.
+1. **The memory was looked at where nothing moves.** `pointtrack-follow` (113) looks at every
+   frame. Between two frames of DAVIS 0.9 in 100 points go a patch, and a thing is looked
+   for up to 2.5 patches from where it was: hardly any velocity could have helped. V-JEPA
+   2.1 is taught at 4 frames a second and `w14` with pairs 0.25 s apart, which is six frames
+   of a video of 24; so far apart 41 in 100 go a patch.
+2. **The velocity was the plainest there is.** It goes on for ever and at full strength, where
+   things change how they go: the tracks' own gets 0.44 of what there is at 1 to 2 patches.
+   This is most of it. The error of the match, taken for motion h / g times over, is the
+   lesser part (0.36 for 0.44), and it is what is lost on points that hardly move.
+3. **Claim B is foretell, compare, put right. The test only foretold**, six frames on, and
+   never looked again.
+4. **133 had hardly any room.** Over every point the tracks' own velocity gets 0.02 [0.00,
+   0.04]; a line that perfect knowledge just passes says little of what fails it. (It was
+   written on 2026-12-26 on a reviewer's advice and by me.)
+
+**What is new.** (a) `foresee.py`: where a thing will be, from all the places it was found at
+in the last frames. A velocity is a chance quantity of a size s that lasts a time T; what
+sizes, times and errors there are is learned from the tracks of **other** videos, and weighed
+again for each thing by how well they explain its own last places. What hardly moves is left
+where it is, what shakes is not carried on, and every velocity fades with the time ahead.
+Set by hand: the grid; that a mark is off by 0.5 px; that a match may be off by 4 times its
+usual error; 400 rows a video. In `pointtrack-ahead` as `path` (the places as `both` finds
+them 1, 2 and 4 frames before) and `path_true` (as people marked them: what can be had if
+the matches were right). On DAVIS each video is foreseen from the other 29; RoboTAP from
+what DAVIS taught, none of its own tracks being used. The readings there were are unchanged
+to the last bit. (b) `loop.py`, `run pointtrack-loop`: a point given once and followed with a
+look every 1, 2, 4, 6 and 12 frames, all started from and scored at the same frames.
+Ways: about where it was (plain); by `follow.py`'s velocity; `path`, about where it was
+**and** about where its path takes it; `mirror`, the same with the place foreseen turned
+about where it was; and `wide`, about where it was in a window of twice the area (3.5 patches
+about it for 2.5). `mirror`
+looks at as much as `path` and the other way: **what `path` has over it is had by
+foreseeing.** `wide` is the plain rival: look further and foresee nothing. A thing found
+only once has no path, and `path` and `mirror` look for it as `wide` does. Memories: the first look (`fixed`, the simplest, as ruled on 2026-12-24) and
+`views`.
+
+**Seen before this was written.** Everything of 2026-12-27 in §11a, by frames ahead too. On
+made-up looks: with things that turn, `path` over plain at a look every 6 frames (0.81
+against 0.69), **and `wide` as good as `path` (0.83)**; with things that shake, `path` no better
+than plain. And what a review of the code made up: `path` over `mirror` by 0.07 to 0.18, and
+under `wide` in most of its worlds. No number of `path` or of any other rate of looks on real video.
+
+**Predictions.** The first five for every encoder, g of 4, **2 and 4 frames ahead**; the odds
+are my own (I gave 114 7 in 10).
+- **134.** Over every point, `path` over `stays` in how alike the look is: interval above 0.
+  (Near 6 in 10; LeVJEPA 5.)
+- **142.** The same for `path_true`. (Near 8 in 10.)
+- **135.** Points that go a patch or more: `path` `gets` 0.50 or more. (Near 6 in 10; LeVJEPA
+  4.) On DAVIS `both` is about there already (0.5), so this says that it carries over and
+  little of `path`; 137 is the line that tests what is new.
+- **136.** Points that go under half a patch: `path` loses 0.01 at most. (Near 9 in 10.)
+- **137.** Over every point, `path` over `both`: interval above 0. (Near 7 in 10.)
+
+The next five with the simplest memory, `followed` (within 16 px), points a patch or more from
+where they were given:
+- **138.** A look every 6 frames: `path` over `mirror`, interval above 0. (Near 6 in 10.)
+- **139.** The same where the thing went further between two looks than the larger window
+  reaches (3.5 patches): 0.05 or more. (Near 5 in 10.)
+- **140.** A look at every frame: `path` over plain, the interval under 0.02. (Near 8 in 10.)
+  This is the first flaw, said as a prediction.
+- **141.** A look every 6 frames: `path` over `wide`, interval above 0. (Near 3 in 10.)
+- **143.** A look every 6 frames: `wide` over plain, interval above 0. (Near 6 in 10.)
+
+**The rule, fixed now.** It is read **encoder by encoder**: a line that holds on one and not on
+another is said of the one. The trained step is built on an encoder on which 134 and 135
+hold, V-JEPA 2.1 first. That it holds in general, with a teacher and without, is said only if
+it does on V-JEPA 2.1 and on LeVJEPA; `w14` is given beside and decides nothing.
+
+DAVIS has been looked at by frames ahead before 134 to 137 were written, so there it is where
+they were made and **RoboTAP decides them** (and 142). Neither set has been read at another
+rate of looks: 138 to 141 and 143 are claimed only where both agree.
+- **134 and 135 hold:** the trained step of the design, section 23, is built, for 2 to 4
+  frames ahead, and `path` is the plain rival it has to beat, beside `stays` and a step
+  that is told the time and moves nothing. **If 137 fails there**, the new way of foreseeing
+  is no better than the plain one: nothing is claimed for it, and the rival is whichever of
+  `path` and `both` carries more. 136 is a check and moves nothing.
+- **134 fails and 142 holds:** where a thing goes can be foreseen from its last places, and
+  they are not found well enough by these matches. **134 and 142 fail:** it cannot, over
+  every point, by a rule of this kind. In both cases, and where 135 fails, no step is built
+  on a path worked out by hand and it is not tried a third time. What is left of claim B is
+  a step that learns from the whole picture, or a memory that is trained, and whether that
+  is still a claim of ours is asked before it is built.
+- **138 and 141 hold:** a memory of a stream foresees. **138 holds, 141 does not:** foreseeing
+  looks in the right place, and to look further does as well without it; that is said, and
+  the memory looks further if 143 holds. **138 fails:** no velocity in a memory.
+- 114 to 117 and 131 to 133 are printed for RoboTAP as well and change nothing.
+- None of it is evidence for claim A.
+
+**Limits.** People's tracks teach how things move, so no word of "without labels" may be said of
+`path`. In the loop places are found by token alone, off by some pixels at every look, so
+that slow motion is hidden in the error. The windows are in patches and the same at every
+rate, so a look every 12 frames loses most of what is quick whatever is foreseen, and a thing
+that goes over 3.5 patches from its first look on is lost to all. Its rows stay among the
+`leaps` to the end, which can only pull 139 towards 0; and at a look every 12 frames the first
+frame scored is the first look, where nothing has a path. Near the edge of the
+picture `path` can look at a little more than `wide`. The rows of 135, 136 and 139 are chosen
+by how far a point went, which no one who foresees knows. RoboTAP's things move less.
+
+**What a review found before any run** (2026-12-27; made-up tracks and looks): the mathematics
+right, and no video's own tracks in what foresees it. The loop was not fair as first written:
+`path` was asked to be better than `wide`, which had twice its window at the first look, so
+that it would have lost by 0.10 where foreseeing was worth 0.07 to 0.18, and the rule would
+have said that foreseeing does not help. `mirror` and the larger first window are from there.
+The loop was also told the error of the matches by token that are left when the pixels fail,
+and not of all of them; a thing lost was not looked for where it was last seen; and a file of
+what was learned with another encoder or without the pixels was taken without a word. All
+mended, with 142 and 143 added, before any number was seen.
+
+### 2026-12-27, later: is D10 good on one dataset only? (the user's question), with predictions before any run
+
+**What stands against it already.** D10 is trained on SA-V with no labels and read on RoboTAP and
+DAVIS, of which it was shown nothing. The readout is scored on videos it was not fitted on. The
+weights scored are those of update 9,000, fixed beforehand, and not the best on the way. `w14`,
+of another family, does the same.
+
+**What does not.** Two seeds that agree were trained on the same videos: they say that it is
+not luck, and nothing of other data. **RoboTAP was looked at while the arms were designed**:
+D9 was scored on it, D10 was made from what was seen there, and its screen was passed on 40
+of its videos. So a gain on RoboTAP may be partly a choice of what does well on RoboTAP. D10 has
+not been read on DAVIS. D9 was (§11a, 2026-12-22): the share held (0.19 to 0.23), and two things
+were worse than in the released model: sensitivity (0.56 and 0.59 for 0.66 and 0.68 at 4 and
+6 frames apart) and DAVIS tracking (53.5 for 57.7). And every gap read is inside of those trained
+on (1/24 to 1/4 s).
+
+**What is run.** The common test on DAVIS, every frame, on the released LeVJEPA and both seeds of
+D10 at update 9,000, clips of 2, 4, 6 and 8 frames, after the same on RoboTAP.
+
+**Predictions**, both seeds; the odds are my own.
+- **144.** DAVIS, lone token: share at 2, 4 and 6 frames apart 0.50 or under. (Near 8 in 10.)
+- **145.** DAVIS, end of clips of 4, 6 and 8 frames: share at 4 and 6 apart 0.50 or under. (Near
+  6 in 10.)
+- **146.** DAVIS: sensitivity at 2, 4 and 6 apart no more than 0.15 under the released model's
+  at the same length. (Near 6 in 10.)
+- **147.** RoboTAP: on the 225 videos that no reading on the way used, the share is within 0.10
+  of that on the 40 that they did, lone and at the end of a clip of 4 frames, at 4 and 6
+  apart. (Near 8 in 10.) From the saved rows.
+
+**The rule.** 118, 119 and 121 (RoboTAP) and 144 to 146 (DAVIS) hold: it is said of both sets.
+RoboTAP holds and DAVIS does not: it is said of RoboTAP alone, and no arm is called general.
+**Neither says that it holds in general.** For that a set of tracks is needed that nobody has
+looked at while anything was chosen, named before it is read, and gaps longer than 0.25 s;
+neither is there yet, and no paper is written without the first.
+
 ### 2026-12-24, night: one test for every model (pairs that end at the label; clips of 2, 4, 6 and 8 frames); nothing trained
 
 **Why.** The user: the test cannot change with the model. It has. Meta's model and `w14`
@@ -9418,3 +9566,95 @@ two-frame behaviour; run 3 begins from the released model. And the fall was over
 | B | about 1 h per model and condition | new renderers |
 | Seeds for `w12`, `w9` | about 17 h and 10 h, plus scoring | – |
 | ViT-L | unknown until the preflight | – |
+
+### What moving alone is worth on real video, scored 2026-12-27 (server, commit `117e0f2`, `pointtrack-ahead --every 1 --tag davis`, on the CPU; nothing trained)
+
+Predictions and the rule: §11, 2026-12-24, night, and "Built 2026-12-26" in it. DAVIS, 30
+videos; the three at exit 0. The velocity from the 4 frames before t, up to 6 frames ahead.
+
+| | Meta ViT-B | `w14` epoch 90 | LeVJEPA ViT-L |
+|---|---|---|---|
+| **Points that go 1 to 2 patches** (9,752 rows, 28 videos) | | | |
+| `true`, `on` (114: 0.80) | 0.64 [0.56, 0.72] | the same | the same |
+| `both`, `on` (115: 0.60) | 0.57 [0.47, 0.65] | 0.57 [0.48, 0.66] | not asked |
+| `both`, `gets` (116, 131: 0.50) | 0.36 [0.21, 0.48] | 0.36 [0.21, 0.48] | 0.33 [0.18, 0.46] |
+| `true`, `gets` (132: 0.70) | 0.44 [0.30, 0.56] | 0.43 [0.30, 0.56] | not asked |
+| **Every point** (76,576 rows, 30 videos) | | | |
+| `both` over `stays` (133: over 0) | 0.01 [-0.01, 0.03] | 0.01 [-0.01, 0.03] | 0.00 [-0.01, 0.02] |
+| `true` over `stays` | 0.02 [0.00, 0.04] | 0.02 [0.00, 0.04] | 0.01 [0.00, 0.03] |
+| to be had | 0.08 [0.06, 0.11] | 0.08 [0.06, 0.11] | 0.06 [0.04, 0.08] |
+
+117, `true` at 24 frames ahead, points that go 2 patches or more: `on` 0.06 [0.02, 0.12].
+
+**117 met; 114, 115, 116, 131, 132 and 133 failed.** 115 is 0.03 under its mark, with the
+mark inside its interval. The sizes say the same without the marks: over every point what
+moving gains is about nothing, and with the tracks' own velocity a quarter of what there is.
+
+**By the rule: 114 fails on DAVIS, which decides, so no step that carries by a constant
+velocity is built.** 133 says so by itself.
+
+- **It is not that the velocity cannot be found.** The one that is found gets 0.36 where the
+  tracks' own gets 0.44.
+- Points that move do gain (0.33 to 0.36, over 0 in the interval); it is lost again on those
+  that hardly move, which are most: the middle one goes 5.7 px, and 0.81 are within a patch
+  of where they were.
+- The three encoders do not differ in it.
+- **`true` with g of 2, as said before the run:** at 1 to 2 patches `on` 0.70 [0.63, 0.77] and
+  `gets` 0.50 [0.38, 0.62] (g of 4: 0.64 and 0.44). Better, and under the marks still. A
+  velocity from two frames before is over that from four at every distance ahead, so it is
+  not the hand of who drew the tracks that is in the way: things change how they go.
+- 117 beside the others: at 24 ahead `pixels` 0.05 and `both` 0.05. It is not the drawing.
+
+**By how many frames ahead** (not asked beforehand; read off the saved rows on the same day; it
+suggests and shows nothing). Points that go a patch or more, `gets`, g of 2, V-JEPA 2.1:
+
+| Frames ahead | 1 | 2 | 4 | 6 |
+|---|---|---|---|---|
+| rows | 195 | 2,201 | 5,619 | 7,741 |
+| share of all points | 0.01 | 0.10 | 0.28 | 0.42 |
+| `true` | 0.73 | 0.79 [0.64, 0.90] | 0.60 [0.43, 0.71] | 0.40 [0.23, 0.52] |
+| `both` | 0.50 | 0.70 [0.47, 0.85] | 0.50 [0.30, 0.65] | 0.32 [0.14, 0.46] |
+
+`w14` the same within 0.02; LeVJEPA's `both` 0.67, 0.46 and 0.30 at 2, 4 and 6. So what moves is
+foreseen well for a tenth of a second, half of it is left at a sixth, a third at a quarter.
+Over every point `both` is over `stays` by 0.01 to 0.02 at 2 and 4 frames ahead with 0 inside
+the interval, `true` by 0.03 to 0.05 above it (V-JEPA 2.1 and `w14`). What is asked next: §11,
+2026-12-27.
+
+### The common test by how far a point moves, scored 2026-12-27 (server, commit `a47fbdc`, `pointtrack-distance`, `r30-bydistance.log`; saved rows of RoboTAP, no encoder)
+
+Predictions 125 to 130 and the rule: §11, 2026-12-25. Meta's V-JEPA 2.1 and the released
+LeVJEPA as controls; `w14` at epoch 90; D9 at update 9,000, its lone token and the end of a
+clip of 4 frames. Readout fitted at 6 frames. D10 is not in it yet (130).
+
+**What the code says: nothing of what any of them goes by.** For all five "what it goes by is
+not read", since the two controls differ in their own trends by more than was allowed: lone
+token, by the point +0.09 and -0.01, by the gap +0.15 and +0.01. By the rule nothing is trained
+on it, and it stays open whether D9's 0.28 to 0.38 is part way for every point.
+
+- **125: half met.** From 8 px the controls are a distance at both steps (Meta 0.79 to 1.14,
+  LeVJEPA 0.90 to 1.14). They do not agree on their trends (near 5 in 10 was given), which is
+  what stops the rest.
+- **126: failed.** The fastest part is under the slowest and not over it: -0.18 [-0.28, -0.10]
+  and -0.40 [-0.49, -0.30].
+- **127: met by its letter, and the letter was wrong.** `w14`, place 0.25 or under from 8 px at
+  both steps: 0.11 to 0.21 from 2 to 4 frames, and **-0.69 to -1.00 from 4 to 6**. I asked for no
+  more than 0.25 and set no lower end. It is no speed for every point there: it corrects too
+  far by about as much as there was to correct.
+- **128: none of (a), (b), (c) is said**; "not read" was near 4 in 10.
+- **129: met.** At the end of a clip D9 is over its lone token by 0.27 to 0.48 in every part from
+  8 px at both steps, no two intervals meeting: the return to a distance is at every speed.
+
+**The same numbers as factors** (worked out from the places above, and so rough): how much the
+answer for one point changes when only the frames between change, 1 to 6, the largest over the
+smallest. A perfect speed 1; a perfect distance 6.
+
+| Points that go, in 0.25 s | LeVJEPA | Meta | D9, end of a clip | D9, lone | `w14`, lone | `w14`, end of a clip |
+|---|---|---|---|---|---|---|
+| 8 to 16 px | 4.9 | 3.8 | 4.2 | 1.6 | 1.5 | 1.2 |
+| 16 to 32 px | 6.4 | 5.5 | 4.7 | 1.9 | 1.5 | 1.3 |
+
+- **`w14`'s share near 0 is in part two errors that cancel.** Its answer rises by 1.4 to 1.5
+  times from 1 to 4 frames apart and falls back by 6. So a mean share near 0 does not say that
+  the answer is even, and this factor is given beside the share from here on, D10's first.
+- Not written beforehand, and no line is drawn on it.
