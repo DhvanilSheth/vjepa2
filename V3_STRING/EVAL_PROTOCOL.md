@@ -5019,6 +5019,83 @@ RoboTAP holds and DAVIS does not: it is said of RoboTAP alone, and no arm is cal
 looked at while anything was chosen, named before it is read, and gaps longer than 0.25 s;
 neither is there yet, and no paper is written without the first.
 
+### 2026-12-27, night: D11 (`--arm D11`), its screen and its new tests, with predictions before any run
+
+Design, why, and what each change can go wrong by: `D11_DESIGN.md`. D11 is D10 and five changes
+(`app/rate_views/kept.py`): the two views agree in the raw tokens too (`tokens`); every gap drawn
+by itself, up to 1/2 s for the last and 1 s for the older ones (`gaps`); a block of patches covered in
+the last one or two frames and filled in from older ones (`covers`); single and still pictures look
+as they did to the released model (`looks`); patches that change count more (`moving`). With all five
+left out it is D10 to the last bit, and D1 to D10 are what they were (tested).
+
+**Seen before this was written.** D10's two runs by their own readings, and the full RoboTAP test of
+seed 0 alone and at the end of 4 frames. Not D10's tracking, not its clips of 6 and 8, nothing of it
+on DAVIS, and no number of the new tests for any model.
+
+**New tests**, the same for every model: `pointtrack --layouts alone --pairs 2 4 6 9 12` (gaps to half a
+second; the label stays the move over the last 0.25 s); `--layouts past --past-tokens 2 --past-stride 0`
+(clips of 4 frames whose older gaps are drawn from 1 to 12 frames, the same for every pair);
+`pointtrack-hidden` (M5: is a thing in the token of a place that is covered; M3: the size of motion in
+the tokens). The released LeVJEPA and both seeds of D10, at 3,000 and 9,000 updates, are read by them
+too.
+
+**The screen is the first 3,000 updates of the full run of seed 0**, which pauses there
+(`--pause-at 3000`) and goes on with `--resume` if it passes. A run of 3,000 of its own would have a
+learning rate that has come down to a tenth by its end, where D10's was at 0.82 of its height at
+3,000, and could not be held against it. The odds are my own.
+- **148.** Share at 2, 4 and 6 frames apart no more than 0.10 over D10's at 3,000 updates (the mean of its
+  seeds, 40 videos: 0.38, 0.30, 0.24 alone; 0.21, 0.29, 0.29 at the end of 4 frames). (7 in 10.)
+- **149.** Tracking 56 or more. (6 in 10.)
+- **150.** Gaps of 9 and 12 frames: share 0.55 or less. At the end of uneven clips of 4 frames, at 4 and
+  6 apart, no more than 0.20 over even ones on the same rows (`--from-frame 30`). (5 in 10 for both.)
+- **151.** M5-A, moving points, all of DAVIS: `margin` of 8 frames over 2, 80% interval above 0. (4 in
+  10.)
+  A pass is called "older frames say where it went" only if the gain in `shift` has its 80% interval
+  above 0 as well (2 in 10); else "it copies better from a longer clip". With so few videos such an
+  interval is above 0 by luck in 12 to 16 of 100 and not in 10. D10 at 3,000 and the released model
+  are read beside it.
+- **152.** M3: the size of motion at least half of D10's at the same update, at 1,000, 2,000 and 3,000
+  (`app/rate_views/motion.py`, the same 16 examples and scale; the mean of D10's seeds). (6 in 10.) The
+  raw agreement can be met in part by making motion small (`D11_DESIGN.md`, change 1). Under half at
+  1,000 or 2,000 the run is stopped there and the floor on motion is built.
+
+**The rule for the screen.** 148, 149 and 152 fail in any part: no full run; what fails says what is
+looked at, and the leave-one-out screens are run first. 150 or 151 alone fails: `gaps` or `covers` is
+taken out, and said, before the full run. Nothing else of M5 can pass or fail the screen.
+
+**The full run**: two seeds, 9,000 updates.
+- **153.** The mean of the seeds is no more than 0.05 over D10's at any length and pair, and alone at
+  least 0.05 under it on average over 2, 4 and 6 frames apart. (4 in 10.)
+- **154.** Gaps of 9 and 12 frames 0.50 or less; uneven clips no more than 0.15 over even ones on the
+  same rows. (5 in 10.)
+- **155.** Tracking 56.5 or more, and following on RoboTAP (`fixed`, `moved`) 0.40 or more. (5 in 10.)
+- **156.** M5-A, moving points, DAVIS: `margin` of 8 over 2, 95% interval above 0 on both seeds, and the
+  mean over D10's on the same rows (`pointtrack-hidden-against`, whose paired interval is given). (3
+  in 10.) What it is called: as in 151, by the 95% interval of `shift`.
+- **157.** Perception Test, read once when both seeds are done, for the released model, D10 and D11: the
+  lone share at 2, 4 and 7 frames of 30 a second 0.50 or less for D11, and under the released model's by
+  0.30 or more. (6 in 10.) The end of clips of 4 frames is read in the same run and given beside it;
+  the line hangs on the lone token alone.
+
+**The rule.** Each goal is said by itself, on the sets it was read on. 157 decides whether anything
+is said of video in general. RoboTAP and DAVIS have been looked at while D9, D10 and D11 were made,
+and cannot.
+
+**Before the screen** a run of a few updates (`--freeze 0 --ramp 0`, so that all is asked at once) says
+what an update costs and holds, and how hard each term pulls at the encoder at its full weight, in a
+moving batch and in a still one. If a new term pulls more than three times as hard as D10's four together its
+weight is brought down until it does not, before the screen and with nothing of a result seen.
+
+**What a review found before any run**: the maths right and D1 to D10 untouched; a failed tracking would
+have ended a run that could then not go on; the first form of 148 would have stopped a run for being
+better than D10; clips of two frames were never covered in training, so that 8 against 2 was not
+fair; and nothing said when a gain is copying. A second review, from outside: a network between the
+covered token and what it is to say would have hidden the answer from M5, and is gone; in M5 a fifth
+of DAVIS's rows or so would have scored 0 for want of another video with the same patch; and the pull
+of terms that come in slowly was read as 0. All mended.
+
+**If D10's tracking is 57 or more** the frozen copy is left out (`--looks own`), and 149 and 155 stand.
+
 ### 2026-12-24, night: one test for every model (pairs that end at the label; clips of 2, 4, 6 and 8 frames); nothing trained
 
 **Why.** The user: the test cannot change with the model. It has. Meta's model and `w14`

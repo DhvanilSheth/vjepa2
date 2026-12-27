@@ -143,6 +143,7 @@ Intervals are from resampling videos.  Nothing here imports a model: `collect`
 takes the encoder as a function.
 """
 
+import contextlib
 import hashlib
 
 import numpy as np
@@ -169,6 +170,8 @@ ANCHORS = ("first", "last")  # the frame the pairs of a label share: they start 
 EVERY_LAYOUT = LAYOUTS + (PAST,)
 PAST_TOKENS = 4  # tokens of that clip: 8 frames
 PAST_STRIDE = 2  # frames between its tokens, in pairs: 2 makes every frame one pair after the last
+UNEVEN = 0  # in the place of that stride: the frames before the token's own two lie at uneven gaps
+UNEVEN_GAPS = (1, 2, 3, 4, 6, 8, 12)  # frames, of which each such gap is one
 MOTION_BINS = 3  # `by_motion`: the rows of a pair are split into this many parts by the label
 MOTION_STEPS = ((1, 2), (2, 4), (4, 6))  # frames told between which `by_motion` gives the response
 MOTION = "alone_motion"  # analysed from "alone": the feature minus the feature of the first frame twice
@@ -185,6 +188,26 @@ ORDER_GAP = 6  # frames between the two pictures of the check of which number is
 ORDER_MOVE = 8.0  # pixels of the original frame: labels the check uses
 ORDER_HALF = 4  # the check compares squares of 9 x 9 pixels
 ORDER_MOST = 4000  # labels the check reads, spread evenly over the file
+
+
+@contextlib.contextmanager
+def timing(fps=None, pairs=None, label=None):
+    """The test at another frame rate, other gaps or another span of the label, for as long as this lasts.  What is
+    not given stays as it is: 24 frames a second, pairs of 1, 2, 4 and 6 frames, and a label over 6 (0.25 s)."""
+    global FPS, PAIR_FRAMES, SHOWN, CANONICAL_FRAMES
+    was = FPS, PAIR_FRAMES, SHOWN, CANONICAL_FRAMES, realvideo.FPS, realvideo.TRAINED_SPACING_FRAMES
+    rate, shown, span = fps or FPS, tuple(pairs or PAIR_FRAMES), int(label or CANONICAL_FRAMES)
+    if not rate > 0 or min(shown) < 1 or list(shown) != sorted(set(shown)) or span not in shown:
+        raise ValueError(
+            f"{rate} frames a second, pairs {shown}, a label over {span}: a rate above 0, pairs that rise, and the "
+            "label's span among them"
+        )
+    try:
+        FPS, PAIR_FRAMES, SHOWN, CANONICAL_FRAMES = float(rate), shown, (0, *shown), span
+        realvideo.FPS, realvideo.TRAINED_SPACING_FRAMES = float(rate), was[5] * float(rate) / was[0]
+        yield
+    finally:
+        FPS, PAIR_FRAMES, SHOWN, CANONICAL_FRAMES, realvideo.FPS, realvideo.TRAINED_SPACING_FRAMES = was
 
 
 def told_cells():
@@ -420,6 +443,8 @@ def past_reach(n_tokens=PAST_TOKENS, stride=PAST_STRIDE):
     closer than a pair, or further apart than the longest spacing drawn."""
     if n_tokens < 2:
         raise ValueError("a clip that ends at the token needs at least one token before it")
+    if stride == UNEVEN:
+        return (2 * n_tokens - 2) * max(UNEVEN_GAPS)
     if stride < 1 or stride * max(PAIR_FRAMES) > realvideo.TRAINED_SPACING_FRAMES:
         raise ValueError(
             f"tokens {stride} pairs apart: training drew spacings from one pair up to "
@@ -430,7 +455,13 @@ def past_reach(n_tokens=PAST_TOKENS, stride=PAST_STRIDE):
 
 def past_frames(first, pair, n_tokens=PAST_TOKENS, stride=PAST_STRIDE):
     """[2 * n_tokens] frame numbers of the "past" clip whose last token is
-    (first, first + pair): the tokens before it start `stride` pairs apart."""
+    (first, first + pair): the tokens before it start `stride` pairs apart.
+    With a stride of `UNEVEN` the frames before those two lie at gaps drawn
+    from `UNEVEN_GAPS`, by the clip's last frame: for one that is shared by
+    several pairs they are the same gaps, and the pair alone differs."""
+    if stride == UNEVEN:
+        drawn = np.random.default_rng([int(first + pair), n_tokens]).choice(UNEVEN_GAPS, 2 * n_tokens - 2)
+        return np.concatenate([first - np.cumsum(drawn)[::-1], [first, first + pair]])
     starts = first - (n_tokens - 1 - np.arange(n_tokens)) * stride * pair
     return np.stack([starts, starts + pair], axis=1).reshape(-1)
 

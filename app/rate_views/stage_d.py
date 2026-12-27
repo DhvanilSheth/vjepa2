@@ -68,6 +68,13 @@ ARMS (`ARMS`)
       the videos that gave way to another, too short for what was drawn or
       unreadable, are counted by length.
 
+  D11 D10 and five changes, each of which can be left out by --without
+      (`kept.py`, V3_STRING/D11_DESIGN.md): the two views agree in the
+      encoder's own tokens too; uneven and longer gaps; blocks covered in the
+      last frames, to be filled in from older ones; single and still pictures
+      look as they did to the released model; patches that change count more.
+      With all five left out it is D10, to the last bit.
+
 HOW IT IS TRAINED (as `w14`, the run with a teacher this is set against,
 where that run has a setting)
   The new parts (the linear map, the predictor, the gap embedding) at the
@@ -110,6 +117,7 @@ continue.pt until the run has ended.
 """
 
 import argparse
+import copy
 import fcntl
 import functools
 import glob
@@ -125,7 +133,7 @@ import numpy as np
 import torch
 
 from app.rate_views import arms as stage_a
-from app.rate_views import preflight, terms, timed, toy, video
+from app.rate_views import kept, preflight, terms, timed, toy, video
 from app.rate_views.train import learning_rate, without_nan
 
 # timed: the encoder is told the seconds between its frames.  rate, prediction: weights of terms 1 and 2.
@@ -139,20 +147,24 @@ ARMS = {
 }
 ARMS["D9"] = dict(ARMS["D1"], difference="horizon")
 ARMS["D10"] = dict(ARMS["D9"], lengths=video.LENGTHS)
+ARMS["D11"] = dict(ARMS["D10"], changes=kept.CHANGES)
 PURPOSE = {
     "D1": "the design: three terms on the patch tokens, the clock given",
     "D5": "baseline: horizon in steps of the input's gap, no clock, no rate term",
     "D8": "the rate term and the regulariser on the summary token only, no prediction term",
     "D9": "D1 and a difference term over the horizon, its predictor told the horizon in seconds",
     "D10": "D9 with a drawn view of 2 to 8 frames that ends at the anchor frame",
+    "D11": "D10 with agreement in the raw tokens, uneven gaps, covered blocks, looks held, and moving patches first",
 }
 DIFFERENCE_WEIGHT = stage_a.DIFFERENCE_WEIGHT  # as stage A: the weight of the prediction term
 READ_PAIRS = (2, 4, 6)  # frames: the readouts whose sensitivity the stop rule reads, as gate B1 does
 # updates the released weights wait, and the rate term comes in over, in a run from the released model
 FREEZE, RAMP = 900, 1000
 CONTINUE = "continue.pt"  # what a run that was cut off goes on from
-FREE_TO_DIFFER = ("workers", "resume", "overwrite", "folder")  # settings a run may go on with changed
+# settings a run may go on with changed
+FREE_TO_DIFFER = ("workers", "resume", "overwrite", "folder", "pause_at", "davis", "track_every")
 PATHS = ("levjepa", "videos", "tapvid", "out", "start_from")  # settings that can be spelled in more ways than one
+OF_CHANGES = ("without", "looks")  # settings an arm without changes does not know
 READ_CLIP_TOKENS = 2  # pairs of frames in the clip a run shown several lengths is also read at the end of: 4 frames
 
 
@@ -195,10 +207,21 @@ def build_head(dim, grid, width, size, patch, setting, small=False):
     if over is not None:
         head.difference_encoder = toy.DifferenceEncoder(size, patch, dim=inner[0], heads=inner[1], width=width)
         head.difference_predictor = toy.Predictor(width, grid, dim=inner[0], heads=inner[1], width_out=width)
+    changes = setting.get("changes") or ()
+    if set(changes) & {"tokens", "covers", "looks"}:
+        head.register_buffer("spread", torch.ones(dim))  # of every number of a raw token, set before any training
     return head
 
 
-def loss_parts(encoder, head, batch, tokens_per_frame, setting, seed, weighed_as=None):
+def setting_of(args):
+    """What the arm is, less the changes left out (--without)."""
+    setting = ARMS[args.arm]
+    if "changes" in setting:
+        setting = dict(setting, changes=tuple(one for one in setting["changes"] if one not in (args.without or ())))
+    return setting
+
+
+def loss_parts(encoder, head, batch, tokens_per_frame, setting, seed, weighed_as=None, still=False, original=None):
     """{"rate", "prediction", "regulariser"} of one batch, each a tensor with
     its graph and none yet weighed but the regulariser, which is already
     times its weight (per frame of the batch, as in stage A); and, for
@@ -210,7 +233,13 @@ def loss_parts(encoder, head, batch, tokens_per_frame, setting, seed, weighed_as
     examples, whatever this batch has.  A batch of longer views has fewer
     (`video.batch_of`), and the other terms are means that do not go by the
     size of the batch: weighed by its own size, the regulariser would pull
-    less in a batch of long views than of short ones."""
+    less in a batch of long views than of short ones.
+
+    still, original: for an arm with changes (`_parts_with_changes`)."""
+    if setting.get("changes"):
+        return _parts_with_changes(
+            encoder, head, batch, tokens_per_frame, setting, seed, weighed_as, still, original
+        )  # fmt: skip
     drawn, drawn_times, reference, reference_times, later = video.views(batch)
     told_times = getattr(encoder, "takes_frame_times", False)
     n, weight = len(drawn), stage_a.REGULARISER_PER_FRAME * (weighed_as or len(drawn))
@@ -281,13 +310,122 @@ def _parts_on_patches(encoder, head, batch, setting, seed, drawn, later, at_draw
     return parts
 
 
-def total_of(parts, setting, update, ramp_updates):
+def _parts_with_changes(encoder, head, batch, tokens_per_frame, setting, seed, weighed_as, still, original):
+    """As `loss_parts`, for an arm with changes (`kept.py`).  Beside D10's terms, where they are asked: "tokens", the
+    agreement of the two views in raw tokens; "fill", what the tokens of covered patches say; "looks", single and still
+    pictures against `original` (the model the run began from, frozen) or, without it, still ones against its own.
+
+    still: the batch is of still clips.  There is nothing to foretell in them: "prediction" and "difference" are not
+    asked, and are not among the parts."""
+    changes, grid = setting["changes"], round(tokens_per_frame**0.5)
+    drawn, drawn_times, reference, reference_times, later = video.views(batch)
+    weight = stage_a.REGULARISER_PER_FRAME * (weighed_as or len(drawn))
+    if still:
+        drawn, reference, later = kept.stood_still(drawn, reference, later)
+    shown, covered = drawn, None
+    if "covers" in changes and not still:
+        covered, begins = kept.covers(drawn_times, grid, seed)
+        shown = kept.cover(drawn, covered, begins, encoder.patch_size)
+        covered = covered.to(drawn.device)
+
+    def raw(clip, its_times=None):
+        tokens = tokens_of(encoder, clip, its_times)
+        if tokens.ndim != 3 or tokens.shape[1] != clip.shape[2] * tokens_per_frame:
+            raise ValueError(
+                f"{clip.shape[2]} frames gave shape {tuple(tokens.shape)}: expected one token per patch of each "
+                f"frame, {clip.shape[2]} x {tokens_per_frame}"
+            )
+        return tokens[:, -tokens_per_frame:]  # those of the anchor frame, the last of both views
+
+    raw_drawn, raw_reference, raw_later = raw(shown, drawn_times), raw(reference, reference_times), raw(later)
+    at_drawn, at_reference, target = (head.map(tokens) for tokens in (raw_drawn, raw_reference, raw_later))
+    counts = kept.by_change(reference, encoder.patch_size) if "moving" in changes and not still else None
+    agrees = at_drawn
+    if covered is not None:
+        away = kept.beside(covered).flatten(1)  # what is covered, and what touches it, is asked to agree with nothing
+        counts = (torch.ones_like(away, dtype=torch.float32) if counts is None else counts) * ~away
+        agrees = torch.where(away[:, :, None], at_reference, at_drawn)
+    shared, rest = rate_in_two_parts(agrees, at_reference)
+    three = (at_drawn, at_reference, target)
+    regulariser = sum(terms.token_regulariser(view.float(), seed + 100 * i) for i, view in enumerate(three))
+    parts = {
+        "rate": kept.apart(at_drawn.float(), at_reference.float(), counts),
+        "regulariser": weight * regulariser / 3,
+        "rate_frame_mean": shared,
+        "rate_rest": rest,
+    }
+    if counts is not None:  # for reading only: every patch that is asked counting the same, as D10's rate term does
+        alike = torch.ones_like(counts) if covered is None else (~away).to(counts.dtype)
+        parts["rate_plain"] = kept.apart(at_drawn.detach().float(), at_reference.detach().float(), alike)
+    if not still:
+        # nothing is foretold for a covered patch: these predictors see all patches, and would do the carrying of what
+        # is behind the block themselves, to be thrown away with it
+        clear = None if covered is None else (~covered).flatten(1).float()
+        parts["prediction"] = kept.apart(head.predictor(at_drawn, batch["told"]), target, clear)
+        # the pixels of the anchor frame as it was, whatever of it was covered
+        changed = head.difference_encoder(reference[:, :, -1], later[:, :, 0])
+        parts["difference"] = kept.apart(head.difference_predictor(at_drawn, batch["told"]), changed, clear)
+        parts["difference_regulariser"] = weight * terms.token_regulariser(changed.float(), seed + 300)
+    if "tokens" in changes or "covers" in changes or "looks" in changes:
+        own_drawn, own_reference, own_later = (
+            tokens.float() / head.spread for tokens in (raw_drawn, raw_reference, raw_later)
+        )
+    if "tokens" in changes:
+        parts["tokens"] = kept.apart(own_drawn, own_reference, counts)
+    if covered is not None and bool(covered.any()):
+        where = covered.flatten(1)
+        behind = own_reference[where].detach()  # what the clear view shows there is not to come nearer to a guess
+        parts["fill"] = (own_drawn[where] - behind).square().mean()
+    if "looks" in changes and original is not None:
+        with torch.no_grad():
+            once = original.model(pixel_values=later).last_hidden_state[:, original.n_summary_tokens :]
+            parts_of_it = [(own_later, once.float() / head.spread)]
+            if still:  # the frame shown twice, and not once: see `kept.py`
+                twice = original.model(pixel_values=reference).last_hidden_state[:, -tokens_per_frame:]
+                parts_of_it += [(own, twice.float() / head.spread) for own in (own_drawn, own_reference)]
+        parts["looks"] = sum(kept.apart(own, then) for own, then in parts_of_it) / len(parts_of_it)
+    elif "looks" in changes and still:
+        parts["looks"] = kept.apart(own_drawn, own_reference.detach())
+    return parts
+
+
+def pulls(parts, setting, update, args, encoder, scaler):
+    """For reading only: how hard each term, times its weight, pulls at the released weights: {term: the norm of its
+    gradient}, each at its full weight whatever has come in of it so far.  Terms are of different sizes and kinds, and
+    their values do not say which of them leads."""
+    weights = [p for p in timed.released_weights(encoder) if p.requires_grad]
+    nothing = {key: torch.zeros_like(value) for key, value in parts.items()}
+    out = {}
+    for name in ("rate", "prediction", "regulariser", "difference", "tokens", "fill", "looks"):
+        if name not in parts or not weights:
+            continue
+        alone = total_of({**nothing, name: parts[name]}, setting, update, 0, args.freeze)
+        grads = torch.autograd.grad(scaler.scale(alone), weights, retain_graph=True, allow_unused=True)
+        norms = torch.stack([g.float().norm() for g in grads if g is not None] or [torch.zeros(())])
+        out[name] = float(norms.norm()) / scaler.get_scale()
+    return out
+
+
+def total_of(parts, setting, update, ramp_updates, freeze=0):
     """The loss of an update: the rate term is brought in over the first
-    `ramp_updates`, nothing else is."""
+    `ramp_updates`; what is asked of raw tokens ("tokens", "fill") over as
+    many from the update `freeze` on, at which the encoder begins to be
+    trained (before it only the clock could answer, with one shift for all
+    patches); nothing else is."""
     rate = terms.ramp(update, ramp_updates) * setting["rate"]
-    total = rate * parts["rate"].float() + setting["prediction"] * parts["prediction"].float() + parts["regulariser"]
-    if setting.get("difference") is not None:
+    still = bool(setting.get("changes")) and "prediction" not in parts  # a batch of still clips foretells nothing
+    if still:
+        total = rate * parts["rate"].float() + parts["regulariser"]
+    else:
+        total = rate * parts["rate"].float() + setting["prediction"] * parts["prediction"].float()
+        total = total + parts["regulariser"]
+    if setting.get("difference") is not None and not still:
         total = total + DIFFERENCE_WEIGHT * parts["difference"].float() + parts["difference_regulariser"]
+    for name, its in (("tokens", kept.TOKENS_WEIGHT), ("fill", kept.FILL_WEIGHT)):
+        if name in parts and update >= freeze:
+            total = total + its * terms.ramp(update - freeze, ramp_updates) * parts[name]
+    if "looks" in parts:
+        total = total + kept.LOOKS_WEIGHT * parts["looks"]
     return total
 
 
@@ -316,6 +454,30 @@ def starts_as_released(encoder, batch, device):
     return float((ours.float() - released.float()).abs().max())
 
 
+def spread_at_first(encoder, batch, device, dtype):
+    """The spread of every number of the raw tokens of the reference view, before any training."""
+    _, _, reference, times, _ = video.views(batch)
+    was = encoder.training
+    encoder.eval()
+    with torch.no_grad(), torch.autocast(device_type=device.type, dtype=dtype, enabled=dtype is not None):
+        tokens = tokens_of(encoder, reference.to(device), times.to(device))
+    encoder.train(was)
+    return kept.spread_of(tokens[:, tokens.shape[1] // 2 :])
+
+
+def noise_of_training(encoder, batch, device):
+    """Largest difference between what the encoder gives in training mode and in evaluation, on the reference view: 0
+    where it drops nothing at random.  A frozen copy is in evaluation: what is held to it would carry that noise."""
+    _, _, reference, times, _ = video.views(batch)
+    was, out = encoder.training, []
+    with torch.no_grad():
+        for mode in (True, False):
+            encoder.train(mode)
+            out.append(tokens_of(encoder, reference.to(device), times.to(device)).float())
+    encoder.train(was)
+    return float((out[0] - out[1]).abs().max())
+
+
 def count_passed_over(report, length, passed_over):
     """Add to the report's count, by length of the drawn view, of the videos that gave way to another: too
     short for what was drawn, or unreadable.  A short video cannot give a long view with a wide gap, so where
@@ -335,6 +497,10 @@ def folder_tag(args, setting, lengths):
     the arm's own, and that it began from saved weights.  So no such run writes where another kind did."""
     own = tuple(setting.get("lengths", (2,)))
     tag = "" if tuple(lengths) == own else "-len" + "-".join(str(length) for length in lengths)
+    if "changes" in setting:
+        left_out = [one for one in kept.CHANGES if one not in setting["changes"]]
+        tag += "-without-" + "-".join(left_out) if left_out else ""
+        tag += "-ownlooks" if "looks" in setting["changes"] and args.looks == "own" else ""
     return tag + ("-warm" if args.start_from else "")
 
 
@@ -434,9 +600,13 @@ def one_run_at_a_time(folder):
 def settings_of(args, device, paths=None):
     """What must be the same for a run to go on: every argument but `FREE_TO_DIFFER`, what the arm is, what is set in
     the code, the kind of device, and the videos (the sampler draws their numbers in the list)."""
-    said = {key: value for key, value in vars(args).items() if key not in FREE_TO_DIFFER}
+    setting = setting_of(args)
+    others = () if "changes" in setting else OF_CHANGES  # so that what D1 to D10 were run with reads as it did
+    said = {key: value for key, value in vars(args).items() if key not in (*FREE_TO_DIFFER, *others)}
     said.update({key: os.path.abspath(said[key]) for key in PATHS if said.get(key)})
-    said.update(setting=ARMS[args.arm], constants=constants(), device=device.type)
+    said.update(setting=setting, constants=constants(), device=device.type)
+    if "changes" in setting:
+        said["constants_of_changes"] = kept.constants()
     if paths is not None:
         said["list_of_videos"] = [len(paths), hashlib.sha256("\n".join(paths).encode()).hexdigest()]
     return json.loads(json.dumps(without_nan(said)))  # as it is when read back
@@ -532,6 +702,16 @@ def reading_already_taken(folder, update):
     return None if any(value is None for value in numbers) else last
 
 
+def tracking_already_taken(folder, update):
+    """The trackings up to `update` that a run wrote before it was cut off or paused: as `reading_already_taken`."""
+    try:
+        with open(os.path.join(folder, "report.json")) as handle:
+            its = json.load(handle).get("tracking", [])
+        return [one for one in its if one["update"] <= update and one["J&F"] is not None]
+    except (OSError, ValueError, KeyError, AttributeError):
+        return []
+
+
 def mean_sensitivity(reading, pairs=READ_PAIRS):
     return float(np.mean([reading["sensitivity"][str(pair)] for pair in pairs]))
 
@@ -593,13 +773,55 @@ class PointTrackReading:
         return {**reading, "seconds": time.time() - started, "file": found[0]}
 
 
-def train(args, encoder, head, batches, device, dtype=None, read=None, log=print, settings=None, go_on=None):
+class TrackingReading:
+    """Object tracking on DAVIS with saved weights, by its own command: J&F in hundredths.  Whether things still look
+    as they did shows here and not in the point-track test."""
+
+    def __init__(self, levjepa, davis, out, run=subprocess.run):
+        self.levjepa, self.davis, self.out, self.run = levjepa, davis, out, run
+
+    def __call__(self, weights, update):
+        out = os.path.join(self.out, f"tracking{update:06d}")
+        os.makedirs(out, exist_ok=True)
+        command = [
+            sys.executable, "-m", "evals.video_tracking_frozen.eval", "--davis", self.davis, "--out", out,
+            "--levjepa", self.levjepa, "--levjepa-weights", weights,
+        ]  # fmt: skip
+        with open(out + ".log", "w") as log:
+            done = self.run(command, stdout=log, stderr=subprocess.STDOUT)
+        if done.returncode != 0:
+            raise RuntimeError(f"the tracking at update {update} failed: see {log.name}")
+        found = glob.glob(os.path.join(out, "**", "davis_*.json"), recursive=True)
+        if len(found) != 1:
+            raise RuntimeError(f"the tracking at update {update} wrote {len(found)} files, expected 1: {found}")
+        with open(found[0]) as handle:
+            return 100 * float(json.load(handle)["summary"]["all"]["J&F"])
+
+
+def motion_batch(folder, batch, spread, begin):
+    """The examples and the scale the size of motion is read with, the same through a run: kept in its folder."""
+    path = os.path.join(folder, "motion_batch.pt")
+    if begin and os.path.isfile(path):
+        return torch.load(path, map_location="cpu", weights_only=True)
+    few = {key: value[:16].cpu().clone() for key, value in batch.items() if key != "passed_over"}
+    its = {"batch": few, "spread": spread.cpu().clone()}
+    write_whole(path, lambda handle: torch.save(its, handle))
+    return its
+
+
+def train(
+    args, encoder, head, batches, device, dtype=None, read=None, log=print, settings=None, go_on=None, original=None,
+    track=None, motion=None,
+):  # fmt: skip
     """Train `encoder` and `head` on `batches` (an iterator of collated
     batches) and return the report.  read(path of saved weights, update) ->
     a reading, or None for no readings.  settings: what a run that goes on
     from this one is checked against.  go_on: the update to go on from, that
-    `to_go_on_from` gave; the first of `batches` is then its."""
-    setting = ARMS[args.arm]
+    `to_go_on_from` gave; the first of `batches` is then its.  For an arm
+    with changes: original, the frozen model it began from; track(path,
+    update) -> J&F, every `args.track_every` updates; motion, what
+    `motion_batch` gave."""
+    setting = setting_of(args)
     grid = args.size // encoder.patch_size
     tokens_per_frame = grid * grid
     released = timed.released_weights(encoder)
@@ -618,6 +840,9 @@ def train(args, encoder, head, batches, device, dtype=None, read=None, log=print
         report.setdefault("went_on_at", []).append(begin)
         started = time.time() - left["seconds"]
         taken = reading_already_taken(folder, begin)
+        tracked = tracking_already_taken(folder, begin)
+        if tracked:
+            report["tracking"] = tracked
 
     def write():
         write_json(os.path.join(folder, "report.json"), without_nan(report))
@@ -668,6 +893,28 @@ def train(args, encoder, head, batches, device, dtype=None, read=None, log=print
                 )
                 log(f"  the same at the end of a clip of {2 * READ_CLIP_TOKENS} frames: {pairs}")
             stop = fallen(report["along"][0], reading, args.stop_fall)
+        if motion is not None and update not in [one["update"] for one in report.get("motion", [])]:
+            its = {key: value.to(device) for key, value in motion["batch"].items()}
+            size, over = kept.motion_size(
+                encoder, tokens_of, video.views(its), motion["spread"].to(device), tokens_per_frame
+            )  # fmt: skip
+            report.setdefault("motion", []).append({"update": update, "size": size, "over_spread": over})
+            first = report["motion"][0]
+            log(
+                f"  size of motion in the raw tokens at update {update}: {size:.4f} "
+                f"({size / first['size']:.2f} of the first), over their spread {over:.4f} "
+                f"({over / first['over_spread']:.2f} of the first)"
+            )
+        every = getattr(args, "track_every", 0)
+        if track is not None and update and (update % every == 0 or update == args.steps):
+            if update not in [one["update"] for one in report.get("tracking", [])]:
+                write()  # the reading just taken is not to be lost to what comes next
+                free_for_a_reading(device)
+                try:
+                    report.setdefault("tracking", []).append({"update": update, "J&F": track(path, update)})
+                    log(f"  tracking on DAVIS at update {update}: J&F {report['tracking'][-1]['J&F']:.1f}")
+                except Exception as error:  # nothing goes by it, and it can be had later from the weights
+                    log(f"  no tracking at update {update}: {error}")
         keep = update == 0 or update % args.keep_every == 0 or update == args.steps or stop
         if keep:
             report["kept"].append(path)
@@ -710,27 +957,41 @@ def train(args, encoder, head, batches, device, dtype=None, read=None, log=print
         for group, rate in zip(optimizer.param_groups, rates(update, args)):
             group["lr"] = rate
         optimizer.zero_grad(set_to_none=True)
+        still = "looks" in setting.get("changes", ()) and kept.is_still(update, args.seed + update)
         with torch.autocast(device_type=device.type, dtype=dtype, enabled=dtype is not None):
             parts = loss_parts(
-                encoder, head, batch, tokens_per_frame, setting, args.seed + update, weighed_as=args.batch
-            )
-        total = total_of(parts, setting, update, args.ramp)
+                encoder, head, batch, tokens_per_frame, setting, args.seed + update, weighed_as=args.batch,
+                still=still, original=original,
+            )  # fmt: skip
+        total = total_of(parts, setting, update, args.ramp, args.freeze)
         values = {name: float(value.detach()) for name, value in parts.items()}
         values["total"] = float(total.detach())
         if not all(math.isfinite(v) for v in values.values()):
             raise FloatingPointError(f"a term is not a number at update {update}: {values}")
+        if setting.get("changes") and update >= args.freeze:
+            before = [one for one in report.get("pulls", []) if one["still"] == still]
+            # at the first update of its kind that trains the released weights, and once for every save after it
+            if update - args.freeze >= args.save_every * len(before):
+                its = pulls(parts, setting, update, args, encoder, scaler)
+                report.setdefault("pulls", []).append({"update": update, "still": still, **its})
+                log(f"  pull of each term at the released weights, update {update}{' (still clips)' * still}: "
+                    + ", ".join(f"{name} {value:.3g}" for name, value in its.items()))  # fmt: skip
         scaler.scale(total).backward()
         scaler.unscale_(optimizer)
         torch.nn.utils.clip_grad_norm_(new + released, 1.0)
         scaler.step(optimizer)
         scaler.update()
+        if still:  # beside the others and not among them: nothing moves in it, and less is asked
+            values = {"still_" + key: value for key, value in values.items()}
         for key, value in values.items():
             window[key] = window.get(key, 0.0) + value
+            window["#" + key] = window.get("#" + key, 0) + 1  # not every update has every term
         length = batch["frames"].shape[1] - 2
-        seen = by_length.setdefault(length, {"n": 0, "rate": 0.0, "prediction": 0.0, "regulariser": 0.0})
-        seen["n"] += 1
-        for name in ("rate", "prediction", "regulariser"):
-            seen[name] += values[name]
+        if not still:
+            seen = by_length.setdefault(length, {"n": 0, "rate": 0.0, "prediction": 0.0, "regulariser": 0.0})
+            seen["n"] += 1
+            for name in ("rate", "prediction", "regulariser"):
+                seen[name] += values[name]
         if "passed_over" in batch:
             count_passed_over(report, length, batch["passed_over"])
         # what the update held is let go before anything else is done: a reading is another program on this GPU
@@ -738,9 +999,11 @@ def train(args, encoder, head, batches, device, dtype=None, read=None, log=print
         del batch, parts, total
         done = update + 1
         if done % args.log_every == 0:
-            mean = {key: value / args.log_every for key, value in window.items()}
+            mean = {key: value / window["#" + key] for key, value in window.items() if key[0] != "#"}
             spent = time.time() - started
             report["loss"].append({"update": done, **mean, "seconds": spent, "seconds_waiting_for_frames": waited})
+            no = float("nan")  # a term that none of these updates had
+            mean = {**dict.fromkeys(("rate", "rate_frame_mean", "rate_rest", "prediction", "regulariser"), no), **mean}
             log(
                 f"update {done:5d}  rate {mean['rate']:.4f} (frame mean {mean['rate_frame_mean']:.4f}, rest "
                 f"{mean['rate_rest']:.4f})  prediction {mean['prediction']:.4f}  "
@@ -748,6 +1011,18 @@ def train(args, encoder, head, batches, device, dtype=None, read=None, log=print
                 + f"regulariser {mean['regulariser']:.4f}  {spent / done:.2f} s an update "
                 f"({waited / done:.2f} waiting for frames)" + memory_note(device)
             )
+            if setting.get("changes"):
+                its = [name for name in ("rate_plain", "tokens", "fill", "looks") if name in mean]
+                log(
+                    "  "
+                    + "  ".join(f"{name} {mean[name]:.4f}" for name in its)
+                    + "  still clips: "
+                    + ", ".join(
+                        f"{name} {mean['still_' + name]:.4f}"
+                        for name in ("rate", "tokens", "looks", "regulariser")
+                        if "still_" + name in mean
+                    )
+                )
             if several:
                 # a mean over views of every length hides a length that does not come down; and the regulariser of
                 # a batch of fewer examples cannot come as low (what is left of it on Gaussian tokens goes as 1 / B)
@@ -768,6 +1043,8 @@ def train(args, encoder, head, batches, device, dtype=None, read=None, log=print
             if save_and_read(done) and done < args.steps:
                 stopped_at(done)
                 break
+            if done == getattr(args, "pause_at", None) and done < args.steps:
+                return report  # not ended: --resume goes on from here
     if report["ended"] is None:
         report["ended"] = f"ran its {args.steps} updates"
         if report["along"] and not math.isfinite(mean_sensitivity(report["along"][-1])):
@@ -819,6 +1096,16 @@ def build_parser():
         "--start-from",
         help="weights a stage D run saved: begin from them and not from the released model (the folder gets -warm)",
     )
+    parser.add_argument(
+        "--without", nargs="+", choices=kept.CHANGES, help="arm D11: leave these of its changes out (see kept.py)"
+    )
+    parser.add_argument(
+        "--looks", choices=("released", "own"), default="released",
+        help="arm D11: single and still pictures are held to a frozen copy of the released model, or, with no copy, "
+        "still ones to the run's own answer",
+    )  # fmt: skip
+    parser.add_argument("--davis", help="arm D11: the DAVIS folder, for tracking on the way")
+    parser.add_argument("--track-every", type=int, default=3000, help="arm D11, --davis: updates between trackings")
     parser.add_argument("--overwrite", action="store_true", help="write into a folder that holds a run's weights")
     parser.add_argument(
         "--resume",
@@ -826,6 +1113,10 @@ def build_parser():
         help=f"go on with a run that was cut off, from its {CONTINUE}: the same command with this added; with "
         "nothing to go on from the run begins, and one that has ended is left as it is",
     )
+    parser.add_argument(
+        "--pause-at", type=int,
+        help="stop after this update, saved and read; the same command with --resume and without this goes on",
+    )  # fmt: skip
     parser.add_argument("--steps", type=int, default=9000)
     parser.add_argument("--batch", type=int, default=16, help="moments per update of two-frame views; fewer of longer")
     parser.add_argument("--size", type=int, default=224, help="pixels a side: LeVJEPA was trained at 224")
@@ -871,9 +1162,17 @@ def run(argv, log, read, held):
         raise SystemExit("--tapvid: the readings load the released model; not with --toy")
     if min(args.batch, args.steps, args.save_every, args.keep_every, args.log_every) < 1 or args.batch < 2:
         raise SystemExit("--batch: 2 or more; --steps, --save-every, --keep-every, --log-every: 1 or more")
+    if args.pause_at is not None and (args.pause_at < 1 or args.pause_at % args.save_every):
+        raise SystemExit("--pause-at: a whole number of --save-every, at which a run is saved")
     if args.toy and args.rendered:
         args.size = 64
-    setting = ARMS[args.arm]
+    if "changes" not in ARMS[args.arm] and (args.without or args.davis or args.looks != "released"):
+        raise SystemExit(f"--without, --looks and --davis are for an arm with changes, and {args.arm} has none")
+    if args.davis and (args.toy or args.track_every < 1 or args.track_every % args.save_every):
+        raise SystemExit("--davis: not with --toy, and --track-every a whole number of --save-every")
+    args.without = [one for one in kept.CHANGES if one in args.without] if args.without else None
+    setting = setting_of(args)
+    changes = setting.get("changes", ())
     lengths = tuple(sorted(args.lengths or setting.get("lengths", (2,))))  # one run, whatever order is typed
     if min(lengths) < 2 or len(set(lengths)) != len(lengths):
         raise SystemExit(f"--lengths {list(lengths)}: each two frames or more, and none twice")
@@ -902,7 +1201,13 @@ def run(argv, log, read, held):
             f"  examples a batch, by frames of the view: {sizes} (as many as make no more frames than {args.batch} "
             f"views of two frames, and 2 at least); the regulariser is weighed as in a batch of {args.batch}"
         )
+    if "changes" in setting:
+        held_to = f"; looks {args.looks}" if "looks" in changes else ""
+        log(f"  changes: {', '.join(changes) or 'none: this is D10'}{held_to}")
     encoder, dim, name = build_encoder(args, setting, device, log)
+    original = None
+    if "looks" in changes and args.looks == "released":  # before anything is read into the encoder
+        original = copy.deepcopy(encoder).eval().requires_grad_(False)
     grid = args.size // encoder.patch_size
     head = build_head(dim, grid, args.width, args.size, encoder.patch_size, setting, small=args.toy).to(device)
     args.folder = os.path.join(args.out, f"{name}-{args.arm}-seed{args.seed}" + folder_tag(args, setting, lengths))
@@ -935,7 +1240,9 @@ def run(argv, log, read, held):
             step = 0
             while True:
                 length = video.drawn_length(lengths, step, generator, args.batch) if several else 2
-                yield video.rendered(batch_by_length[length], generator, setting["horizon"], length=length)
+                yield video.rendered(
+                    batch_by_length[length], generator, setting["horizon"], length=length, uneven="gaps" in changes
+                )
                 step += 1
 
         batches, frames = forever(), "the rendered world of stage A"
@@ -943,7 +1250,9 @@ def run(argv, log, read, held):
             next(batches)
     else:
         # a run that goes on draws other moments than those of its first updates, which a worker would else repeat
-        dataset = video.VideoMoments(paths, args.size, setting["horizon"], seed=args.seed + 1_000_003 * begin)
+        dataset = video.VideoMoments(
+            paths, args.size, setting["horizon"], seed=args.seed + 1_000_003 * begin, uneven="gaps" in changes
+        )
         how = dict(num_workers=args.workers, pin_memory=device.type == "cuda", persistent_workers=args.workers > 0)
         if args.workers:
             its = os.fstat(held[0].fileno())
@@ -978,6 +1287,15 @@ def run(argv, log, read, held):
 
     if go_on is not None:
         log(f"goes on from update {begin} of {args.steps}, where the run in {args.folder} was cut off")
+    motion = None
+    if "changes" in setting:
+        noise = noise_of_training(encoder, first, device)
+        log(f"in training mode the encoder differs from itself in evaluation by {noise:.2e} at most (0: none dropped)")
+        spread = spread_at_first(encoder, first, device, dtype)
+        if go_on is None and hasattr(head, "spread"):  # one that goes on has its own, saved with the head
+            head.spread.copy_(spread)
+        os.makedirs(args.folder, exist_ok=True)
+        motion = motion_batch(args.folder, first, spread, begin)
 
     def with_the_first():
         yield first
@@ -989,7 +1307,18 @@ def run(argv, log, read, held):
             args.read_size, in_a_clip=several,
             run=functools.partial(subprocess.run, pass_fds=[handle.fileno() for handle in held]),  # it holds the lock
         )  # fmt: skip
-    report = train(args, encoder, head, with_the_first(), device, dtype, read, log, settings, go_on)
+    track = None
+    if args.davis:
+        track = TrackingReading(
+            args.levjepa, args.davis, os.path.join(args.folder, "readings"),
+            run=functools.partial(subprocess.run, pass_fds=[handle.fileno() for handle in held]),
+        )  # fmt: skip
+    report = train(
+        args, encoder, head, with_the_first(), device, dtype, read, log, settings, go_on, original, track, motion
+    )
+    if report["ended"] is None:
+        log(f"paused at update {args.pause_at} of {args.steps}, in {args.folder}: --resume goes on from there")
+        return report
     for length, counts in sorted(report.get("passed_over", {}).items(), key=lambda item: int(item[0])):
         if several or counts["too_short"] or counts["unreadable"]:
             log(

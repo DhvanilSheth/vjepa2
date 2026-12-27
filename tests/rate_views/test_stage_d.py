@@ -381,8 +381,9 @@ class OneUpdate(unittest.TestCase):
         self.assertEqual(differs("D8"), {"prediction": 0.0, "on": "summary"})
         self.assertEqual(differs("D9"), {"difference": "horizon"})
         self.assertEqual(differs("D10"), {"difference": "horizon", "lengths": (2, 3, 4, 6, 8)})
-        self.assertEqual(sorted(stage_d.ARMS), ["D1", "D10", "D5", "D8", "D9"])
-        self.assertEqual([arm for arm, setting in stage_d.ARMS.items() if "lengths" in setting], ["D10"])
+        self.assertEqual(sorted(stage_d.ARMS), ["D1", "D10", "D11", "D5", "D8", "D9"])
+        self.assertEqual([arm for arm, setting in stage_d.ARMS.items() if "lengths" in setting], ["D10", "D11"])
+        self.assertEqual({k: v for k, v in stage_d.ARMS["D11"].items() if k != "changes"}, stage_d.ARMS["D10"])
         self.assertEqual(stage_d.DIFFERENCE_WEIGHT, stage_a.DIFFERENCE_WEIGHT)
 
     def test_the_head_of_an_arm(self):
@@ -2407,13 +2408,17 @@ class GoingOn(unittest.TestCase):
             self.assertTrue(torch.equal(value, second[1][name]), f"{said}: {name}")
 
     def test_a_run_that_was_cut_off_is_the_run_it_would_have_been(self):
-        for arm in ("D1", "D10"):  # every part there is: D10 has the second encoder, and views of several lengths
+        # every part there is: D10 has the second encoder, and views of several lengths; D11 has all its changes
+        for arm in ("D1", "D10", "D11"):
             with tempfile.TemporaryDirectory() as folder:
                 report, _ = self.cut_run(folder, arm)
                 self.assertNotIn("went_on_at", report)
                 whole = self.left(folder, arm)
-            self.assertEqual(whole[2], ["report.json", "weights_000000.pt", "weights_000008.pt", "weights_000012.pt"])
+            files = ["report.json", "weights_000000.pt", "weights_000008.pt", "weights_000012.pt"]
+            self.assertEqual(whole[2], ["motion_batch.pt"] * (arm == "D11") + files)
             self.assertEqual([row["update"] for row in whole[0]["loss"]], [3, 6, 9, 12])
+            if arm == "D11":
+                self.assertEqual([row["update"] for row in whole[0]["motion"]], [0, 4, 8, 12])
             # before the first save after the start; while the released weights wait; the update they are trained
             # from; after it
             for at, begins in ((2, 0), (4, 4), (5, 4), (6, 4), (8, 8), (11, 8)):
@@ -2652,13 +2657,14 @@ class GoingOn(unittest.TestCase):
             self.assertEqual((report["went_on_at"], report["ended"]), ([4], "ran its 12 updates"))
 
     def test_what_is_compared(self):
-        self.assertEqual(stage_d.FREE_TO_DIFFER, ("workers", "resume", "overwrite", "folder"))
+        free = {"workers", "resume", "overwrite", "folder", "pause_at", "davis", "track_every"}
+        self.assertEqual(set(stage_d.FREE_TO_DIFFER), free)
         args = stage_d.build_parser().parse_args(
             ["--arm", "D9", "--levjepa", "m/", "--videos", "list.csv", "--out", "o", "--tapvid", "./t"]
         )
         args.folder = "o/m-D9-seed0"
         said = stage_d.settings_of(args, torch.device("cpu"), ["/v/1", "/v/2"])
-        every = set(vars(args)) - {"workers", "resume", "overwrite", "folder"}
+        every = set(vars(args)) - free - {"without", "looks"}  # the last two are of an arm with changes
         self.assertEqual(set(said), every | {"setting", "constants", "device", "list_of_videos"})
         self.assertEqual((said["device"], said["setting"]["difference"]), ("cpu", "horizon"))
         self.assertEqual(said["levjepa"], os.path.abspath("m"))

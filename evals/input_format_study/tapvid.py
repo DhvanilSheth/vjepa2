@@ -77,6 +77,7 @@ def load(path):
 
 NAMES = "names.json"  # written last by `unpack`: a folder without it is not read
 FIELDS = ("points", "occluded", "video")
+RATES = "fps.json"  # beside it, for a set whose files give one: {video name: frames a second}
 
 
 def unpack(paths, folder, out=print):
@@ -119,6 +120,12 @@ def load_folder(folder):
         isinstance(name, str) for name in names
     ):
         raise ValueError(f"{listed}: expected a list of video names, each once")
+    rates = {}
+    if os.path.isfile(os.path.join(folder, RATES)):
+        with open(os.path.join(folder, RATES)) as handle:
+            rates = {name: float(rate) for name, rate in json.load(handle).items()}
+        if set(rates) != set(names) or not all(rate > 0 for rate in rates.values()):
+            raise ValueError(f"{folder}: {RATES} does not give a rate for every video")
     data = {}
     for number, name in enumerate(names):
         record = {}
@@ -128,6 +135,8 @@ def load_folder(folder):
             if value.dtype.kind not in PLAIN_KINDS:
                 raise ValueError(f"{path} is not an array of numbers")
             record[field] = value
+        if name in rates:
+            record["fps"] = np.array(rates[name])
         data[name] = record
     return data
 

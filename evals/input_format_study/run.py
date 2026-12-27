@@ -49,6 +49,7 @@ from evals.input_format_study import (
     clocksign,
     follow,
     formats,
+    hidden,
     kinematics,
     loop,
     pointtrack,
@@ -638,7 +639,7 @@ def _point_labels(args):
     video, counted.  Returns (data, {video: fold}, order, the order check,
     [(video, labels)], {video: counts}).  `args.anchor`, where the command
     has it, says which frame the pairs of a label share (`pointtrack.ANCHORS`)."""
-    anchor = getattr(args, "anchor", "first")
+    anchor, rate = getattr(args, "anchor", "first"), pointtrack.FPS
     if args.tag and not re.fullmatch(r"[A-Za-z0-9._-]+", args.tag):
         raise SystemExit(f"--tag {args.tag!r}: letters, digits, '.', '_' and '-' only")
     if args.every < 1:
@@ -662,6 +663,12 @@ def _point_labels(args):
                 f"{name}: points {points.shape}, occluded {occluded.shape} and video {video.shape} do not "
                 f"describe the same frames"
             )
+    other = [name for name, record in data.items() if abs(float(record.get("fps", rate)) / rate - 1) > 0.02]
+    if other:
+        raise SystemExit(
+            f"{len(other)} videos are not at {rate:g} frames a second ({other[0]}: {float(data[other[0]]['fps']):g}), "
+            "which the test goes by: the encoder would be told wrong times.  `pointtrack` takes --fps"
+        )
     fold = pointtrack.fold_of(data)  # over every video of the file, whatever is run
     try:
         order, order_check = pointtrack.point_order(data)
@@ -694,6 +701,8 @@ def _point_labels(args):
             # a label spans 6 frames, so labels at every frame overlap; this keeps those that start at a
             # multiple of `every` and is what bounds the encoder's work on a large set of videos
             labels["moving"] = labels["moving"] & (labels["frame"] % args.every == 0)
+        if getattr(args, "from_frame", None):
+            labels["moving"] = labels["moving"] & (labels["frame"] >= args.from_frame)
         videos.append((name, labels))
         counts[name] = {
             "frames": int(len(record["video"])),
@@ -796,6 +805,19 @@ def _per_frame_tokens(raw, frames, args):
 
 
 def run_pointtrack(args):
+    """`_run_pointtrack` with the frame rate, the pairs and the span of the label that were asked for."""
+    if args.fps and not args.label_frames:
+        raise SystemExit("--fps needs --label-frames, and --pairs: 6 frames are 0.25 s at 24 a second alone")
+    try:
+        with pointtrack.timing(args.fps, args.pairs, args.label_frames):
+            return _run_pointtrack(args)
+    except ValueError as error:
+        if "label's span" in str(error):
+            raise SystemExit(f"--fps, --pairs, --label-frames: {error}")
+        raise
+
+
+def _run_pointtrack(args):
     """Test R3 of V3_STRING/EVAL_PROTOCOL.md (pointtrack.py): against point
     tracks that people annotated, does a readout of how far a point moves in
     0.25 s, fitted at one frame interval, keep its answer at the others?
@@ -808,8 +830,9 @@ def run_pointtrack(args):
     if args.layouts and len(set(args.layouts)) != len(args.layouts):
         raise SystemExit("--layouts: each layout once")
     past = (args.past_tokens, args.past_stride)
-    try:
-        past_reach = pointtrack.past_reach(*past)
+    try:  # with pairs of their own, an even clip may reach further than training did: asked only where one is shown
+        shown = args.pairs is None or pointtrack.PAST in (args.layouts or ())
+        past_reach = pointtrack.past_reach(*past) if shown else None
     except ValueError as error:
         raise SystemExit(f"--past-tokens {args.past_tokens} --past-stride {args.past_stride}: {error}")
     through = getattr(args, "through_map", None)
@@ -821,6 +844,9 @@ def run_pointtrack(args):
     if through is not None:
         encoder, map_spectrum = _through_map(encoder, args.levjepa_weights, through, args.seed, device)
         stem += "_map" if through == "saved" else "_randommap"  # never the name of the encoder's own tokens
+    if args.pairs or args.fps or args.label_frames:  # another test: never the name of the common one
+        stem += f"_{pointtrack.FPS:g}fps_pairs{'-'.join(map(str, pointtrack.PAIR_FRAMES))}"
+        stem += f"_label{pointtrack.CANONICAL_FRAMES}"
     student, raw = _pair_student(encoder, geometry, args)
     timed = bool(getattr(encoder, "takes_frame_times", False))
     logger.info(f"encoder takes frame times: {timed}")
@@ -863,6 +889,7 @@ def run_pointtrack(args):
             "tapvid": os.path.abspath(args.tapvid),
             "max_videos": args.max_videos,
             "labels_at_every_nth_frame": args.every,
+            "labels_from_frame": args.from_frame,
             "size": args.size,
             "fps": pointtrack.FPS,
             "pair_frames": list(pointtrack.PAIR_FRAMES),
@@ -966,6 +993,8 @@ def run_pointtrack(args):
             stem += f"_tokens{args.past_tokens}stride{args.past_stride}"
     if args.every > 1:
         stem += f"_every{args.every}"
+    if args.from_frame:
+        stem += f"_from{args.from_frame}"
     if args.max_videos:
         stem += f"_first{args.max_videos}"  # a quick check never overwrites a full run
     if args.tag:
@@ -1026,6 +1055,8 @@ def run_pointtrack_distance(args):
             settings = json.load(f)["settings"]
         with np.load(path) as saved:
             arrays = {name: saved[name] for name in saved.files}
+        if settings.get("pair_frames", list(pointtrack.PAIR_FRAMES)) != list(pointtrack.PAIR_FRAMES):
+            raise SystemExit(f"{path}: read at pairs of {settings['pair_frames']} frames: not the common test")
         source = args.tapvid or settings["tapvid"]
         if source not in tracks:
             tracks[source] = tapvid.load(source)
@@ -1545,6 +1576,125 @@ def run_pointtrack_loop(args):
     }
     write_report(args, "pointtrack_loop", name_of, without_nan(report))
     return report
+
+
+def run_pointtrack_hidden(args):
+    """Is a thing still in the token of a place that is covered, and does it come from older frames?  And how large is
+    motion in the tokens?  (`hidden.py`.)  Nothing is trained and no readout is fitted."""
+    step = max(1, int(hidden.STEP_S * (args.fps or pointtrack.FPS) + 0.5))
+    if args.fps:  # a frame after itself is told the label's span: that of a step, or the clock is taken for motion
+        with pointtrack.timing(args.fps, sorted({1, 2, 4, step}), step):
+            return _run_pointtrack_hidden(args, step)
+    return _run_pointtrack_hidden(args, step)
+
+
+def _run_pointtrack_hidden(args, step):
+    os.makedirs(args.out, exist_ok=True)
+    data, _, order, _, videos, counts = _point_labels(args)
+    if len(videos) < 2:
+        raise SystemExit("two videos or more: the mean token of a place is taken from the others")
+    encoder, geometry, stem, device = load_encoder(args, args.size)
+    student, raw = _pair_student(encoder, geometry, args)
+    timed = bool(getattr(encoder, "takes_frame_times", False))
+    places = (args.size // args.patch_size) ** 2
+    logger.info(f"clips of frames {step} apart at {pointtrack.FPS:g} frames a second")
+
+    def encode(clip, back):
+        """The tokens of the last frame of each clip.  An encoder with a token a pair of frames is shown each twice."""
+        times = np.asarray(back[0] - back, dtype=np.float32) / pointtrack.FPS
+        if raw is None:
+            clip, times = clip.repeat_interleave(2, dim=2), np.repeat(times, 2)
+        told = torch.from_numpy(times)[None].expand(len(clip), -1) if timed else None
+        out = (student if raw is None else raw)(clip, told)
+        return pointtrack._checked(out, len(clip), len(back), places)[:, -places:].float()
+
+    name_of = stem + (f"_size{args.size}" if args.size != 256 else "")
+    name_of += f"_{pointtrack.FPS:g}fps" if args.fps else ""
+    name_of += f"_every{args.every}"
+    name_of += f"_first{args.max_videos}" if args.max_videos else ""
+    name_of += f"_{args.tag}" if args.tag else ""
+    start, parts, tokens = time.time(), [], []
+    for number, (name, _) in enumerate(videos):
+        record = data[name]
+        height, width = record["video"].shape[1:3]
+        tracks = pointtrack.to_square(record["points"], width, height, args.size, order)
+        seen = ~np.asarray(record["occluded"], dtype=bool)
+        seen = seen & (tracks >= 0).all(axis=2) & (tracks < args.size).all(axis=2)
+        frames = pointtrack.square_frames(record["video"], args.size).to(device)
+
+        def alone(some, back):
+            return pointtrack._alone(student, frames, some - back, back, timed, args.batch_size, places)
+
+        with torch.no_grad():
+            found = hidden.of_video(
+                encode, alone, frames, tracks, seen, step, args.patch_size, args.every, args.batch_size,
+                np.random.default_rng([args.seed, number]),
+            )  # fmt: skip
+        if found is not None:
+            parts.append({**found[0], "video": np.full(len(found[0]["frame"]), number, dtype=np.int64)})
+            tokens.append(found[1])
+        given = 0 if found is None else len(found[0]["frame"])
+        logger.info(
+            f"{number + 1}/{len(videos)} {name}: {len(frames)} frames, {given} rows, {time.time() - start:.0f} s"
+        )
+    if len(parts) < 2:
+        raise SystemExit(f"fewer than two videos have a point seen after {(hidden.LONGEST - 1) * step} frames")
+    rows = {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
+    tokens = {key: torch.cat([part.pop(key) for part in tokens]) for key in list(tokens[0])}
+    # the videos that gave rows, numbered without gaps: `of_others` has a sum for each
+    given, rows["video"] = np.unique(rows["video"], return_inverse=True)
+    motion = hidden.motion_size(tokens.pop("after"), tokens["clear"], rows["moved"], rows["video"], seed=args.seed)
+    rows = hidden.score(rows, tokens, places)
+    path = os.path.join(args.out, f"g0_pointtrack_hidden_{name_of}_rows.npz")
+    flat = {key: value.astype(np.float32) if value.dtype == np.float64 else value for key, value in rows.items()}
+    np.savez_compressed(path, names=np.array([videos[number][0] for number in given]), **flat)
+    logger.info(f"wrote {path}: one number a row")
+    found = {**hidden.read_hidden(rows, seed=args.seed), "motion": motion}
+    for line in hidden.format_report(found).split("\n"):
+        logger.info(line)
+    report = {
+        "settings": {
+            "checkpoint": args.checkpoint if args.run else None,
+            "dtype": args.dtype,
+            "tapvid": os.path.abspath(args.tapvid),
+            "max_videos": args.max_videos,
+            "every_nth_frame": args.every,
+            "size": args.size,
+            "fps": pointtrack.FPS,
+            "frames_between_two_of_a_clip": step,
+            "block_patches": hidden.SIDE,
+            "rows_of_a_video_at_most": hidden.MOST,
+            "point_order": order,
+            "one_token_a_frame": raw is not None,
+            "takes_frame_times": timed,
+            **geometry,
+        },
+        "hidden": found,
+        "videos": counts,
+        "seconds": time.time() - start,
+    }
+    write_report(args, "pointtrack_hidden", name_of, without_nan(report))
+    return report
+
+
+def run_pointtrack_hidden_against(args):
+    """Two models' rows of `pointtrack-hidden`, held against each other row by row (`hidden.against`).  No encoder."""
+    both = []
+    for path in (args.rows, args.other):
+        with np.load(path, allow_pickle=False) as saved:
+            both.append({key: saved[key] for key in saved.files})
+    try:
+        found = hidden.against(*both, seed=args.seed)
+    except ValueError as error:
+        raise SystemExit(str(error))
+    logger.info(f"{os.path.basename(args.rows)} against {os.path.basename(args.other)}, moving points: how much more")
+    for name, one in found.items():
+        what, kind = name.split("_")
+        logger.info(
+            f"  M5-{kind}, {what} of 8 frames over {hidden.SHORTEST[kind]}: {one['value']:+.3f} [{one['low']:+.3f}, "
+            f"{one['high']:+.3f}], {one['rows']} rows of {one['groups']} videos"
+        )
+    return found
 
 
 def run_pointtrack_still(args):
@@ -2512,8 +2662,16 @@ def build_parser():
         "--past-stride",
         type=int,
         default=pointtrack.PAST_STRIDE,
-        help="frames between the tokens of the past clip, in pairs: 2 is an even frame rate, 1 shows each frame twice",
+        help="frames between the tokens of the past clip, in pairs: 2 is an even frame rate, 1 shows each frame "
+        "twice, 0 puts the frames before the last two at uneven gaps",
     )
+    p.add_argument(
+        "--from-frame", type=int,
+        help="labels at this frame or later only: 30 gives even clips of 4 frames the rows that uneven ones have",
+    )  # fmt: skip
+    p.add_argument("--fps", type=float, help="frames a second of the videos (default: 24)")
+    p.add_argument("--pairs", type=int, nargs="+", help="frames between the two shown (default: 1 2 4 6)")
+    p.add_argument("--label-frames", type=int, help="frames the label is the move over, one of the pairs (default: 6)")
     p.set_defaults(fn=run_pointtrack)
 
     p = sub.add_parser("pointtrack-reach", help="how far a point can move before a token loses which way (reach.py)")
@@ -2557,6 +2715,25 @@ def build_parser():
     p.add_argument("--no-pixels", action="store_true", help="no match by pixels: `both` is then the tokens' alone")
     p.add_argument("--path-from", help="how things move, from a file `..._path.npz` this wrote; else from the others")
     p.set_defaults(fn=run_pointtrack_ahead, anchor="last")
+
+    p = sub.add_parser("pointtrack-hidden", help="is a thing in the token of a place that is covered?  (hidden.py)")
+    common(p)
+    p.add_argument("--tapvid", required=True, help="a TAP-Vid file, or a folder `tapvid.py --unpack` wrote")
+    p.add_argument("--every", type=int, default=4, help="the last frames of the clips: every Nth")
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--patch-size", type=int, default=16)
+    p.add_argument("--batch-size", type=int, default=32, help="clips per forward pass")
+    p.add_argument("--max-videos", type=int, help="first N videos by name (a quick check)")
+    p.add_argument("--tag", help="added to the name of the file written")
+    p.add_argument("--fps", type=float, help="frames a second of the videos (default: 24)")
+    p.add_argument("--point-order", choices=("xy", "yx"), help="only used when the check on the pixels cannot tell")
+    p.set_defaults(fn=run_pointtrack_hidden, anchor="last")
+
+    p = sub.add_parser("pointtrack-hidden-against", help="two models' rows of pointtrack-hidden, held together")
+    p.add_argument("rows", help="the `..._rows.npz` of the one")
+    p.add_argument("other", help="and of the other, on the same videos with the same --every and --seed")
+    p.add_argument("--seed", type=int, default=0)
+    p.set_defaults(fn=run_pointtrack_hidden_against)
 
     p = sub.add_parser("pointtrack-loop", help="foretell, compare, put right, at looks 1 to 12 frames apart (loop.py)")
     common(p)

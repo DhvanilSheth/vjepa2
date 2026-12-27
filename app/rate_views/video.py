@@ -39,6 +39,8 @@ import torch.nn.functional as F
 from app.rate_views import world
 
 GAPS_S = (1.0 / 24.0, 1.0 / 4.0)  # seconds between the frames of the drawn view, log-uniform: the test's 1 to 6 frames
+LAST_GAPS_S = (1.0 / 24.0, 1.0 / 2.0)  # uneven views (D11): seconds from the frame before the last to the last
+OLDER_GAPS_S = (1.0 / 24.0, 1.0)  # and between any two before it, each drawn by itself; both log-uniform
 REFERENCE_S = 1.0 / 7.5  # seconds: LeVJEPA's own frame step
 HORIZONS_S = (1.0 / 12.0, 1.0 / 2.0)  # seconds to the later frame, log-uniform, drawn independently of the gap
 STEP_HORIZONS = (1, 2, 3, 4)  # the baseline arm: the later frame is this many of the drawn view's own gaps on
@@ -58,7 +60,7 @@ def log_uniform(low, high, rng):
     return float(math.exp(rng.uniform(math.log(low), math.log(high))))
 
 
-def pick(n_frames, fps, rng, horizon="seconds", length=2):
+def pick(n_frames, fps, rng, horizon="seconds", length=2, uneven=False):
     """Which frames of a video of `n_frames` at `fps` make an example, or
     None if the video is too short for what was drawn.
 
@@ -69,7 +71,12 @@ def pick(n_frames, fps, rng, horizon="seconds", length=2):
     of 2 the frames are [s - k, s - r, s, s + h].  horizon "seconds": h
     frames from a time drawn in seconds, and the predictor is told the
     seconds.  "steps" (the baseline arm): h is 1 to 4 times k, and the
-    predictor is told that count, which says nothing of the frame rate."""
+    predictor is told that count, which says nothing of the frame rate.
+
+    uneven: every gap of the drawn view is drawn by itself, the last from
+    `LAST_GAPS_S` and the older ones from `OLDER_GAPS_S`; "gap_s" is then the
+    last, and "times" [length] says when each frame of the view was, in
+    seconds, the last at 0."""
     if horizon not in ("seconds", "steps"):
         raise ValueError(f"horizon is 'seconds' or 'steps', got {horizon!r}")
     if not fps > 0:
@@ -77,7 +84,13 @@ def pick(n_frames, fps, rng, horizon="seconds", length=2):
     if int(length) != length or length < 2:
         raise ValueError(f"the drawn view is two frames or more, got {length!r}")
     length = int(length)
-    k = whole_frames(log_uniform(*GAPS_S, rng), fps)
+    if uneven and horizon != "seconds":
+        raise ValueError("uneven views are for a horizon in seconds: there is no one gap to count in")
+    k = whole_frames(log_uniform(*(LAST_GAPS_S if uneven else GAPS_S), rng), fps)
+    older = [whole_frames(log_uniform(*OLDER_GAPS_S, rng), fps) if uneven else k for _ in range(length - 2)]
+    before = [k]  # frames from each of the view to its last, the nearest first
+    for gap in older:
+        before.append(before[-1] + gap)
     r = whole_frames(REFERENCE_S, fps)
     if horizon == "seconds":
         h = whole_frames(log_uniform(*HORIZONS_S, rng), fps)
@@ -85,12 +98,13 @@ def pick(n_frames, fps, rng, horizon="seconds", length=2):
     else:
         count = int(STEP_HORIZONS[int(rng.integers(len(STEP_HORIZONS)))])
         h, told = count * k, float(count)
-    first, last = max((length - 1) * k, r), n_frames - 1 - h
+    first, last = max(before[-1], r), n_frames - 1 - h
     if last < first:
         return None
     s = int(rng.integers(first, last + 1))
     return {
-        "frames": [s - back * k for back in range(length - 1, 0, -1)] + [s - r, s, s + h],
+        **({"times": [-back / fps for back in reversed(before)] + [0.0]} if uneven else {}),
+        "frames": [s - back for back in reversed(before)] + [s - r, s, s + h],
         "gap_s": k / fps,
         "reference_s": r / fps,
         "horizon_s": h / fps,
@@ -126,6 +140,7 @@ def as_example(frames, picked):
         "reference_s": torch.tensor(picked["reference_s"], dtype=torch.float32),
         "horizon_s": torch.tensor(picked["horizon_s"], dtype=torch.float32),
         "told": torch.tensor(picked["told"], dtype=torch.float32),
+        **({"times": torch.tensor(picked["times"], dtype=torch.float32)} if "times" in picked else {}),
     }
 
 
@@ -155,8 +170,9 @@ class VideoMoments(torch.utils.data.Dataset):
     unreadable), since a long view with a wide gap is the one a short video
     cannot give."""
 
-    def __init__(self, paths, size=224, horizon="seconds", seed=0, open_video=None):
+    def __init__(self, paths, size=224, horizon="seconds", seed=0, open_video=None, uneven=False):
         self.paths, self.size, self.horizon, self.seed = list(paths), int(size), horizon, int(seed)
+        self.uneven = bool(uneven)
         self.open_video = open_video or open_with_decord
         self._rng = None
         self.unreadable = 0
@@ -184,7 +200,7 @@ class VideoMoments(torch.utils.data.Dataset):
         for _ in range(TRIES):
             try:
                 n_frames, fps, read = self.open_video(self.paths[index])
-                picked = pick(n_frames, fps, rng, self.horizon, length)
+                picked = pick(n_frames, fps, rng, self.horizon, length, self.uneven)
                 if picked is not None:
                     example = as_example(one_crop(read(picked["frames"]), self.size, rng), picked)
                     example["passed_over"] = torch.tensor([too_short, unreadable])
@@ -285,15 +301,16 @@ def open_with_decord(path):
     return len(reader), float(reader.get_avg_fps()), read
 
 
-def rendered(batch, generator, horizon="seconds", fps=24.0, n_frames=10_000, length=2):
+def rendered(batch, generator, horizon="seconds", fps=24.0, n_frames=10_000, length=2, uneven=False):
     """A batch of examples from the rendered world of stage A, in the form
     `VideoMoments` gives after collation: the anchor frame is at time 0."""
     rng = np.random.default_rng(int(torch.randint(2**31, (1,), generator=generator)))
-    picked = [pick(n_frames, fps, rng, horizon, length) for _ in range(batch)]
+    picked = [pick(n_frames, fps, rng, horizon, length, uneven) for _ in range(batch)]
     scenes = world.draw_scenes(batch, generator)
     times = torch.tensor(
         [
-            [-back * p["gap_s"] for back in range(length - 1, 0, -1)] + [-p["reference_s"], 0.0, p["horizon_s"]]
+            (p["times"][:-1] if uneven else [-back * p["gap_s"] for back in range(length - 1, 0, -1)])
+            + [-p["reference_s"], 0.0, p["horizon_s"]]
             for p in picked
         ],
         dtype=torch.float32,
@@ -307,7 +324,8 @@ def views(batch):
     """What one update shows, from a collated batch: (drawn [B, 3, L, H, W],
     its times [B, L], reference [B, 3, 2, H, W], its times [B, 2], later
     [B, 3, 1, H, W]).  L is the length of the drawn view, read off the number
-    of frames; both views END at the anchor frame, which is at time 0."""
+    of frames; both views END at the anchor frame, which is at time 0.  The
+    times are those the batch says ("times"), or even ones from its "gap_s"."""
     frames = batch["frames"]  # [B, L + 2, 3, H, W]: s - (L - 1) k, ..., s - k, s - r, s, s + h
     length = frames.shape[1] - 2
     if length < 2:
@@ -315,9 +333,10 @@ def views(batch):
     zero = torch.zeros_like(batch["gap_s"])
     drawn = torch.stack([frames[:, i] for i in range(length - 1)] + [frames[:, length]], dim=2)
     reference = torch.stack([frames[:, length - 1], frames[:, length]], dim=2)
+    even = torch.stack([-back * batch["gap_s"] for back in range(length - 1, 0, -1)] + [zero], dim=1)
     return (
         drawn,
-        torch.stack([-back * batch["gap_s"] for back in range(length - 1, 0, -1)] + [zero], dim=1),
+        batch.get("times", even),
         reference,
         torch.stack([-batch["reference_s"], zero], dim=1),
         frames[:, length + 1][:, :, None],

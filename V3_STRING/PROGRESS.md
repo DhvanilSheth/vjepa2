@@ -1400,6 +1400,19 @@ for an encoder without a teacher is not designed.
   its answer for one point rises 1.5 times from 1 to 4 frames apart and falls back by 6
   (D9's lone token 1.6 to 1.9, Meta's 3.8 to 5.5, a perfect distance 6). That factor is
   given beside the share from here on.
+- **D11, the next version, built 2026-12-27, not run** (`D11_DESIGN.md`; protocol §11, 2026-12-27,
+  night, predictions 148 to 157 and the rules). D10 and five changes, each with a switch: speed
+  asked of the raw tokens too, longer and uneven gaps, blocks covered and filled in from older
+  frames, looks held on still pictures, moving patches first. Its screen is the first 3,000
+  updates of the full run, which pauses there. New tests for every model: gaps to half a second,
+  uneven clips, a point behind a cover (M5), the size of motion in the tokens (M3); each video's
+  own frame rate; and a reader for Perception Test, which is sealed until the last weights of
+  D11 are fixed. A review before any run found that a failed tracking would have ended a
+  run for good, that the first form of a prediction would have stopped a run for being better
+  than D10, and that a model which only copies could have passed M5; mended, and what a pass may
+  be called is fixed beforehand. **D10's own two seeds are done** (exit 0): the full RoboTAP test of seed 0 alone
+  and at the end of 4 frames is 0.36, 0.33, 0.27 and 0.14, 0.21, 0.33 (119 met for it); the rest
+  is running.
 - **Is D10 good on one dataset only?** (the user, 2026-12-27; protocol §11, 2026-12-27, later.)
   Not known: it has been read on RoboTAP alone, which was looked at while it was designed.
   Queued on DAVIS (144 to 146); a set nobody has looked at is still to be found.

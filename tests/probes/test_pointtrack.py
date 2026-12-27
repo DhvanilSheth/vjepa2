@@ -415,7 +415,7 @@ class WhatTheEncoderIsShown(unittest.TestCase):
         self.assertIsNone(collected["clip"])
         self.assertGreater(len(collected["past"]["frame"]), 0)
         self.assertEqual(len(collected["alone"]["frame"]), sum(int(labels["moving"].sum()) for _, labels in self.videos))
-        for past, message in (((1, 2), "at least one token before"), ((4, 3), "training drew"), ((4, 0), "training drew")):
+        for past, message in (((1, 2), "at least one token before"), ((4, 3), "training drew"), ((4, -1), "training drew")):
             with self.assertRaisesRegex(ValueError, message):
                 self._collect(layouts=("past",), past=past)
         for layouts in (("past", "pairs"), ()):
