@@ -5096,6 +5096,15 @@ of terms that come in slowly was read as 0. All mended.
 
 **If D10's tracking is 57 or more** the frozen copy is left out (`--looks own`), and 149 and 155 stand.
 
+**A fault found by a run, 2026-12-27, before any number of it was seen.** `pointtrack-loop` on DAVIS
+stopped before the encoder was loaded, for all three models: it refused fewer than 5,000 moving labels,
+and of DAVIS's 18,189 it counted every 12th, 1,510. The least is there for the
+readouts that `pointtrack` fits; the loop fits none and does not use the labels. `pointtrack-hidden` on
+DAVIS (every 4th frame), which 151 and 156 are read by, would have stopped the same way. Neither asks
+for it now. My tests had set the least to 5 and so could not see it; those of these two commands leave
+it as it is. DAVIS's loops are run with `--max-videos 30`, which is all of its videos and leaves the
+check out; RoboTAP has labels enough and is as it was. No prediction and no rule is changed.
+
 ### 2026-12-24, night: one test for every model (pairs that end at the label; clips of 2, 4, 6 and 8 frames); nothing trained
 
 **Why.** The user: the test cannot change with the model. It has. Meta's model and `w14`
@@ -9735,3 +9744,99 @@ smallest. A perfect speed 1; a perfect distance 6.
   times from 1 to 4 frames apart and falls back by 6. So a mean share near 0 does not say that
   the answer is even, and this factor is given beside the share from here on, D10's first.
 - Not written beforehand, and no line is drawn on it.
+
+### D10 in full (run 3), scored 2026-12-27 (server, commit `a47fbdc`, `r32-score.log`; two seeds, 9,000 updates; RoboTAP, every 12th frame, pairs that end at the label; tracking on DAVIS)
+
+Predictions 118 to 123 and the rule: §11, D10. Share: 1 a distance, 0 a speed.
+
+| | alone: 2, 4, 6 apart | end of 4 frames | end of 6 | end of 8 |
+|---|---|---|---|---|
+| D10, seed 0 | 0.36, 0.33, 0.27 | 0.14, 0.21, 0.33 | 0.18, 0.33, 0.42 | 0.23, 0.34, 0.39 |
+| D10, seed 1 | 0.40, 0.38, 0.26 | 0.24, 0.30, 0.36 | 0.30, 0.43, 0.48 | 0.35, 0.44, 0.44 |
+| released LeVJEPA | 0.98, 0.89, 0.89 | 0.94, 0.99, 0.97 | 0.92, 0.99, 0.98 | 0.92, 1.00, 1.00 |
+
+Sensitivity of D10: 0.57, 0.71, 0.79 alone (seed 1: 0.57, 0.71, 0.80) and 0.76 to 0.80 at the end of
+clips; the released model 0.59, 0.75, 0.83 and 0.77 to 0.84.
+
+- **118: met on both seeds**, with little to spare on seed 1 (0.48 [0.46, 0.49] at 6 apart, end of 6
+  frames, against 0.50). D9 was 0.76 to 0.80 there.
+- **119: met on both.**
+- **120: met on seed 0 (0.15 at the most), failed on seed 1**: at 6 frames apart 0.48 and 0.44 at the
+  end of 6 and 8 frames against 0.26 alone.
+- **121: met on both.** The motion is not dropped.
+- **122: failed, by little.** Tracking 53.3 and 52.9 (D9 53.5, released 57.7).
+- **123: failed, by little.** The seeds are up to 0.12 apart (2 frames apart, clips of 6 and 8).
+
+**By the rule** 118, 119 and 121 hold on both seeds: the model without a teacher holds the speed at
+the end of a clip. Two things are not to be read into it. The share is higher in clips of 6 and 8
+frames than in clips of 4, on both seeds at 4 and 6 apart. And it is not the same as `w14`'s near 0,
+which is in part two errors that cancel. It is RoboTAP alone until 144 to 146 are in.
+
+**147: met** (saved rows, the same day). On the 225 videos that no reading on the way used the share is
+within 0.08 of that on the 40 that they did, lone and at the end of 4 frames, at 4 and 6 apart. The
+largest is seed 1's lone token at 6 apart, 0.28 against 0.20; the 40 made it look better there.
+
+**130: its numbers met, its other half not told** (`pointtrack-distance`, `r36-d10points.log`; the two
+controls as before). At the end of a clip of 4 frames the place from 8 px up is 0.41 and 0.44 at the
+most (0.60 asked). Whether points are alike is "not told", and what the token goes by is "not read",
+since the controls differ. How many times the answer changes over gaps of 1 to 6 (rough; 1 a speed, 6 a
+distance):
+
+| Points that go, in 0.25 s | D10 lone, seeds 0 and 1 | D10, end of a clip | D9 lone | D9, end of a clip | `w14`, end of a clip | LeVJEPA lone |
+|---|---|---|---|---|---|---|
+| 8 to 16 px | 1.6, 1.6 | 1.8, 1.9 | 1.6 | 4.2 | 1.2 | 4.9 |
+| 16 to 32 px | 1.8, 1.8 | 1.9, 2.0 | 1.9 | 4.7 | 1.3 | 6.4 |
+| 32 px and more | 1.5, 1.5 | 1.3, 1.4 | | | | |
+
+No speed of point is left at a distance. From 8 to 32 px none is a whole speed either: the answer still
+changes by up to twice where a speed would not change.
+
+**D11 keeps the frozen copy** (`--looks released`): D10's tracking is under 57 on both seeds, which is
+what was to decide it (`D11_DESIGN.md`, change 4).
+
+### D10 on DAVIS, scored 2026-12-27 (server, commit `a47fbdc`, `r33-davis.log`; nine runs, all at exit 0; the common test, every frame)
+
+Predictions 144 to 146 and the rule: §11, 2026-12-27, later. Share at 2, 4 and 6 frames apart:
+
+| | alone | end of 4 frames | end of 6 | end of 8 |
+|---|---|---|---|---|
+| D10, seed 0 | 0.27, 0.27, 0.25 | 0.14, 0.22, 0.35 | 0.14, 0.28, 0.37 | 0.14, 0.27, 0.29 |
+| D10, seed 1 | 0.31, 0.31, 0.32 | 0.19, 0.28, 0.38 | 0.24, 0.37, 0.43 | 0.23, 0.35, 0.35 |
+| released LeVJEPA | 1.17, 1.13, 1.08 | 0.99, 1.10, 1.18 | 0.95, 1.07, 1.10 | 0.89, 0.96, 1.00 |
+
+18,189 labels alone, 13,839, 10,046 and 6,523 at the end of clips, in 30, 30, 30 and 24 videos. The
+intervals are wider than on RoboTAP: the widest of D10 that matters is 0.43 [0.37, 0.57].
+
+- **144, 145 and 146: met on both seeds.** 146 with little to spare on seed 0 (at the end of 4 frames, 2
+  apart, 0.62 against 0.76: 0.14 of the 0.15 allowed).
+- **By the rule** 118, 119 and 121 hold on RoboTAP and these on DAVIS: that D10 holds the speed at the end of
+  a clip is said of both sets. It is not said of video in general; for that is Perception Test, sealed.
+
+### The cost check of D11, 2026-12-27 (server, commit `f3fabf1`, `r35-d11check.log`; 12 updates, `--freeze 0 --ramp 0`, exit 0)
+
+- **It fits**: 37.1 GB in use at the most, 46.9 held, of 47.3. **An update takes 2.1 to 2.3 s** by the difference
+  of the log's means, those with a save or a reading of the pulls aside (D10: 2.7 to 2.8 over a run).
+  Tracking runs on the way. The encoder in training mode is itself in evaluation: nothing is dropped at random.
+- `nan` in the log is an update of still clips by itself, for which these terms do not exist (`--log-every 1`);
+  a term that is not a number ends a run.
+- **Two new terms pulled over the limit** of three times D10's together (the sum of its terms in the same batch):
+  what is filled in 4.3 times at the first update (1.6 and 1.8 later); looks 4.7, 4.7 and 3.5 times in still
+  clips. By the rule their weights come down, **0.5 to 0.3 and 1 to 0.6**, which makes them 2.6 and 2.8 at the
+  most. Raw agreement 2.4 at the most: as it was. No share, no tracking of a trained D11 has been seen.
+- **M3, the size of motion, fell to 0.64, 0.52 and 0.50 of its first in 4, 8 and 12 updates** (over the spread
+  of the tokens 0.70, 0.63, 0.62). This is not the rule's reading: with 12 updates the learning rate is at its
+  height at once and nothing comes in slowly, where the run has 900 updates before the encoder is trained and
+  405 more to its full rate. But it is the way the review said it could go, so D10's saved weights were read by
+  the same check on the same examples (`app/rate_views/motion.py`, `r40-motion-d10.log`).
+
+**D10 loses motion too, and reads the speed well all the same.** Size of motion, 1.80 before training:
+
+| Update | 1,000 | 2,000 | 3,000 | 5,000 | 7,000 | 9,000 |
+|---|---|---|---|---|---|---|
+| D10, seed 0 | 1.40 | 1.02 | 1.25 | 1.24 | 1.18 | 1.17 |
+| D10, seed 1 | 1.37 | 0.99 | 1.04 | 1.23 | 1.20 | 1.15 |
+
+It is lowest at 2,000 (0.55 of the first) and ends at 0.64. So a fall as such is not the flaw of the review, and
+D11's 0.50 in the check is near what D10 comes to. **What 152 asks of D11, half of the mean of D10's seeds:
+0.69 at 1,000, 0.50 at 2,000 and 0.57 at 3,000.** Under it the run is stopped and the floor is built. The
+line was written before D10 was read, and it is not moved: D11 may keep half of what D10 keeps.

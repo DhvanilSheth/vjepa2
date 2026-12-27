@@ -291,7 +291,7 @@ class TheTerms(unittest.TestCase):
             self.assertAlmostEqual(terms.ramp(max(0, update - 6), 10), late)
             expected = (ramp * parts["rate"] + parts["prediction"] + parts["regulariser"] + parts["difference"]
                         + parts["difference_regulariser"] + 0.25 * late * parts["tokens"]
-                        + 0.5 * late * parts["fill"] + parts["looks"])  # fmt: skip
+                        + 0.3 * late * parts["fill"] + 0.6 * parts["looks"])  # fmt: skip
             torch.testing.assert_close(total, expected)
 
     def test_how_hard_each_term_pulls(self):
@@ -303,7 +303,7 @@ class TheTerms(unittest.TestCase):
         self.assertEqual(set(got), {"rate", "prediction", "regulariser", "difference", "tokens", "fill", "looks"})
         self.assertTrue(all(p.grad is None for p in encoder.parameters()))  # nothing of it reaches the update
         weights = list(stage_d.timed.released_weights(encoder))
-        for name, its in (("rate", 1.0), ("fill", 0.5), ("tokens", 0.25), ("prediction", 1.0), ("looks", 1.0)):
+        for name, its in (("rate", 1.0), ("fill", 0.3), ("tokens", 0.25), ("prediction", 1.0), ("looks", 0.6)):
             grads = torch.autograd.grad(parts[name], weights, retain_graph=True, allow_unused=True)
             wanted = its * math.sqrt(sum(float(g.square().sum()) for g in grads if g is not None))
             self.assertAlmostEqual(got[name], wanted, places=5, msg=name)

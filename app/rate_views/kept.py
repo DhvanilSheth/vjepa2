@@ -38,8 +38,9 @@ from app.rate_views import video
 
 CHANGES = ("tokens", "gaps", "covers", "looks", "moving")
 TOKENS_WEIGHT = 0.25  # of the agreement of raw tokens, beside 1 for the agreement after the map
-FILL_WEIGHT = 0.5  # of what the tokens of covered patches say
-LOOKS_WEIGHT = 1.0  # of single and still pictures looking as they did
+# these two were 0.5 and 1 until the cost check: no new term is to pull over three times as hard as D10's together
+FILL_WEIGHT = 0.3  # of what the tokens of covered patches say
+LOOKS_WEIGHT = 0.6  # of single and still pictures looking as they did
 STILL_EVERY = 6  # one batch in so many is of still clips, drawn; the second batch of a run always is
 COVERED_CLIPS = 0.5  # share of the clips that have a block covered
 BLOCK_AREA = (0.25, 0.40)  # of the picture, that a block covers

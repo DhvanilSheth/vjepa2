@@ -273,7 +273,8 @@ class TheHiddenCommand(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "tapvid.pkl"
             path.write_bytes(pickle.dumps(data or sliding()))
-            with mock.patch.object(run, "load_encoder", load_encoder), mock.patch.object(pointtrack, "MIN_LABELS", 5):
+            # the least number of labels is left as it is: no readout is fitted, and DAVIS has few at every 4th frame
+            with mock.patch.object(run, "load_encoder", load_encoder):
                 report = run.main(["pointtrack-hidden", "--run", folder, "--tapvid", str(path), "--out", folder,
                                    "--point-order", "xy", "--every", "6", *more])  # fmt: skip
             (written,) = Path(folder).glob("*.json")

@@ -318,8 +318,8 @@ class TheLoopCommand(unittest.TestCase):
             sizes = np.array([[1.0, 9.0, 2.0], [1.0, 9.0, 3.0], [1.0, 9.0, 4.0]])
             its = {"names": names, "sizes": sizes, "found": weights, "true": weights, "encoder": "made_up"}
             np.savez(learned, **its, size=128, pixels=True)
-            with mock.patch.object(run, "load_encoder", load_encoder), mock.patch.object(loop, "of_video", kept), \
-                    mock.patch.object(pointtrack, "MIN_LABELS", 5):
+            with mock.patch.object(run, "load_encoder", load_encoder), mock.patch.object(loop, "of_video", kept):
+                # the least number of labels is left as it is: no readout is fitted, and DAVIS has few of them
                 run.main(["pointtrack-loop", "--run", folder, "--tapvid", str(path), "--out", folder, "--size", "128",
                           "--path-from", str(learned), "--tag", "things"])  # fmt: skip
                 for unlike in ({"size": 256}, {"encoder": "another"}, {"pixels": False}, {"pixels": None}):

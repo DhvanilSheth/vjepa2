@@ -1410,9 +1410,13 @@ for an encoder without a teacher is not designed.
   D11 are fixed. A review before any run found that a failed tracking would have ended a
   run for good, that the first form of a prediction would have stopped a run for being better
   than D10, and that a model which only copies could have passed M5; mended, and what a pass may
-  be called is fixed beforehand. **D10's own two seeds are done** (exit 0): the full RoboTAP test of seed 0 alone
-  and at the end of 4 frames is 0.36, 0.33, 0.27 and 0.14, 0.21, 0.33 (119 met for it); the rest
-  is running.
+  be called is fixed beforehand. Not run yet.
+- **D10 in full, scored 2026-12-27 (§11a): it holds the speed at the end of a clip on both seeds**
+  (118, 119 and 121 met; share 0.21 to 0.48 at 4 and 6 frames apart at the end of clips of 4, 6 and 8
+  frames, where D9 had 0.76 to 0.80 and the released model has 0.97 to 1.00). Not as good: on seed 1 it
+  is higher in clips of 6 and 8 frames than alone by up to 0.22 (120 failed), the seeds are up to 0.12
+  apart (123 failed), and tracking is 53.3 and 52.9 against the released 57.7 (122 failed). So D11 keeps
+  the frozen copy for still pictures.
 - **Is D10 good on one dataset only?** (the user, 2026-12-27; protocol §11, 2026-12-27, later.)
   Not known: it has been read on RoboTAP alone, which was looked at while it was designed.
   Queued on DAVIS (144 to 146); a set nobody has looked at is still to be found.

@@ -263,8 +263,9 @@ That is tested, as it was for D10.
 
 **Built, 2026-12-27.** `kept.py` holds the five changes; the arm is `--arm D11`, and `--without` takes
 any of them out. `pointtrack --pairs 2 4 6 9 12` is the longer gaps, `--past-stride 0` the uneven clips,
-`pointtrack-hidden` M5 and M3, `perception.py` the reader. The weights: 0.25 for raw agreement, 0.5 for
-what is filled in, 1 for looks; set by judgement, before any run.
+`pointtrack-hidden` M5 and M3, `perception.py` the reader. The weights: 0.25 for raw agreement, 0.3 for
+what is filled in, 0.6 for looks. They were 0.25, 0.5 and 1, set by judgement; the cost check brought two of
+them down by the rule of section 5, before the screen (protocol §11a, 2026-12-27).
 
 ## 6. Left out on purpose
 
@@ -281,7 +282,7 @@ what is filled in, 1 for looks; set by judgement, before any run.
 - **The third dataset: Perception Test, single point tracking, `valid`** (checked on its own pages,
   2026-12-27). Points marked by people on every frame, 30 frames a second with the rate of every
   video given, videos of 23 s on average (of the whole benchmark), CC-BY. 145 videos and 8,647
-  tracks over all splits; how many are in `valid` is not stated. Videos 1.1 GB, tracks 11 MB, no
+  tracks over all splits; `valid` has 73 (counted on the server). Videos 1.1 GB, tracks 11 MB, no
   form to fill in.
   - A hidden point is simply missing from a frame; coordinates are (y, x), as shares of the frame.
   - **Most of it is filmed with a still camera** (about 9 in 10 tracks), so it says little of a
@@ -289,8 +290,11 @@ what is filled in, 1 for looks; set by judgement, before any run.
     and then corrected by people, as in TAP-Vid.
   - Not taken: ITTO (frame rate not stated), TAP-Vid-Kinetics (from YouTube), EgoPoints (three
     frames a video), DriveTrack (made by a program, not by people; not checked by us).
-  - **Sealed.** Fetched now. The reader is written and tried on one video with the released model
-    only. Nothing else is read on it until the final weights of D11, both seeds, are fixed. Then
+  - **Sealed.** Fetched 2026-12-27. The reader is tried on one video, the first by name
+    (`video_10253`, 30.009 frames a second, 68 points, its first 300 of 1,048 frames): in the four
+    frames looked at the dots are on the same things, those on two cups that are moved go with them,
+    and x and y are the right way round. No model has been run on it. Nothing else is read on it
+    until the final weights of D11, both seeds, are fixed. Then
     once, for the released model, D10 and D11.
 - **Our test has 24 frames a second written into it** (`realvideo.py:61`). At 30 the model would be
   told wrong times. It has to take each video's own rate: at 30, gaps of 1, 2, 4 and 7 frames (0.03
@@ -302,6 +306,7 @@ what is filled in, 1 for looks; set by judgement, before any run.
 ## 8. Decisions
 
 1. **The frozen copy for still images (change 4):** by D10's tracking. Under 57, yes. 57 or more, no.
+   **Decided 2026-12-27: yes.** D10's tracking is 53.3 and 52.9.
 2. **All five together, then leave-one-out:** yes, once D10's full test and tracking are in.
 3. **Longest gaps, 1/2 s and 1 s, drawn evenly in octaves:** yes.
 4. **Third dataset: Perception Test `valid`**, sealed as in section 7.

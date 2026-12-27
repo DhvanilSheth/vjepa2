@@ -633,12 +633,14 @@ def run_clocksign(args):
     return report
 
 
-def _point_labels(args):
+def _point_labels(args, readouts=True):
     """What R3 reads before any encoder: the point-track file, checked; which
     of a point's two numbers is x, decided on the pixels; the labels of every
     video, counted.  Returns (data, {video: fold}, order, the order check,
     [(video, labels)], {video: counts}).  `args.anchor`, where the command
-    has it, says which frame the pairs of a label share (`pointtrack.ANCHORS`)."""
+    has it, says which frame the pairs of a label share (`pointtrack.ANCHORS`).
+    A command that fits no readout on the labels says `readouts=False`: few of
+    them are then no reason to refuse."""
     anchor, rate = getattr(args, "anchor", "first"), pointtrack.FPS
     if args.tag and not re.fullmatch(r"[A-Za-z0-9._-]+", args.tag):
         raise SystemExit(f"--tag {args.tag!r}: letters, digits, '.', '_' and '-' only")
@@ -715,7 +717,7 @@ def _point_labels(args):
         logger.info(f"{name} | {c['frames']} | {c['labels']} | {c['moving']} | {c['clips']}")
     moving = sum(c["moving"] for c in counts.values())
     logger.info(f"moving labels in all: {moving}, in {sum(c['moving'] > 0 for c in counts.values())} videos")
-    if moving < pointtrack.MIN_LABELS and not args.max_videos:
+    if readouts and moving < pointtrack.MIN_LABELS and not args.max_videos:
         raise SystemExit(f"{moving} moving labels: fewer than {pointtrack.MIN_LABELS}, no encoder is run")
     return data, fold, order, order_check, videos, counts
 
@@ -1506,7 +1508,7 @@ def run_pointtrack_loop(args):
     """Foretell, compare, put right (`loop.py`): a point followed by its look through looks 1 to 12 frames apart, with
     and without foreseeing where it goes.  Nothing is trained."""
     os.makedirs(args.out, exist_ok=True)
-    data, _, order, _, videos, counts = _point_labels(args)
+    data, _, order, _, videos, counts = _point_labels(args, readouts=False)
     if len(videos) < 2:
         raise SystemExit("two videos or more: the mean token of a place is taken from the others")
     encoder, geometry, stem, device = load_encoder(args, args.size)
@@ -1590,7 +1592,7 @@ def run_pointtrack_hidden(args):
 
 def _run_pointtrack_hidden(args, step):
     os.makedirs(args.out, exist_ok=True)
-    data, _, order, _, videos, counts = _point_labels(args)
+    data, _, order, _, videos, counts = _point_labels(args, readouts=False)
     if len(videos) < 2:
         raise SystemExit("two videos or more: the mean token of a place is taken from the others")
     encoder, geometry, stem, device = load_encoder(args, args.size)
