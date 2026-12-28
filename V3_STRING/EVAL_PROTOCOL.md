@@ -5718,6 +5718,26 @@ Pictures only. No number of a table and no claim comes from them, and nothing is
 - **What a picture cannot show.** The probe is fitted on moving points only: what it says of a still wall means nothing.
   Two directions hold a part of the variance; the caption gives how much.
 
+### 2026-12-28, last: false timestamps on the final D11 (`pointtrack --false-clock`), with predictions before the run
+
+**Why.** A low share says that the answer does not move with the gap. It does not say that the time told is what the encoder
+uses. The paper has this test for `w14` and, for view agreement, for D9 alone (0.58, 0.58, 0.60 at 2, 4 and 6 frames), which is
+not the model the paper is about.
+
+**What is run.** D11 without covers, update 9,000, seeds 0 and 1; RoboTAP, every 12th frame, lone tokens, pairs that end at the
+label (`--anchor last`), as D9 was. The pairs counted are 2, 4 and 6 frames; 1 is given. No code is new. It is run after the
+scoring of D11 and before the side experiment with covers.
+
+**Predictions.** What is known: at update 8,000 seed 0 has a share of 0.21, 0.28 and 0.22 on the 40 videos read on the way.
+- **164.** 0.50 or more at 2, 4 and 6 frames, both seeds. (8 in 10.)
+- **165.** 0.75 or more at 2, 4 and 6 frames, both seeds. (2 in 10.)
+- **166.** Over D9 at 2, 4 and 6 frames, both seeds. (6 in 10.)
+- **167.** The seeds within 0.10 of each other at 2, 4 and 6 frames. (7 in 10.)
+
+**The rule for the words.** 165 holds: "the encoder computes speed from the time that it is given". 164 holds and 165 does not:
+"it does so in part". 164 fails: "it mostly does not", and the paper says that the low gap dependence then has some other
+reason, which is not known. In every case all three numbers of both seeds are given, and D9's leave the main text.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -9726,6 +9746,30 @@ two-frame behaviour; run 3 begins from the released model. And the fall was over
 - Readings took 758, 751, 759 and 757 s; the fifth 1,690 s while another user's ten
   processes were on the GPU. The log's 3.29 s an update at update 2,000 has three
   readings in it; without them 2.16 s (worked out from the log, not printed by it).
+
+### Pictures of V-JEPA 2.1 and `w14`, 2026-12-28 (server, commit `566d941`, `r51-pictures.log`, on the CPU; RoboTAP and DAVIS)
+
+Rules and what was expected: §11, 2026-12-28. Measured motion with ADJACENT frames over the true one, medians of a scene:
+
+| Scenes drawn with seed 0 | V-JEPA 2.1 | `w14` |
+|---|---|---|
+| RoboTAP, 1 to 6 | 0.37, 0.24, 0.39, 0.24, 0.17, 0.37 | 1.07, 0.21, 1.51, 1.04, 0.83, 1.29 |
+| DAVIS, 1 to 6 | 0.22, 0.53, 0.27, 0.47, 0.36, 0.25 | 1.05, 1.84, 1.67, 2.25, 1.73, 1.71 |
+
+- `w14` fails on the second scene of RoboTAP as V-JEPA 2.1 does, and goes too far on five of six of DAVIS. The parkour scene that
+  stood in the first figure is the best of the six for us; it is taken out.
+- **What was expected of the clouds FAILED for V-JEPA 2.1.** Its cloud is 0.80, 0.87, 0.95 and 1 wide at gaps of 1, 2, 4 and 6 on
+  RoboTAP and 0.81, 0.88, 0.95, 1 on DAVIS, where about the distance (0.17, 0.33, 0.67, 1) was expected. For `w14` it is met: 0.99,
+  1.04, 1.05, 1 and 1.08, 1.12, 1.11, 1. The two directions of most variance hold 6 to 10%, and hardly any of the motion.
+  So most of what sets a token apart from its still twin is not the motion of its point. **That picture is not used.**
+- **Changed after seeing this, and said as such.** In place of it, `course`: the same points where a linear probe puts them that is
+  fitted at 6 frames apart on other videos (direction, and the log of 1 and the pixels). It is the test's own way of asking, so it
+  cannot show anything the scores do not; it is a picture of them. A straight line cannot give the logarithm of a length, so
+  no pixels are read off it: the ring drawn is each encoder's own median at 6 frames, and what is said is how far out the points
+  lie over that. Expected, from the scores: V-JEPA 2.1's points go to the
+  middle as the gap shrinks, and `w14`'s do not.
+- **The main figure** is all six scenes of RoboTAP in place of one of each set. The frames of DAVIS are not shown, since no page
+  found names a licence for them; their six numbers are, in the appendix.
 
 ## 12. Order and cost
 

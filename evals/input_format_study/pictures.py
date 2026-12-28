@@ -11,7 +11,7 @@
            every patch of each at every gap, and the first three directions of the tokens of the still frame, for a
            picture of what the tokens tell apart;
   plane    where the motion part of the tokens of many points lies at every gap (`plane`), to see what changing the
-           gap alone does to a point.
+           gap alone does to a point; and `course`, the same points where a probe puts them.
 The same points and scenes are taken for every encoder, so that their pictures can stand side by side."""
 
 import numpy as np
@@ -70,6 +70,22 @@ def plane(x, video, points=POINTS, keep=KEPT, seed=0):
         "plane_wide": np.array([np.sqrt((moving[gap].astype(np.float64) ** 2).sum(axis=1).mean()) for gap in gaps]),
         "plane_shift": np.array([np.linalg.norm(middle[gap] - middle[gaps[-1]]) for gap in gaps]),
     }
+
+
+def course(x, dx, dy, fold, row):
+    """[rows picked, gaps, 2]: which way and how far each point goes, read from its token at every gap by one linear
+    probe that is fitted at CANONICAL_FRAMES apart on other videos, as the test's own is.  The length is log2 of 1 and
+    the pixels in 0.25 s, so that a point that stands still is at the middle.  x {gap: [rows, D]}.  row: the rows
+    picked.  NaN where no probe is fitted."""
+    gaps, long = list(pointtrack.PAIR_FRAMES), np.hypot(dx, dy)
+    target = np.stack([dx, dy], axis=1) * (np.log2(1 + long) / np.maximum(long, 1e-9))[:, None]
+    out = np.full((len(row), len(gaps), 2), np.nan, dtype=np.float32)
+    for test, validation, train in pointtrack._folds(fold, pointtrack.N_FOLDS):
+        mine = test[row]
+        predict, _ = pointtrack._readout(x[pointtrack.CANONICAL_FRAMES], target, train, validation)
+        for g, gap in enumerate(gaps):
+            out[mine, g] = predict(x[gap][row[mine]])
+    return out
 
 
 def same_tokens(fresh, kept, most=0.05):

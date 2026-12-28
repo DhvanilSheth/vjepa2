@@ -45,11 +45,13 @@ def paced(n_videos=10, frames=48):
 
 
 class TheParts(unittest.TestCase):
-    def rows(self, kind, n=400):
-        """Tokens of points at even pace: a look, and in two of twelve numbers the distance shown or the speed."""
+    def rows(self, kind, n=400, apart=False):
+        """Tokens of points at even pace: a look, and in two directions of twelve the distance shown or the speed.
+        apart: the look has no part in those two, so that a probe can read the motion alone."""
         draw = np.random.default_rng(0)
         pace, look = draw.normal(size=(n, 2)) * 3, draw.normal(size=(n, 12)) * 10
         turned = np.linalg.qr(draw.normal(size=(12, 12)))[0][:, :2]
+        look = look - look @ turned @ turned.T if apart else look
         x = {pointtrack.STATIC: look}
         for gap in GAPS:
             x[gap] = look + pace @ turned.T * (gap if kind == "distance" else 4)
@@ -77,6 +79,28 @@ class TheParts(unittest.TestCase):
         np.testing.assert_allclose(shifted["plane_wide"], plain["plane_wide"], rtol=1e-6)
         wanted = np.linalg.norm(told) * np.array([5 / 6, 1 / 3, 1 / 12, 0])
         np.testing.assert_allclose(shifted["plane_shift"], wanted, atol=0.1 * wanted[0])
+
+    def test_the_course_of_points_in_videos_not_fitted_on(self):
+        for kind in ("distance", "speed"):
+            x, video, pace = self.rows(kind, 1500, apart=True)
+            row, true = np.arange(0, 1500, 3), pace * 4
+            got = pictures.course(x, *true.T, video % 5, row)
+            self.assertEqual(got.shape, (500, 4, 2))
+            far = np.hypot(*true[row].T) > 4
+            off = np.angle(np.exp(1j * (np.arctan2(*got[far, 3].T) - np.arctan2(*true[row][far].T))))
+            self.assertLess(np.degrees(np.median(np.abs(off))), 5)
+            long = np.median(np.linalg.norm(got, axis=2)[far], axis=0)
+            wanted = np.array(GAPS) / 6 if kind == "distance" else np.ones(4)
+            np.testing.assert_allclose(long / long[3], wanted, atol=0.05)
+            # a straight line cannot be a logarithm; without the logarithm this is under 0.3
+            self.assertAlmostEqual(long[3] / np.median(np.log2(1 + np.hypot(*true[row][far].T))), 1, delta=0.3)
+        # videos that show their motion in numbers of their own: only a probe that has seen them reads it
+        own, still = (video % 5 == 0)[:, None], x[pointtrack.STATIC]
+        x = {k: np.concatenate([np.where(own, still, v), np.where(own, v - still, 0)], axis=1) for k, v in x.items()}
+        got = pictures.course(x, *true.T, video % 5, row)[:, 3]
+        along = (got * true[row]).sum(axis=1) / np.hypot(*true[row].T)
+        self.assertLess(abs(along[own[row, 0] & far].mean()), 0.2)
+        self.assertGreater(along[~own[row, 0] & far].mean(), 2)
 
     def test_other_tokens_are_refused(self):
         x = np.random.default_rng(0).normal(size=(20, 8))
@@ -183,6 +207,9 @@ class TheCommand(unittest.TestCase):
             np.testing.assert_allclose(got[f"plane_{key}"], test[f"alone_{key}"][got["plane_row"]], atol=1e-3)
         self.assertGreater(np.abs(got["plane_dy"]).max(), 1)
         self.assertEqual(len(got["plane"]), 20)
+        x = {int(key[1:]): value for key, value in kept.items() if key[0] == "x" and key[1:].isdigit()}
+        its = (test["alone_dx"], test["alone_dy"], test["alone_fold"], got["plane_row"])
+        np.testing.assert_allclose(got["course"], pictures.course(x, *its), atol=1e-2)
 
     @staticmethod
     def bare(frame):

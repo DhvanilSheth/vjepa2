@@ -1856,6 +1856,7 @@ def run_pointtrack_pictures(args):
     out.update(pictures.plane(rows["x"], rows["video"], seed=args.seed))
     for key in ("video", "dx", "dy"):
         out[f"plane_{key}"] = rows[key][out["plane_row"]]
+    out["course"] = pictures.course(rows["x"], rows["dx"], rows["dy"], row_fold, out["plane_row"])
     name_of = f"{stem}_seed{args.seed}" + (f"_every{args.every}" if args.every > 1 else "")
     path = os.path.join(args.out, f"g0_pictures_{name_of}" + (f"_{args.tag}" if args.tag else "") + ".npz")
     np.savez_compressed(path, **out)
