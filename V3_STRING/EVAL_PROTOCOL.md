@@ -5693,6 +5693,31 @@ stopped by it.
 speed sorts them in part at least. If the controls are not read as a distance (place
 under 0.70 from 8 px up), nothing is read of any model until that is understood.
 
+### 2026-12-28: pictures for the paper (`pointtrack-pictures`); written before it is run
+
+Pictures only. No number of a table and no claim comes from them, and nothing is chosen by them.
+
+- **What is drawn.** Per encoder: the speed the test's own probe reads from every patch of a scene at gaps of 1, 2, 4 and
+  6 frames; the tokens of the still frame as colours (first three directions of their variance); and the motion part of
+  the tokens of up to 3,000 points at each gap (the token less that of the last frame shown twice), along its first two
+  directions of variance.
+- **Which scenes.** Six of RoboTAP and six of DAVIS, of different videos, drawn with seed 0; the same for every encoder.
+  All six are shown in the appendix, the poor ones too. The scene in the main text is the one drawn on 2026-12-16 with
+  seed 0 (`shoe_black-sawyer_camera2_rgb_img`, frame 180). It stays, whatever the others look like.
+- **Which encoders.** V-JEPA 2.1 and `w14`; LeVJEPA and the final D11, seed 0.
+- **What is expected.** The cloud of a released encoder widens with the gap, about as the distance does; that of ours
+  widens less, and `w14` is a little wider at short gaps, as its share is under 0. If D11's cloud widens like LeVJEPA's,
+  the caption says so.
+- **After an independent review of the code, the same day, before any run.** (1) An encoder that is told the time adds one
+  vector to every token of a gap. The first drawing measured a cloud from one middle for all gaps, so that vector could make
+  a code of distance look like one of speed, for our models alone. A cloud is now measured from the mean of its own gap, for
+  every encoder, and how far that mean moves is given beside it. (2) The scale of a row is taken over all its gaps. (3) The
+  tokens kept are compared with fresh ones, and refused if they are not this encoder's. (4) The colours of the still tokens
+  are made at 512 px, where the tests are at 256: said in the caption. V-JEPA and LeVJEPA were trained at other sizes, so
+  that picture compares each with what was trained from it, and not the two with each other.
+- **What a picture cannot show.** The probe is fitted on moving points only: what it says of a still wall means nothing.
+  Two directions hold a part of the variance; the caption gives how much.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -9987,16 +10012,49 @@ clear frame: more frames add nothing, which is what 151 asked for and why it fai
 - *Before it is read:* the arm without `covers` at 3,000 on the same rows (`r46`). If the margin is due to `covers` and not to
   the other four changes, it is 0.05 or under for moving points and 0.10 or under for still ones. (9 in 10.)
 
-### V-JEPA 2.1 and `w14` on DAVIS by the common test, 2026-12-28 (server, commit `a47fbdc`, `r47-davis-*.log`, on the CPU; clips of 8 still running after a restart of the server)
+### V-JEPA 2.1 and `w14` on DAVIS by the common test, 2026-12-28 (server, commit `a47fbdc`, `r47-davis-*.log`, on the CPU)
 
 No prediction was written: these are for the paper's table. Share at 2, 4 and 6 frames apart:
 
-| | alone | end of 4 frames | end of 6 |
-|---|---|---|---|
-| V-JEPA 2.1 | 0.97, 0.93, 0.86 | 0.94, 0.92, 0.86 | 0.88, 0.93, 0.89 |
-| `w14`, epoch 90 | -0.48, -0.42, -0.24 | -0.50, -0.40, -0.16 | -0.53, -0.44, -0.20 |
+| | alone | end of 4 frames | end of 6 | end of 8 |
+|---|---|---|---|---|
+| V-JEPA 2.1 | 0.97, 0.93, 0.86 | 0.94, 0.92, 0.86 | 0.88, 0.93, 0.89 | 0.87, 0.91, 0.73 |
+| `w14`, epoch 90 | -0.48, -0.42, -0.24 | -0.50, -0.40, -0.16 | -0.53, -0.44, -0.20 | -0.52, -0.44, -0.20 |
 
 Every interval of `w14` ends at -0.12 or under. **On DAVIS the model with a teacher corrects too far at every pair, by up
 to about half**, where on RoboTAP it was near 0 at 6 frames apart. As far from a speed as D10 is, on the other side. The
 abstract of the draft said "at most 0.08", which hid it; changed the same day. Sensitivity is under V-JEPA 2.1's by 0.08 at
 the most.
+
+### Where a point goes next: V-JEPA 2.1 and `w14`, scored 2026-12-28 (server, commit `072f1ef`, `pointtrack-future`, `r50-future-*.log`, on the CPU; five starts)
+
+Predictions 158 to 163 and the rule: §11, 2026-12-28. The LeVJEPA pair decides the paper's section and is not in yet.
+RoboTAP, pairs, network fitted at a gap of 4 frames. Skill (0: no better than standing still):
+
+| | 1 | 2 | 4 | 6 | drawn |
+|---|---|---|---|---|---|
+| V-JEPA 2.1, `one` | 0.123 | 0.174 | 0.205 | 0.154 | 0.162 |
+| V-JEPA 2.1, `told` | 0.201 | 0.215 | 0.214 | 0.189 | 0.203 |
+| `w14`, `one` | 0.310 | 0.318 | 0.302 | 0.172 | 0.275 |
+| `w14`, `told` | 0.342 | 0.342 | 0.313 | 0.228 | 0.306 |
+| cost, V-JEPA 2.1 | 0.079 | 0.041 | 0.008 | 0.035 | 0.040 |
+| cost, `w14` | 0.033 | 0.024 | 0.011 | 0.056 | 0.031 |
+| cost, V-JEPA 2.1 less `w14` | +0.046 [0.037, 0.054] | +0.017 | -0.002 | **-0.021 [-0.032, -0.009]** | +0.009 [0.005, 0.014] |
+| `w14` `one` less V-JEPA 2.1 `told` | +0.108 [0.094, 0.121] | +0.103 | +0.089 | -0.017 [-0.026, -0.009] | +0.072 [0.062, 0.081] |
+
+The last quarter second carried on gives 0.299. `still` -0.05 on both.
+
+- **159: met** on both (`one` over `still` by 0.26 and 0.35).
+- **160 for this pair: FAILED.** The cost is lower on `w14` at a gap of 1 frame and higher at 6. Both were asked.
+- **162** is on D11. For this pair the difference is not within 0.05 but +0.108 at 1 and -0.017 at 6.
+- *Not predicted:* **`w14` has more skill than V-JEPA 2.1 at every gap**, by 0.19, 0.14, 0.10 and 0.02, and at 1, 2, 4 and
+  the drawn gap more than V-JEPA 2.1 whose network is told the gap. That is not a smaller cost; it is a better state for
+  this question, at the gap it was fitted at as well.
+- **A reason that fits, and is there by design:** V-JEPA's token spans two frames, 0.25 s apart at the 4 frames a second it was
+  trained at, and the teacher was given that pair. So the target of a token is the teacher's feature of
+  its first frame and the frame 0.25 s after that one (`app/vjepa_3/canonical.py`). For a pair k frames apart that second frame is 6 - k frames
+  after the last frame the token sees. So `w14` was taught, at short gaps, to say what comes. At a gap of 6 frames
+  nothing of it lies ahead, and there the lead is gone (0.172 against 0.189 told). Not tested by itself. The view
+  agreement arms foretell the tokens of a later frame in another way; whether they gain is read tomorrow.
+- **DAVIS decides nothing and shows little:** V-JEPA 2.1 is under 0 at every gap and `w14` between -0.02 and +0.07. `w14` is over
+  V-JEPA 2.1 by 0.05 to 0.11 in every way of reading; the cost goes the other way at 1, 2 and 4.

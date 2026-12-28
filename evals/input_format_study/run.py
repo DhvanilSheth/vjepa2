@@ -53,6 +53,7 @@ from evals.input_format_study import (
     hidden,
     kinematics,
     loop,
+    pictures,
     pointtrack,
     reach,
     probes,
@@ -1787,6 +1788,81 @@ def run_pointtrack_future(args):
     return report
 
 
+def run_pointtrack_pictures(args):
+    """The file the paper's pictures of one encoder are drawn from (`pictures.py`).  Its tokens are those that
+    `pointtrack-future` kept; the encoder is run on the scenes alone."""
+    os.makedirs(args.out, exist_ok=True)
+    with np.load(args.tokens, allow_pickle=False) as saved:
+        kept = {key: saved[key] for key in saved.files}
+    if str(kept["layout"]) != "alone":
+        raise SystemExit(f"{args.tokens} holds the ends of clips: the pictures are of pairs")
+    data, fold, order, _, videos, _ = _point_labels(args)
+    names = [str(name) for name in kept["names"]]
+    rows = {key: kept[key] for key in ("video", "point", "frame")}
+    rows["x"] = {int(key[1:]): value for key, value in kept.items() if re.fullmatch(r"x\d+", key)}
+    squares = {}
+    for name in names:
+        height, width = data[name]["video"].shape[1:3]
+        squares[name] = pointtrack.to_square(data[name]["points"], width, height, args.size, order)
+    span = pointtrack.PAIR_FRAMES.index(pointtrack.CANONICAL_FRAMES)
+    moved = np.zeros((len(rows["video"]), 2))
+    for number, name in enumerate(names):
+        some = rows["video"] == number
+        point, frame = rows["point"][some], rows["frame"][some]
+        moved[some] = pointtrack.moves_between(squares[name], point, frame, "last")[:, span]
+    rows["dx"], rows["dy"] = moved.T
+    row_fold = np.array([fold[names[v]] for v in rows["video"]])
+    encoder, geometry, stem, device = load_encoder(args, args.size)
+    if stem != str(kept["stem"]):
+        raise SystemExit(f"the tokens are of {kept['stem']} and the encoder is {stem}")
+    student, _ = _pair_student(encoder, geometry, args)
+    timed = bool(getattr(encoder, "takes_frame_times", False))
+    seen = [(name, labels) for name, labels in videos if name in names]
+    out = {"pairs": np.array(pointtrack.PAIR_FRAMES), "anchor": "last", "stem": stem, "map_size": args.map_size}
+    scenes = pictures.drawn(seen, args.scenes, args.min_points, args.seed)
+    for i, (name, frame) in enumerate(scenes):
+        labels = dict(seen)[name]
+        here = np.flatnonzero(labels["moving"] & (labels["frame"] == frame))
+        frames = pointtrack.square_frames(data[name]["video"], args.size).to(device)
+        places = (args.size // args.patch_size) ** 2
+        dense = {
+            gap: pointtrack._alone(student, frames, [frame - gap], gap, timed, 1, places)[0]
+            for gap in pointtrack.PAIR_FRAMES
+        }
+        (mine,) = np.nonzero((rows["video"] == names.index(name)) & (rows["frame"] == frame))
+        token = [labels["token"][here][list(labels["point"][here]).index(point)] for point in rows["point"][mine]]
+        off = max(pictures.same_tokens(dense[gap][token].numpy(), rows["x"][gap][mine]) for gap in dense)
+        answers = pointtrack.dense_answers(rows, row_fold, names.index(name), {k: v.numpy() for k, v in dense.items()})
+        mean, std = (torch.tensor(its).view(1, 3, 1, 1) for its in (realvideo.IMAGENET_MEAN, realvideo.IMAGENET_STD))
+        shown = [frame - gap for gap in (0, *pointtrack.PAIR_FRAMES)]
+        picture = ((frames[shown].float().cpu() * std + mean) * 255.0).round().clamp(0, 255).permute(0, 2, 3, 1)
+        out.update({
+            f"video_{i}": name, f"frame_{i}": frame, f"pictures_{i}": picture.numpy().astype(np.uint8),
+            f"points_{i}": squares[name].astype(np.float32), f"label_point_{i}": labels["point"][here],
+            f"label_token_{i}": labels["token"][here], f"label_dx_{i}": labels["dx"][here],
+            f"label_dy_{i}": labels["dy"][here], f"answers_{i}": answers.astype(np.float32),
+        })  # fmt: skip
+        logger.info(f"scene {i}: {name}, frame {frame}, {len(here)} moving points, tokens within {off:.4f}")
+    if args.map_size != args.size:
+        encoder, geometry, _, device = load_encoder(args, args.map_size)
+        student, _ = _pair_student(encoder, geometry, argparse.Namespace(**{**vars(args), "size": args.map_size}))
+    for i, (name, frame) in enumerate(scenes):
+        large = pointtrack.square_frames(data[name]["video"][frame : frame + 1], args.map_size).to(device)
+        still = pointtrack._alone(
+            student, large, [0], pointtrack.STATIC, timed, 1, (args.map_size // args.patch_size) ** 2
+        )  # fmt: skip
+        out[f"looks_{i}"] = pictures.looks(still[0].numpy())
+    out["scenes"] = len(scenes)
+    out.update(pictures.plane(rows["x"], rows["video"], seed=args.seed))
+    for key in ("video", "dx", "dy"):
+        out[f"plane_{key}"] = rows[key][out["plane_row"]]
+    name_of = f"{stem}_seed{args.seed}" + (f"_every{args.every}" if args.every > 1 else "")
+    path = os.path.join(args.out, f"g0_pictures_{name_of}" + (f"_{args.tag}" if args.tag else "") + ".npz")
+    np.savez_compressed(path, **out)
+    logger.info(f"wrote {path}: {len(scenes)} scenes, {os.path.getsize(path) / 1e6:.1f} MB")
+    return {"path": path, "scenes": scenes}
+
+
 def run_pointtrack_future_against(args):
     """Two encoders' rows of `pointtrack-future`, held against each other row by row.  No encoder."""
     both = []
@@ -2874,6 +2950,21 @@ def build_parser():
     p.add_argument("--tag", help="added to the name of the file written")
     p.add_argument("--point-order", choices=("xy", "yx"), help="only used when the check on the pixels cannot tell")
     p.set_defaults(fn=run_pointtrack_future, anchor="last")
+
+    p = sub.add_parser("pointtrack-pictures", help="what the paper's pictures are drawn from (pictures.py)")
+    common(p)
+    p.add_argument("--tapvid", required=True, help="a TAP-Vid file, or a folder `tapvid.py --unpack` wrote")
+    p.add_argument("--tokens", required=True, help="the `..._tokens.npz` that pointtrack-future kept of this encoder")
+    p.add_argument("--every", type=int, default=1, help="as it was for the tokens")
+    p.add_argument("--scenes", type=int, default=6, help="scenes, each of another video, drawn with --seed")
+    p.add_argument("--min-points", type=int, default=pointtrack.FIGURE_POINTS, help="moving points of a scene")
+    p.add_argument("--map-size", type=int, default=512, help="pixels a side for the picture of the still tokens")
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--patch-size", type=int, default=16)
+    p.add_argument("--max-videos", type=int, help="as it was for the tokens")
+    p.add_argument("--tag", help="added to the name of the file written")
+    p.add_argument("--point-order", choices=("xy", "yx"), help="only used when the check on the pixels cannot tell")
+    p.set_defaults(fn=run_pointtrack_pictures, anchor="last")
 
     p = sub.add_parser("pointtrack-future-against", help="two encoders' rows of pointtrack-future, held together")
     p.add_argument("rows", help="the `..._rows.npz` of the one")
