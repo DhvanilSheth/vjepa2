@@ -49,6 +49,7 @@ from evals.input_format_study import (
     clocksign,
     follow,
     formats,
+    future,
     hidden,
     kinematics,
     loop,
@@ -1679,6 +1680,131 @@ def _run_pointtrack_hidden(args, step):
     return report
 
 
+def run_pointtrack_future(args):
+    """Where a point goes next, foretold from its frozen token by a small network that was fitted at one gap between
+    frames and is shown others (`future.py`).  The tokens are kept before anything is fitted, and `--tokens` fits on
+    kept ones; `--tracks-only` gives the references and loads no encoder."""
+    os.makedirs(args.out, exist_ok=True)
+    if args.trained not in pointtrack.PAIR_FRAMES:
+        raise SystemExit(f"--trained {args.trained}: one of the gaps {list(pointtrack.PAIR_FRAMES)}")
+    data, fold, order, _, videos, counts = _point_labels(args)
+    start, kept, device, geometry, timed = time.time(), None, torch.device("cpu"), {}, None
+    if args.tracks_only:
+        stem = "tracks"
+        rows = {key: [] for key in ("video", "point", "frame")}
+        names = [name for name, labels in videos if labels["moving"].any()]
+        for name, labels in videos:
+            keep = np.flatnonzero(labels["moving"])
+            if len(keep):
+                rows["video"].append(np.full(len(keep), names.index(name)))
+                rows["point"].append(labels["point"][keep])
+                rows["frame"].append(labels["frame"][keep])
+        rows = {key: np.concatenate(value) for key, value in rows.items()}
+    elif args.tokens:
+        with np.load(args.tokens, allow_pickle=False) as saved:
+            kept = {key: saved[key] for key in saved.files}
+        if str(kept["layout"]) != args.layout:
+            raise SystemExit(f"{args.tokens} holds tokens of the layout {kept['layout']}, not of {args.layout}")
+        stem, names = str(kept["stem"]), [str(name) for name in kept["names"]]
+        rows = {key: kept[key] for key in ("video", "point", "frame")}
+        rows["x"] = {int(key[1:]): value for key, value in kept.items() if re.fullmatch(r"x\d+", key)}
+        device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    else:
+        encoder, geometry, stem, device = load_encoder(args, args.size)
+        student, _ = _pair_student(encoder, geometry, args)
+        timed = bool(getattr(encoder, "takes_frame_times", False))
+
+        def load(name):
+            return pointtrack.square_frames(data[name]["video"], args.size).to(device)
+
+        collected = pointtrack.collect(
+            student, videos, load, timed, (args.size // args.patch_size) ** 2, args.batch_size, log=logger.info,
+            layouts=(args.layout,), past=(args.past_tokens, args.past_stride), anchor="last",
+        )  # fmt: skip
+        rows, names = collected[args.layout], collected["videos"]
+        if rows is None:
+            raise SystemExit("no label can be read in this layout")
+        del encoder, student
+    name_of = stem + (f"_size{args.size}" if args.size != 256 else "") + f"_{args.layout}"
+    name_of += f"_tokens{args.past_tokens}stride{args.past_stride}" if args.layout == pointtrack.PAST else ""
+    name_of += f"_every{args.every}" if args.every > 1 else ""
+    name_of += f"_first{args.max_videos}" if args.max_videos else ""
+    name_of += f"_{args.tag}" if args.tag else ""
+    if not args.tracks_only and not args.tokens:
+        path = os.path.join(args.out, f"g0_pointtrack_future_{name_of}_tokens.npz")
+        its = {key: rows[key] for key in ("video", "point", "frame")}
+        np.savez(path, names=np.array(names), stem=stem, layout=args.layout, **its,
+                 **{f"x{gap}": tokens for gap, tokens in rows["x"].items()})  # fmt: skip
+        logger.info(f"wrote {path}: the tokens, {time.time() - start:.0f} s; --tokens fits on them again")
+    shape = len(rows["video"]), len(future.HORIZONS)
+    moves, there = np.zeros((*shape, 2)), np.zeros(shape, dtype=bool)
+    past = np.zeros((shape[0], 2))
+    span = pointtrack.PAIR_FRAMES.index(pointtrack.CANONICAL_FRAMES)
+    for number, name in enumerate(names):
+        record, some = data[name], rows["video"] == number
+        height, width = record["video"].shape[1:3]
+        square = pointtrack.to_square(record["points"], width, height, args.size, order)
+        seen = ~np.asarray(record["occluded"], dtype=bool)
+        seen = seen & (square >= 0).all(axis=2) & (square < args.size).all(axis=2)
+        moves[some], there[some] = future.what_comes(square, seen, rows["point"][some], rows["frame"][some])
+        past[some] = pointtrack.moves_between(square, rows["point"][some], rows["frame"][some], "last")[:, span]
+    scale = 256.0 / args.size
+    moves, past = moves * scale, past * scale
+    row_fold = np.array([fold[names[v]] for v in rows["video"]])
+    logger.info(f"{shape[0]} rows in {len(names)} videos, {int(there.any(axis=1).sum())} of them seen later")
+    if args.tracks_only:
+        nothing = np.full((1, shape[0], 3, len(pointtrack.PAIR_FRAMES), shape[1], 2), np.nan)
+        drawn = np.random.default_rng(args.seed + 1).integers(0, len(pointtrack.PAIR_FRAMES), shape[0])
+        found = {"said": nothing, "gap": drawn, "fits": []}
+    else:
+        found = future.foretell(
+            rows, moves, there, row_fold, args.trained, seed=args.seed, device=device, log=logger.info
+        )
+    scored = {**future.errors(found, moves, there, past, args.trained), "gap": found["gap"]}
+    scored.update({key: rows[key] for key in ("video", "point", "frame")})
+    read = future.read(scored, args.trained, seed=args.seed)
+    for line in future.format_report(read).split("\n"):
+        logger.info(line)
+    name_of += f"_fitted{args.trained}" + (f"_seed{args.seed}" if args.seed else "")
+    path = os.path.join(args.out, f"g0_pointtrack_future_{name_of}_rows.npz")
+    flat = {key: value.astype(np.float32) if value.dtype == np.float64 else value for key, value in scored.items()}
+    np.savez_compressed(path, names=np.array(names), trained=args.trained, **flat)
+    logger.info(f"wrote {path}: the errors of every row")
+    report = {
+        "settings": {
+            "checkpoint": args.checkpoint if args.run else None, "dtype": args.dtype,
+            "tapvid": os.path.abspath(args.tapvid), "max_videos": args.max_videos, "every_nth_frame": args.every,
+            "size": args.size, "fps": pointtrack.FPS, "gaps": list(pointtrack.PAIR_FRAMES), "layout": args.layout,
+            "past": [args.past_tokens, args.past_stride], "point_order": order, "takes_frame_times": timed,
+            "tokens_from": args.tokens, "seed": args.seed, "starts": future.SEEDS, **geometry,
+        },
+        "future": read,
+        "fits": found["fits"],
+        "videos": counts,
+        "seconds": time.time() - start,
+    }  # fmt: skip
+    write_report(args, "pointtrack_future", name_of, without_nan(report))
+    return report
+
+
+def run_pointtrack_future_against(args):
+    """Two encoders' rows of `pointtrack-future`, held against each other row by row.  No encoder."""
+    both = []
+    for path in (args.rows, args.other):
+        with np.load(path, allow_pickle=False) as saved:
+            both.append({key: saved[key] for key in saved.files})
+    if int(both[0]["trained"]) != int(both[1]["trained"]):
+        raise SystemExit("the two were fitted at different gaps")
+    try:
+        found = future.against(*both, seed=args.seed)
+    except ValueError as error:
+        raise SystemExit(str(error))
+    logger.info(f"skill of {os.path.basename(args.other)} less that of {os.path.basename(args.rows)}")
+    for line in future.format_against(found).split("\n"):
+        logger.info(line)
+    return found
+
+
 def run_pointtrack_hidden_against(args):
     """Two models' rows of `pointtrack-hidden`, held against each other row by row (`hidden.against`).  No encoder."""
     both = []
@@ -2730,6 +2856,30 @@ def build_parser():
     p.add_argument("--fps", type=float, help="frames a second of the videos (default: 24)")
     p.add_argument("--point-order", choices=("xy", "yx"), help="only used when the check on the pixels cannot tell")
     p.set_defaults(fn=run_pointtrack_hidden, anchor="last")
+
+    p = sub.add_parser("pointtrack-future", help="where a point goes next, at frame rates not trained on (future.py)")
+    common(p)
+    p.add_argument("--tapvid", required=True, help="a TAP-Vid file, or a folder `tapvid.py --unpack` wrote")
+    p.add_argument("--trained", type=int, default=future.TRAINED, help="the gap the network is fitted at, in frames")
+    p.add_argument("--tokens", help="fit on the `..._tokens.npz` an earlier run kept, and load no encoder")
+    p.add_argument("--tracks-only", action="store_true", help="the references from the tracks alone, no encoder")
+    p.add_argument("--layout", choices=("alone", pointtrack.PAST), default="alone", help="pairs, or the end of a clip")
+    p.add_argument("--past-tokens", type=int, default=2, help="with --layout past: pairs of frames in the clip")
+    p.add_argument("--past-stride", type=int, default=2, help="as for pointtrack; 0: older gaps are drawn, uneven")
+    p.add_argument("--every", type=int, default=1, help="labels at every Nth frame")
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--patch-size", type=int, default=16)
+    p.add_argument("--batch-size", type=int, default=8, help="clips per forward pass")
+    p.add_argument("--max-videos", type=int, help="first N videos by name (a quick check)")
+    p.add_argument("--tag", help="added to the name of the file written")
+    p.add_argument("--point-order", choices=("xy", "yx"), help="only used when the check on the pixels cannot tell")
+    p.set_defaults(fn=run_pointtrack_future, anchor="last")
+
+    p = sub.add_parser("pointtrack-future-against", help="two encoders' rows of pointtrack-future, held together")
+    p.add_argument("rows", help="the `..._rows.npz` of the one")
+    p.add_argument("other", help="and of the other, on the same rows")
+    p.add_argument("--seed", type=int, default=0)
+    p.set_defaults(fn=run_pointtrack_future_against)
 
     p = sub.add_parser("pointtrack-hidden-against", help="two models' rows of pointtrack-hidden, held together")
     p.add_argument("rows", help="the `..._rows.npz` of the one")

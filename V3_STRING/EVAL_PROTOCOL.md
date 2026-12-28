@@ -5094,6 +5094,12 @@ covered token and what it is to say would have hidden the answer from M5, and is
 of DAVIS's rows or so would have scored 0 for want of another video with the same patch; and the pull
 of terms that come in slowly was read as 0. All mended.
 
+**What runs first if the screen is not passed, 2026-12-28**, written at update 850 of it, before the main model
+was trained at all and before any reading of it but the one at 0. Not to leave the GPU idle until somebody looks,
+one leave-one-out screen (seed 0, the first 3,000 of 9,000 updates, which can go on as the full run) starts by
+itself: without `tokens` if 152 fails; else without `covers` if 148, 149 or 151 does; else without `gaps`. It is
+one of the five that are to be run in any case and decides nothing beforehand. A pass goes on to 9,000 by itself.
+
 **If D10's tracking is 57 or more** the frozen copy is left out (`--looks own`), and 149 and 155 stand.
 
 **A fault found by a run, 2026-12-27, before any number of it was seen.** `pointtrack-loop` on DAVIS
@@ -5104,6 +5110,62 @@ DAVIS (every 4th frame), which 151 and 156 are read by, would have stopped the s
 for it now. My tests had set the least to 5 and so could not see it; those of these two commands leave
 it as it is. DAVIS's loops are run with `--max-videos 30`, which is all of its videos and leaves the
 check out; RoboTAP has labels enough and is as it was. No prediction and no rule is changed.
+
+### 2026-12-28: where a point goes next, at frame rates the predictor was not built at (`pointtrack-future`); predictions before any run
+
+**Why.** The paper shows that a state that holds distance does not fix the future when the time between frames
+changes, and that one that holds speed does. That is a proof about even motion. An outside reader of the draft: a
+probe that is told the gap does on the released model what our training does, so what is the training good for? The
+answer that can be shown is a predictor that was built at one frame rate and is used at another, or on a stream
+whose frames are not even.
+
+**What is run** (`future.py`). A small network gets the frozen token of a moving point at frame s and a time h (2, 4 or
+6 frames), and says how far and which way the point goes from s to h later. Five folds over videos, five starts of
+every network, errors averaged over them. `one`: fitted at a gap of 4 frames and told nothing. `told`: fitted at every
+gap and told which. `still`: on the token of the last frame twice, for what the look and the drift give. `skill`: 1
+less the error over that of saying nothing moves. **`cost`: `told` less `one`**, what a predictor loses at a frame rate
+it was not built at; the claim is on this, since an encoder that is only better has more skill at every gap. Two
+references from the tracks alone. RoboTAP every 12th frame decides; DAVIS is beside it. Two layouts: pairs, and the end
+of clips of 4 frames whose older gaps are uneven (`--layout past --past-stride 0`). The released LeVJEPA, D10 (both
+seeds) and the last weights of D11; V-JEPA 2.1 and `w14`.
+
+**Reviewed once before any run**, and changed for it: one start of the network alone moved the skill by up to 0.08
+on 30 videos; the difference in skill did not test the claim; a state with no motion read as one of speed; the
+rival put right by hand was a weak one (it multiplies noise), and `told` is the fair one; the tokens were not kept.
+No leak and no wrong unit or sign was found.
+
+**Predictions**, RoboTAP; the odds are my own.
+- **158.** The tracks alone (`--tracks-only`): at a gap of 1 frame the reference of distance is under that of speed by
+  0.10 or more. (8 in 10.) If not, these tracks cannot show it, and no encoder is run. (The reference of speed is the
+  move of the quarter second before, carried on. As first written it was the move over the gap shown, which over one
+  frame is mostly the hand of who drew the track; found on made-up tracks and changed before any run.)
+- **159.** Pairs, at the gap it was fitted at: `one` is over `still` by 0.05 or more on every encoder. (8 in 10.) Where
+  it is not, nothing is said of that encoder.
+- **160.** Pairs, gaps of 1 and 6: the cost on D11 is under that on the released LeVJEPA, 95% interval above 0, both
+  seeds (7 in 10); the same for `w14` against V-JEPA 2.1 (7 in 10).
+- **161.** The end of uneven clips, last gap drawn for each row: the same as 160 for the LeVJEPA pair. (7 in 10.)
+- **162.** Pairs, gaps of 1 and 6: `one` on D11 less `told` on the released model is between -0.05 and +0.05. (6 in 10.)
+  Then somebody who knows the gap loses nothing by staying with the released model.
+- **163.** At the gap of 4 the skill of `one` on D11 is no more than 0.05 under that on the released model. (7 in 10.)
+
+**158 was read first, 2026-12-28 (no encoder; every number is of the tracks), and 160 and 162 were changed for it
+before any encoder was run.** Skill at gaps of 1, 2, 4 and 6 frames, fitted at 4:
+
+| | speed | distance |
+|---|---|---|
+| RoboTAP | 0.30 [0.25, 0.35] at each | 0.16, 0.27, 0.30, -0.06 |
+| DAVIS | 0.21 [0.07, 0.32] at each | 0.13, 0.21, 0.21, -0.06 |
+
+**158: met**, 0.141 at a gap of 1 frame on RoboTAP. At 2 frames the two are 0.03 apart: to foretell half of a move that
+may turn is nearly as good as to foretell all of it. At 6 they are 0.36 apart: to foretell too much costs. So 2 cannot
+show anything and 6 can, and 160 and 162 are asked at 1 and 6 and no longer at 1 and 2. No more than 0.30 of skill can be had
+by carrying the last quarter second on; a network may find more.
+
+**The rule.** 160 holds for the LeVJEPA pair on both seeds: it is the paper's section on prediction, with 162 and 163
+in the same table, whatever they are, and it is said there that our encoder is told the times and the released one cannot be.
+161 is said if it holds. 160 fails: the section is left out, the abstract says nothing of prediction, and that the
+proof was not borne out is said under limitations. No other gap to fit at, no other network and no other row is
+tried for a better number.
 
 ### 2026-12-24, night: one test for every model (pairs that end at the label; clips of 2, 4, 6 and 8 frames); nothing trained
 
@@ -9823,6 +9885,10 @@ intervals are wider than on RoboTAP: the widest of D10 that matters is 0.43 [0.3
   what is filled in 4.3 times at the first update (1.6 and 1.8 later); looks 4.7, 4.7 and 3.5 times in still
   clips. By the rule their weights come down, **0.5 to 0.3 and 1 to 0.6**, which makes them 2.6 and 2.8 at the
   most. Raw agreement 2.4 at the most: as it was. No share, no tracking of a trained D11 has been seen.
+- *Seen after, in the trial itself (update 900, 2026-12-28):* there the same terms pull far less beside D10's,
+  what is filled in 0.43 times and looks 0.42 (at the old weights 0.72 and 0.70). At the released weights with a
+  new head D10's own terms are small, so the check made the new ones look heavier than they are in a run. The
+  weights stay as they are for this run; if tracking fails (149), the weight of looks is the first thing asked.
 - **M3, the size of motion, fell to 0.64, 0.52 and 0.50 of its first in 4, 8 and 12 updates** (over the spread
   of the tokens 0.70, 0.63, 0.62). This is not the rule's reading: with 12 updates the learning rate is at its
   height at once and nothing comes in slowly, where the run has 900 updates before the encoder is trained and
@@ -9840,3 +9906,97 @@ It is lowest at 2,000 (0.55 of the first) and ends at 0.64. So a fall as such is
 D11's 0.50 in the check is near what D10 comes to. **What 152 asks of D11, half of the mean of D10's seeds:
 0.69 at 1,000, 0.50 at 2,000 and 0.57 at 3,000.** Under it the run is stopped and the floor is built. The
 line was written before D10 was read, and it is not moved: D11 may keep half of what D10 keeps.
+
+### Claim B asked again, scored 2026-12-28 (server, commit `57e3be0`, `r37`, `r38` and `r39-claimb-*.log`; twelve runs, nothing trained; the loops on DAVIS with `--max-videos 30`, all of its videos)
+
+Predictions 134 to 143 and the rule: §11, 2026-12-27. RoboTAP decides 134 to 137 and 142; the others are
+claimed only where both sets agree.
+
+**Where a thing goes can be foreseen from the path it took** (2 to 4 frames ahead):
+
+| | V-JEPA 2.1 | LeVJEPA | `w14` |
+|---|---|---|---|
+| 135, `gets`, points that go a patch or more: RoboTAP | 0.58 [0.54, 0.62] | 0.58 [0.54, 0.62] | 0.59 [0.54, 0.63] |
+| the same, DAVIS | 0.64 [0.50, 0.76] | 0.63 [0.47, 0.74] | 0.65 [0.50, 0.76] |
+| 134, over staying, every point: RoboTAP, DAVIS | +0.01, +0.04 | +0.01, +0.03 | +0.01, +0.04 |
+
+134, 135, 136, 137 and 142 are met on all three encoders and on both sets. Over every point the gain is
+small because most points do not move.
+
+**In the simplest memory it is worth little.** `followed`, points a patch or more from where they were given,
+a look every 6 frames:
+
+| | V-JEPA 2.1: DAVIS, RoboTAP | LeVJEPA | `w14` |
+|---|---|---|---|
+| 138, `path` over `mirror` | +0.027, +0.002 | +0.019, -0.001 | +0.031, 0.000 |
+| 139, the same where it leaps | +0.058, +0.068 | +0.014, +0.025 | +0.058, +0.042 |
+| 141, `path` over `wide` | -0.027, -0.032 | -0.019, -0.023 | -0.019, -0.035 |
+| 143, `wide` over plain | +0.060, +0.045 | +0.046, +0.031 | +0.054, +0.045 |
+
+- **138: failed.** Met on DAVIS for V-JEPA 2.1 and `w14`, on RoboTAP for none. **139:** met on both sets for
+  V-JEPA 2.1 alone. **140: met everywhere** (a look at every frame: foreseeing adds nothing). **141: failed
+  everywhere. 143: met everywhere.**
+- **By the rule.** 134 and 135 hold on V-JEPA 2.1 and on LeVJEPA, so with a teacher and without: the trained
+  step (design, section 23) is built, for 2 to 4 frames ahead, with `path` as the plain rival it has to
+  beat. 138 fails: no velocity is put in the memory by hand; it looks further around instead (143).
+- *Not asked beforehand, and shows nothing by itself:* with a look every 12 frames (half a second) `path` is
+  over `mirror` on RoboTAP on all three, +0.029, +0.014 and +0.024, no interval at 0. If foreseeing is worth
+  something to a memory it is where looks are far apart.
+
+### The screen of D11, scored 2026-12-28 (server, commit `eecc4bb`, `r41` to `r44`; seed 0, 3,000 of 9,000 updates)
+
+Predictions 148 to 152 and the rule: §11, 2026-12-27, night.
+
+- **149: met, 60.8** (56 asked; the released model 57.7, D10 53.3 and 52.9 at 9,000 updates). One seed, a third
+  of a run: whether it lasts is not known.
+- **152: met.** 1.40, 1.08, 1.10 at 1,000, 2,000 and 3,000 updates (0.69, 0.50, 0.57 asked).
+- **150: met, with room.** Gaps of 9 and 12 frames 0.31 and 0.29 (0.55 asked). At the end of uneven clips 0.22 and
+  0.24, under even ones (0.37, 0.34).
+- **148: failed as the check was written, by less than 0.01.** Alone 0.34, 0.36, 0.34; at the end of 4 frames 0.31,
+  0.37, 0.35. The check held D11's unrounded numbers against limits rounded to two places. Read next with both
+  unrounded (`d11_next.py`): the line, 0.10 over the mean of D10's seeds at 3,000, is not moved.
+- **151: failed, and it is under 0**: `margin` of 8 frames over 2 -0.018, 80% [-0.024, -0.013]; `shift` -0.026. A
+  longer clip does not help with what is covered. (What `covers` did teach is below.)
+
+**By the rule** 151 takes `covers` out before a full run. The fallback was that arm: tracking 60.7, motion 1.35 at
+2,000 and 1.06 at 3,000. Its speed at 3,000 is held against the same exact line; if 148, 149 and 152 hold for it, it
+goes on to 9,000, seed 0 and then seed 1. Written before its speed was seen. 150 is read on it again afterwards.
+
+**148 with both sides unrounded** (`d11_next.py`): D11 is over the line by 0.006 (alone at 6 apart 0.341 against 0.336; at
+the end of 4 frames at 2 apart 0.314 against 0.308): **failed.** Without `covers` it is under it everywhere, by 0.030 at the
+least (0.299, 0.353, 0.304 alone; 0.278, 0.349, 0.341 at the end of 4 frames), tracking 60.7, motion 1.32, 1.35, 1.06:
+148, 149 and 152 met. It goes on to 9,000 updates, two seeds (`r45`).
+
+**What `covers` did teach** (read off M5 after the fact; 151 did not ask it). `margin` with the last frame covered, the
+clip of 2 frames, 685 rows of moving points and 228 of still ones:
+
+| | released | D10, seeds 0 and 1 | D11 | copying the last clear frame |
+|---|---|---|---|---|
+| moving | 0.012 | 0.017, 0.027 | **0.134 [0.110, 0.162]** | 0.124 |
+| still | 0.024 | -0.001, 0.012 | **0.311 [0.207, 0.374]** | 0.572 |
+
+With the last two frames covered, clips of 3: moving 0.106 against 0.012 and 0.025 for D10. So the token of a covered place
+holds what was there when it was last clear, which neither the released model's nor D10's does. For moving points it is
+what copying gives, and it says where the thing was and not where it went (`shift` at or under 0). It comes from the last
+clear frame: more frames add nothing, which is what 151 asked for and why it fails.
+
+- So "covers has not taught memory" is too much: it has taught to keep what is hidden, at its old place, and no more.
+- By the rule the arm that goes on is the one without `covers`. **Beside it, and not in its stead,** the paused D11 goes on
+  to 9,000 on seed 0 after the two full runs (`r48`), as the arm that shows what `covers` is worth. It is named as that
+  wherever it is given.
+- *Before it is read:* the arm without `covers` at 3,000 on the same rows (`r46`). If the margin is due to `covers` and not to
+  the other four changes, it is 0.05 or under for moving points and 0.10 or under for still ones. (9 in 10.)
+
+### V-JEPA 2.1 and `w14` on DAVIS by the common test, 2026-12-28 (server, commit `a47fbdc`, `r47-davis-*.log`, on the CPU; clips of 8 still running after a restart of the server)
+
+No prediction was written: these are for the paper's table. Share at 2, 4 and 6 frames apart:
+
+| | alone | end of 4 frames | end of 6 |
+|---|---|---|---|
+| V-JEPA 2.1 | 0.97, 0.93, 0.86 | 0.94, 0.92, 0.86 | 0.88, 0.93, 0.89 |
+| `w14`, epoch 90 | -0.48, -0.42, -0.24 | -0.50, -0.40, -0.16 | -0.53, -0.44, -0.20 |
+
+Every interval of `w14` ends at -0.12 or under. **On DAVIS the model with a teacher corrects too far at every pair, by up
+to about half**, where on RoboTAP it was near 0 at 6 frames apart. As far from a speed as D10 is, on the other side. The
+abstract of the draft said "at most 0.08", which hid it; changed the same day. Sensitivity is under V-JEPA 2.1's by 0.08 at
+the most.

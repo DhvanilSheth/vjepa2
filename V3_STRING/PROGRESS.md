@@ -1411,6 +1411,11 @@ for an encoder without a teacher is not designed.
   run for good, that the first form of a prediction would have stopped a run for being better
   than D10, and that a model which only copies could have passed M5; mended, and what a pass may
   be called is fixed beforehand. Not run yet.
+- **Claim B asked again, scored 2026-12-28 (§11a).** Where a thing goes 2 to 4 frames ahead can be foreseen
+  from its path, on all three encoders and both sets (134 to 137 met; 0.58 of what can be had on RoboTAP).
+  Put into the simplest memory it is worth little: to look further around does better (138 and 141 failed,
+  143 met). So the trained step is built next, against that path as its rival, and no velocity is put in the
+  memory by hand.
 - **D10 in full, scored 2026-12-27 (§11a): it holds the speed at the end of a clip on both seeds**
   (118, 119 and 121 met; share 0.21 to 0.48 at 4 and 6 frames apart at the end of clips of 4, 6 and 8
   frames, where D9 had 0.76 to 0.80 and the released model has 0.97 to 1.00). Not as good: on seed 1 it
