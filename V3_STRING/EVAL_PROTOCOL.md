@@ -5738,6 +5738,34 @@ scoring of D11 and before the side experiment with covers.
 "it does so in part". 164 fails: "it mostly does not", and the paper says that the low gap dependence then has some other
 reason, which is not known. In every case all three numbers of both seeds are given, and D9's leave the main text.
 
+### 2026-12-29: Perception Test is opened; what is run and what is expected, written before anything is read on it
+
+The seal ends as was written on 2026-12-27: the last weights of D11, both seeds, are fixed (update 9,000, no covers). No model
+has been run on this set. Known of it: one picture of one video, looked at for the reader.
+
+**What is run, once.** `perception.py` writes the 73 videos of `valid`, the first 300 frames of each, short side 256; a video
+that is not at 30 frames a second is left out and named. Then `pointtrack --fps 30 --pairs 1 2 4 7 --label-frames 7 --every 6
+--anchor last --layouts alone past --past-tokens 2` for seven encoders: the released LeVJEPA, D10 and D11 (seeds 0 and 1),
+V-JEPA 2.1 and `w14` at epoch 90. 7 frames are 0.233 s. Fewer than 5,000 moving labels: `--every 3`, then 1, by that count
+alone and before any encoder is run. Nothing else is changed, and nothing is run again for a better number. V-JEPA 2.1 and
+`w14` were not named on 2026-12-27; they are added here, before the opening, since the paper is on both pairs.
+
+**The chain was tried on made-up videos at 30 a second whose truth is known** (reader, labels, times told, probe, share): a
+code of distance reads 1.00 and a code of speed 0.01, alone and at the end of 4 frames, and the times told are 1, 2, 4 and 7
+thirtieths of a second.
+
+**Predictions.** 157 stands as it was written (lone share of D11 at 2, 4 and 7 frames 0.50 or less, and under the released
+model's by 0.30 or more; both seeds). Knowing D11 on RoboTAP and DAVIS now, I would give it 8 in 10; it was 6.
+- **168.** The end of clips of 4 frames: the same as 157. (7 in 10.)
+- **169.** V-JEPA 2.1 0.70 or more, alone, at 2, 4 and 7; `w14` nearer to 0 than V-JEPA 2.1 by 0.30 or more at each. (7 in 10.)
+- **170.** `w14` under 0 at 2 and 4 frames, alone: it goes too far here too. (7 in 10.)
+- **171.** Sensitivity of D11 no more than 0.10 under the released model's at 2, 4 and 7, alone. (5 in 10: it holds on RoboTAP and
+  not on DAVIS.)
+
+**The rule.** All seven rows go into the paper with their intervals, whatever they are. 157 holds: "it holds on a third set
+that no choice was made on". 157 fails: the paper says that it does not hold there, in the abstract too. D10 is in the
+protocol and in the appendix.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -9770,6 +9798,69 @@ Rules and what was expected: §11, 2026-12-28. Measured motion with ADJACENT fra
   middle as the gap shrinks, and `w14`'s do not.
 - **The main figure** is all six scenes of RoboTAP in place of one of each set. The frames of DAVIS are not shown, since no page
   found names a licence for them; their six numbers are, in the appendix.
+
+### Where a linear probe puts the points (`course`), 2026-12-28 (server, commit `c33a786`, `r54-pictures.log`)
+
+Points of the 3,000 drawn that go 8 px or more: 2,099 in 264 videos of RoboTAP, 2,209 in 30 of DAVIS. At gaps of 1, 2, 4, 6:
+
+| | V-JEPA 2.1 | `w14` |
+|---|---|---|
+| RoboTAP, distance from the middle over that at 6 (median) | 0.82, 0.88, 0.96, 1 | 0.92, 0.98, 1.04, 1 |
+| RoboTAP, the part along the true direction over that at 6 | 0.70, 0.80, 0.93, 1 | 0.80, 0.89, 1.01, 1 |
+| DAVIS, the part along the true direction over that at 6 | 0.79, 0.90, 1.01, 1 | 0.87, 0.93, 1.03, 1 |
+| RoboTAP, direction off by (median, degrees) | 28, 24, 20, 19 | 19, 17, 14, 14 |
+| DAVIS, direction off by | 44, 40, 35, 35 | 29, 26, 23, 26 |
+
+- **What was expected FAILED.** V-JEPA 2.1's points were to go to the middle as the gap shrinks. They go to 0.70 with the scatter
+  taken out, where a distance would give 0.48. So the picture is no picture of the scores, as I had written that it would be.
+  A reason that fits, not tested: this probe reads mostly which way a point goes, and that does not hang on the gap.
+- **Not expected, found by looking:** `w14` reads the direction better at every gap. The 95% intervals over videos are apart at
+  all four gaps on RoboTAP, and on DAVIS at 1, 2 and 4. It goes into the appendix as that, and not as a sign of speed.
+
+### D11 without covers, the final model, 2026-12-29 (server, commit `072f1ef`, `r45-d11full.log`, `r49-eval.log`; seeds 0 and 1, 9,000 updates; RoboTAP 265 videos and DAVIS 30, pairs that end at the label)
+
+Share at 2, 4 and 6 frames apart (1 a distance, 0 a speed):
+
+| | alone | end of 4 | end of 6 | end of 8 |
+|---|---|---|---|---|
+| RoboTAP, seed 0 | 0.32, 0.35, 0.33 | 0.27, 0.31, 0.28 | 0.25, 0.31, 0.30 | 0.27, 0.31, 0.29 |
+| RoboTAP, seed 1 | 0.33, 0.34, 0.33 | 0.30, 0.34, 0.31 | 0.29, 0.34, 0.33 | 0.30, 0.33, 0.32 |
+| DAVIS, seed 0 | 0.28, 0.32, 0.33 | 0.23, 0.25, 0.20 | 0.27, 0.24, 0.21 | 0.25, 0.23, 0.21 |
+| DAVIS, seed 1 | 0.27, 0.32, 0.31 | 0.24, 0.24, 0.21 | 0.27, 0.25, 0.24 | 0.24, 0.24, 0.22 |
+
+Tracking 61.5 on both seeds (released 57.7, D10 53.3 and 52.9).
+
+- **153: FAILED.** Alone the mean of the seeds is that of D10 (0.33 and 0.33), where 0.05 under it was asked, and at the end of 4
+  frames, probe of 2, it is 0.10 over D10's. **The readings on the way (40 videos) had D11 well under D10 at update 8,000 (0.21,
+  0.28, 0.22 against 0.36, 0.36, 0.32), and I said that D11 was clearly ahead. Over all 265 videos it is not.** Why the two
+  differ is not known yet; the 40 against the others is read next.
+- What is better than D10: it no longer grows with the clip (0.25 to 0.35 on RoboTAP, D10 0.14 to 0.48), the seeds are within
+  0.04 (D10 0.12), and tracking.
+- What is worse: less motion can be read. Sensitivity is under the released model's by 0.08 at the most on RoboTAP and by **0.22** on
+  DAVIS (end of 4 frames, probe of 2: 0.54 against 0.76), where D10's most was 0.14.
+- **155:** tracking met (56.5 asked); its other half, following on RoboTAP, not scored.
+- Not scored: 154 (gaps of 9 and 12, uneven against even), 156 (the arm has no covers).
+
+**Where a point goes next, the LeVJEPA pair** (RoboTAP, pairs, network fitted at a gap of 4). Skill at 1, 2, 4, 6 and drawn:
+
+| | `one` | `told` |
+|---|---|---|
+| released | 0.123, 0.243, 0.319, 0.230, 0.226 | 0.355, 0.352, 0.314, 0.270, 0.321 |
+| D11 seed 0 | 0.206, 0.248, 0.238, 0.201, 0.220 | 0.285, 0.279, 0.236, 0.207, 0.250 |
+| D11 seed 1 | 0.201, 0.245, 0.241, 0.202, 0.220 | 0.288, 0.279, 0.240, 0.210, 0.253 |
+
+- **159: met** (`still` -0.04 on all).
+- **160: met for this pair on both seeds.** The cost is lower on D11 by 0.152 [0.139, 0.165] and 0.145 [0.132, 0.157] at a gap of
+  1, and by 0.034 [0.027, 0.041] and 0.033 [0.026, 0.040] at 6.
+- **161: met on seed 0** (uneven clips: +0.174, +0.030, drawn +0.074 [0.066, 0.083]). Seed 1 not in.
+- **162: FAILED.** `one` on D11 less `told` on the released model: -0.149 and -0.154 at 1, -0.070 and -0.068 at 6. Somebody who
+  knows the gap does better with the released model, at every gap.
+- **163: FAILED.** At the gap it was fitted at D11 is 0.081 and 0.077 under the released model, where 0.05 was allowed.
+- DAVIS, seed 0: D11 -0.08 to -0.11 and the released model -0.03 to +0.07; the cost does not go D11's way there.
+
+**By the rule** 160 holds on both seeds, so the section stays, with 162 and 163 in it. What it says: view agreement makes a
+predictor lose less at a gap it was not fitted at, and costs skill at the one it was. A lower cost is in part that there is
+less to lose.
 
 ## 12. Order and cost
 
