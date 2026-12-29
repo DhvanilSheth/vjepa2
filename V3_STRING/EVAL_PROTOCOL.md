@@ -5766,6 +5766,18 @@ model's by 0.30 or more; both seeds). Knowing D11 on RoboTAP and DAVIS now, I wo
 that no choice was made on". 157 fails: the paper says that it does not hold there, in the abstract too. D10 is in the
 protocol and in the appendix.
 
+### 2026-12-29: a third seed of the final model, with predictions before the run
+
+D11 without covers, seed 2, 9,000 updates, the code and the command of seeds 0 and 1 (commit `eecc4bb`); then the common test on
+RoboTAP and DAVIS, clips of 2, 4, 6 and 8, as for them (commit `072f1ef`). It is not run on Perception Test: the seven encoders
+of that opening were named before it.
+
+- **172.** The share at every length and probe within 0.06 of the mean of seeds 0 and 1, both sets. (8 in 10.)
+- **173.** Tracking 60.5 to 62.5. (8 in 10.)
+- **174.** Sensitivity within 0.05 of their mean at every length and probe. (8 in 10.)
+
+**The rule.** The tables give all three seeds, whatever the third is. No seed is left out and none is added after it.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -9861,6 +9873,26 @@ Tracking 61.5 on both seeds (released 57.7, D10 53.3 and 52.9).
 **By the rule** 160 holds on both seeds, so the section stays, with 162 and 163 in it. What it says: view agreement makes a
 predictor lose less at a gap it was not fitted at, and costs skill at the one it was. A lower cost is in part that there is
 less to lose.
+
+### The 40 videos read during training against the other 225, D11, 2026-12-29 (server, `r55-d11points.log`, saved rows; RoboTAP)
+
+Share at 2, 4 and 6 frames apart:
+
+| | the 40 | the other 225 |
+|---|---|---|
+| seed 0, alone | 0.28, 0.29, 0.25 | 0.34, 0.38, 0.36 |
+| seed 1, alone | 0.27, 0.25, 0.23 | 0.36, 0.38, 0.36 |
+| seed 0, end of 4 | 0.17, 0.23, 0.20 | 0.31, 0.34, 0.32 |
+| seed 1, end of 4 | 0.18, 0.23, 0.20 | 0.35, 0.38, 0.35 |
+
+**The 40 flatter D11, by 0.06 to 0.17, the intervals apart in every row.** That is why the readings on the way had it well under D10,
+where 147 had found no more than 0.08 for D10. No model is trained on these videos, but D11's parts and weights were settled while
+looking at them, and the 40 are the first by name, so of a few kinds of scene. Which of the two it is cannot be told from this. What
+follows: readings on the way are used to see whether a run is sound, and no longer to say that one model is over another; the paper
+gives both numbers; and Perception Test, on which nothing was settled, weighs more.
+
+**By how far a point goes** (probe of 6, alone): the answer changes by 1.8 and 1.9 times over gaps of 1 to 6 for points of 8 to 16 px and
+by 2.0 and 2.0 for 16 to 32 (D10 1.6 and 1.8; a speed 1, a distance 6). At the end of 4 frames 1.6 to 1.9.
 
 ## 12. Order and cost
 
