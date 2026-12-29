@@ -5778,6 +5778,74 @@ of that opening were named before it.
 
 **The rule.** The tables give all three seeds, whatever the third is. No seed is left out and none is added after it.
 
+### 2026-12-29: is it the data, and had it stopped improving? Two readings and one short run, with predictions
+
+**Why.** The final D11 was trained on 7,376 videos, 8 of the parts SA-V comes in and about 15% of its training set, all at 24
+frames a second. The paper wants to say that more data is the first thing to try. Nothing we have shows it. And the readings on the way
+that say D11 had stopped improving are on the 40 videos that flatter it.
+
+**What is run**, after seed 2. The code of the other seeds (`eecc4bb`), D11 without covers, seed 0.
+- One part: the same run on `sav_000` alone (919 videos), with the schedule of 9,000 updates, stopped at 3,000 (`--steps 9000
+  --pause-at 3000`), so that it differs from seed 0 at update 3,000 in the videos alone.
+- The common test (pairs, and the end of clips of 4 frames; RoboTAP over all 265 videos and DAVIS) on: one part at 3,000; all
+  8 parts at 3,000 and at 6,000 (saved). At 9,000 it has been read.
+
+**Predictions.** Share and sensitivity as means over 2, 4 and 6 frames apart, alone. One run each; two seeds of D11 were at most 0.04
+apart, so 0.05 is asked.
+- **175.** RoboTAP: the share with one part is 0.05 or more over that with 8, at 3,000. (4 in 10.)
+- **176.** DAVIS: the same. (4 in 10.)
+- **177.** DAVIS: the sensitivity with one part is 0.03 or more under that with 8. (4 in 10.)
+- **178.** RoboTAP: the share with 8 parts at 3,000 and at 6,000 is within 0.05 of that at 9,000. (7 in 10.)
+
+**The rule for the words.** 175 or 176 holds: the paper gives both numbers and says that they suggest more data would help.
+Neither holds: it says that between 919 and 7,376 videos no difference was found, and data is no longer called the first thing to try. 178
+holds: "longer training on the same videos did not help"; fails: the paper says which way it goes. Nothing here changes the
+final model.
+
+### 2026-12-29: what a review of the draft asks for, with predictions before any of it is run
+
+A review of the paper the user brought. Checked against the code and the saved numbers, claim by claim. **Holds:** the teacher's
+targets look ahead, so the prediction result of `w14` does not show that speed helps; no run on real video leaves the agreement out; the paper said
+nothing of clips with uneven gaps; the 40 videos ask for a control; the prediction test was not described well enough to repeat. **Does not hold:**
+the two missing numbers (they are in the file), seeds more than 0.04 apart, 40% as a slip (0.123 of 0.205), anonymity (the
+conference is single blind).
+
+**Found while checking.** `pointtrack-future` on uneven clips was scored on 2026-12-29 and left out of the draft: the released LeVJEPA told only the
+LAST gap has 0.33 of skill; D11 0.26 told the same, 0.24 fitted at one gap and told nothing. So "there is no single gap to correct for" is no answer in this test. It is in the paper now.
+
+**From saved files, no encoder.**
+- The 40 videos against the other 225 for V-JEPA 2.1, `w14`, the released LeVJEPA, D10 and D11 (the common test's rows).
+- Tokens kept by `pointtrack-future`, pairs and uneven clips of 4: the share, and the error in octaves of one probe for all gaps, not
+  told and told the last gap (`joint_answers`). LeVJEPA and D11 now; V-JEPA 2.1 and `w14` once their uneven clips are encoded.
+- **179.** Others less the 40, mean over probes and the two lengths: larger on D11 than on the released LeVJEPA and than on `w14` by
+  0.05 or more. (6 in 10.) Holds: the paper says that the gain is in part particular to those videos. Fails: that they are an
+  easier part for every encoder.
+- **180.** Uneven clips: the share of D11 0.45 or less at 2, 4 and 6, both seeds. (8 in 10.)
+- **181.** Uneven clips, one probe for all gaps, not told: the error on D11 under that on LeVJEPA by 0.03 octaves or more, both seeds. (7 in 10.)
+- **182.** Uneven clips: the error on D11 not told no more than 0.02 octaves over that on LeVJEPA told the last gap. (3 in 10.)
+  Fails: the paper says that telling the probe the last gap is as good or better on uneven clips too, and gives no advantage there
+  but that the user need not know the times.
+
+**A new arm, D12: D11 without covers and without any agreement of the two views** (`stage_d.ARMS`; its only change in the code). Seed 0, the
+schedule of 9,000 updates stopped at 3,000, set beside D11 without covers at 3,000: the common test on RoboTAP and DAVIS, and
+`pointtrack-future` on RoboTAP for both.
+- **183.** RoboTAP, alone, mean over 2, 4 and 6: the share of D12 is over D11's by 0.10 or more. (7 in 10. In the rendered world: 0.29 to 0.74
+  without, 0.03 to 0.13 with.)
+- **184.** Skill at the gap fitted at: D12 over D11 by 0.03 or more. (5 in 10.)
+- **185.** DAVIS, alone: sensitivity of D12 over D11's by 0.03 or more. (5 in 10.)
+183 holds: "the agreement term is needed". Fails: the paper says that on real video the future terms do as well without it, which would make the
+simpler loss the one to recommend. 184 and 185 say whether agreement is what costs prediction and motion. One seed, 3,000 updates: said each time.
+
+**Where the skill is lost.** At the gap it is fitted at, where time plays no part, the network has 0.32 on the released LeVJEPA and 0.24 on D11. The
+older arms say at which step it goes: `pointtrack-future`, RoboTAP, pairs, on D5 (later features alone, no clock), D9 (two frames, agreement and change)
+and D10 (clips of 2 to 8), all at 9,000. D10 is in the queue of 2026-12-28 and not read yet as this is written. Beside it the direction
+read by `course` on the released model and D11, seed 0, also queued and not read.
+- **186.** D5 is under the released model by 0.05 or more at a gap of 4. (5 in 10.) Holds: fine-tuning on this video by itself costs skill.
+- **187.** D10, mean of the seeds, is within 0.03 of D11 at a gap of 4. (6 in 10.) Holds: D11's own changes (looks held, agreement of raw
+  tokens, longer uneven gaps) are not what costs it.
+- **188.** Direction, points of 8 px or more: D11 off by 3 degrees or more over the released model at 6 frames. (5 in 10.)
+What is said is the table, step by step; a step is named as the cause only where the skill falls by 0.03 or more at it.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)

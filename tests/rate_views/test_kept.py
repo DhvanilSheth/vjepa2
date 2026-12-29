@@ -356,6 +356,28 @@ class TheRunOfIt(unittest.TestCase):
         for x, y in zip(old["loss"], new["loss"]):
             self.assertEqual(*({k: v for k, v in row.items() if "seconds" not in k} for row in (x, y)))
 
+    def test_d12_is_d11_with_nothing_asked_of_the_two_views_together(self):
+        d12 = stage_d.setting_of(SimpleNamespace(arm="D12", without=None))
+        d11 = stage_d.setting_of(SimpleNamespace(arm="D11", without=["tokens", "covers"]))
+        encoder, head, batch, original = made(d12, awake=True)
+        self.assertEqual({**d12, "rate": 1.0}, d11)
+        self.assertEqual(d12["changes"], ("gaps", "looks", "moving"))
+        ours, its = (loss(setting, encoder, head, batch, original) for setting in (d12, d11))
+        self.assertGreater(float(its["rate"]), 0.01)
+        for name in its:
+            self.assertTrue(torch.equal(ours[name], its[name]), name)  # the term is still read, for the log
+        for update in (0, 5, 5000):
+            less = stage_d.total_of(its, d11, update, 1000) - stage_d.total_of(ours, d12, update, 1000)
+            self.assertAlmostEqual(float(less), terms.ramp(update, 1000) * float(its["rate"]), places=4)
+        alone = {name: torch.zeros_like(value) for name, value in ours.items()}
+        only = stage_d.total_of({**alone, "rate": ours["rate"]}, d12, 5000, 1000)
+        self.assertEqual(float(only), 0.0)
+        with tempfile.TemporaryDirectory() as folder:
+            report, lines, path = self.go(folder, "D12")
+            self.assertEqual(path.parent.name, "toy-D12-seed0-without-tokens-covers")
+        self.assertNotIn("tokens", report["loss"][-1])
+        self.assertIn("without any agreement", " ".join(lines))
+
     def test_a_run_and_what_it_says(self):
         shown, real = [], stage_d.loss_parts
 

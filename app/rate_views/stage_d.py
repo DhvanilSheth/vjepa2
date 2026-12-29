@@ -74,6 +74,11 @@ ARMS (`ARMS`)
       last frames, to be filled in from older ones; single and still pictures
       look as they did to the released model; patches that change count more.
       With all five left out it is D10, to the last bit.
+  D12 D11 with nothing that asks the two views to agree: no rate term, and
+      of the changes neither "tokens" nor "covers".  The encoder is still told
+      the times, and what is foretold is still a horizon in seconds with the
+      predictor told nothing of the gap: is that enough by itself?  A4 of
+      stage A in the rendered world.  To be set beside D11 without covers.
 
 HOW IT IS TRAINED (as `w14`, the run with a teacher this is set against,
 where that run has a setting)
@@ -148,6 +153,7 @@ ARMS = {
 ARMS["D9"] = dict(ARMS["D1"], difference="horizon")
 ARMS["D10"] = dict(ARMS["D9"], lengths=video.LENGTHS)
 ARMS["D11"] = dict(ARMS["D10"], changes=kept.CHANGES)
+ARMS["D12"] = dict(ARMS["D11"], rate=0.0, changes=tuple(c for c in kept.CHANGES if c not in ("tokens", "covers")))
 PURPOSE = {
     "D1": "the design: three terms on the patch tokens, the clock given",
     "D5": "baseline: horizon in steps of the input's gap, no clock, no rate term",
@@ -155,6 +161,7 @@ PURPOSE = {
     "D9": "D1 and a difference term over the horizon, its predictor told the horizon in seconds",
     "D10": "D9 with a drawn view of 2 to 8 frames that ends at the anchor frame",
     "D11": "D10 with agreement in the raw tokens, uneven gaps, covered blocks, looks held, and moving patches first",
+    "D12": "D11 without covers and without any agreement of the two views",
 }
 DIFFERENCE_WEIGHT = stage_a.DIFFERENCE_WEIGHT  # as stage A: the weight of the prediction term
 READ_PAIRS = (2, 4, 6)  # frames: the readouts whose sensitivity the stop rule reads, as gate B1 does

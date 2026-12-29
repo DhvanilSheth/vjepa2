@@ -381,8 +381,8 @@ class OneUpdate(unittest.TestCase):
         self.assertEqual(differs("D8"), {"prediction": 0.0, "on": "summary"})
         self.assertEqual(differs("D9"), {"difference": "horizon"})
         self.assertEqual(differs("D10"), {"difference": "horizon", "lengths": (2, 3, 4, 6, 8)})
-        self.assertEqual(sorted(stage_d.ARMS), ["D1", "D10", "D11", "D5", "D8", "D9"])
-        self.assertEqual([arm for arm, setting in stage_d.ARMS.items() if "lengths" in setting], ["D10", "D11"])
+        self.assertEqual(sorted(stage_d.ARMS), ["D1", "D10", "D11", "D12", "D5", "D8", "D9"])
+        self.assertEqual([arm for arm, setting in stage_d.ARMS.items() if "lengths" in setting], ["D10", "D11", "D12"])
         self.assertEqual({k: v for k, v in stage_d.ARMS["D11"].items() if k != "changes"}, stage_d.ARMS["D10"])
         self.assertEqual(stage_d.DIFFERENCE_WEIGHT, stage_a.DIFFERENCE_WEIGHT)
 
