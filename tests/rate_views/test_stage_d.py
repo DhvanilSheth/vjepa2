@@ -645,6 +645,8 @@ class SecondsInTheAttention(unittest.TestCase):
             self.assertTrue(torch.equal(encoder(clip, own + start), released))
         self.assertTrue(torch.equal(encoder(clip[:, :, :1]), plain(clip[:, :, :1])))  # one frame has no gap
         self.assertTrue(torch.equal(encoder.model(pixel_values=clip).last_hidden_state[:, 1:], released))  # not told
+        wake(encoder)  # the times enter at the input as well, once that is trained
+        self.assertGreater(float((encoder(clip, own) - released)[:, 16:].abs().mean()), 0.01)
 
     @torch.no_grad()
     def test_other_times_turn_time_and_nothing_else(self):

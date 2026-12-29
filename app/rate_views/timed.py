@@ -126,10 +126,11 @@ class TimedPatchTokens(nn.Module):
             told = self.gap(since).reshape(b, t - 1, 1, self.dim)
             per_frame = (h // self.patch_size) * (w // self.patch_size)
             first = told.new_zeros(b, 1, 1, self.dim)
-            self._to_add = torch.cat([first, told], dim=1).expand(b, t, per_frame, self.dim).reshape(b, -1, self.dim)
+            added = torch.cat([first, told], dim=1).expand(b, t, per_frame, self.dim).reshape(b, -1, self.dim)
             if self.rotary:
                 at = (frame_times - frame_times[:, -1:]).to(clip.device, torch.float32) / self.frame_s + (t - 1)
                 self._tell_layers(at.repeat_interleave(per_frame, dim=1))  # the last frame where the model counts it
+            self._to_add = added
         try:
             hidden = self.model(pixel_values=clip).last_hidden_state
         finally:

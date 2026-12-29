@@ -462,6 +462,38 @@ class TheRunOfIt(unittest.TestCase):
             self.assertFalse(torch.equal(back(clip, near), back(clip, 3 * near)))
         self.assertIn("0.00e+00 at most before training", " ".join(lines))
 
+    def test_the_loss_of_d14_tells_the_attention_the_times_drawn_and_the_teacher_none(self):
+        d14 = stage_d.setting_of(SimpleNamespace(arm="D14", without=None))
+        torch.manual_seed(0)
+        encoder = timed.TimedPatchTokens(timed.SmallReleased(dim=32, patch=8, rotary=True), 32, 8, rotary=True)
+        original = copy.deepcopy(encoder).eval().requires_grad_(False)
+        head = stage_d.build_head(32, 8, 16, 64, 8, d14, small=True)
+        batch, seen = video.rendered(4, generator(), length=4, uneven=True), []
+        own = type(encoder.model.encoder.blocks[0].attn).__mro__[1]
+        turn = own._apply_rope
+        encoder.train()
+        with mock.patch.object(own, "_apply_rope", lambda s, q, k, p: seen.append(p[0]) or turn(s, q, k, p)):
+            for still in (False, True):
+                seen.clear()
+                loss(d14, encoder, head, batch, original, still=still)
+                told, counted = [one for one in seen if one.ndim == 2], [one for one in seen if one.ndim == 1]
+                self.assertEqual((len(told), len(counted)), (2, 6))  # the drawn view; the teacher's pair, two pictures
+                for one in told:
+                    torch.testing.assert_close(one[:, ::64], batch["times"] * 8 + 3)
+        shown = []
+        with mock.patch.object(stage_d, "tokens_of", lambda e, clip, *a: shown.append(clip.shape[2]) or e(clip, *a)):
+            without = stage_d.setting_of(SimpleNamespace(arm="D14", without=["looks"]))
+            self.assertNotIn("looks", loss(without, encoder, head, batch, original))
+        self.assertEqual(shown, [4])  # and no single frame where none is asked
+
+    def test_d14_does_not_begin_if_its_attention_does_not_hear_the_times(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, lines, _ = self.go(str(Path(folder) / "a"), "D14")
+            self.assertIn("attention goes by them", " ".join(lines))
+            with mock.patch.object(timed.TimedPatchTokens, "_tell_layers", lambda self, seconds: None):
+                with self.assertRaisesRegex(SystemExit, "change nothing in the attention"):
+                    self.go(str(Path(folder) / "b"), "D14")
+
     def test_a_run_of_d13(self):
         with tempfile.TemporaryDirectory() as folder:
             report, lines, path = self.go(folder, "D13")

@@ -433,13 +433,12 @@ def _parts_followed(encoder, head, batch, tokens_per_frame, setting, still, orig
             raise ValueError(f"{n_frames} frames gave {tuple(tokens.shape)}: expected {tokens_per_frame} a frame")
         return tokens[:, -tokens_per_frame:].float() / head.spread
 
-    own = last(tokens_of(encoder, drawn, drawn_times), drawn.shape[2])
-    once = last(tokens_of(encoder, later), 1)
-    with torch.no_grad():
-        theirs, theirs_once = (
-            last(original.model(pixel_values=clip).last_hidden_state[:, original.n_summary_tokens :], clip.shape[2])
-            for clip in (reference, later)
-        )
+    def theirs_of(clip):
+        with torch.no_grad():
+            tokens = original.model(pixel_values=clip).last_hidden_state[:, original.n_summary_tokens :]
+        return last(tokens, clip.shape[2])
+
+    own, theirs = last(tokens_of(encoder, drawn, drawn_times), drawn.shape[2]), theirs_of(reference)
     counts = kept.by_change(reference, encoder.patch_size) if "moving" in setting["changes"] and not still else None
     shared, rest = rate_in_two_parts(own, theirs)
     parts = {
@@ -451,7 +450,7 @@ def _parts_followed(encoder, head, batch, tokens_per_frame, setting, still, orig
     if not still:
         parts["prediction"] = own.sum() * 0.0
     if "looks" in setting["changes"]:
-        parts["looks"] = kept.apart(once, theirs_once)
+        parts["looks"] = kept.apart(last(tokens_of(encoder, later), 1), theirs_of(later))
     return parts
 
 
@@ -506,13 +505,13 @@ def rates(update, args):
     return new, learning_rate(update - args.freeze, left, args.lr * args.encoder_lr_scale, int(0.05 * left))
 
 
-def starts_as_released(encoder, batch, device):
+def starts_as_released(encoder, batch, device, own_step=True):
     """Largest difference, on one batch, between what the encoder gives when
     told the times and what the released model gives.  0 before training (of one with seconds in its attention: told
-    the times of frames at the released model's own step)."""
+    the times of frames at the released model's own step, unless `own_step` is False)."""
     drawn, drawn_times, _, _, _ = video.views(batch)
     drawn, drawn_times = drawn.to(device), drawn_times.to(device)
-    if getattr(encoder, "rotary", False):  # it goes by seconds from the start: as the released one at its own step
+    if own_step and getattr(encoder, "rotary", False):  # it goes by seconds from the start
         drawn_times = torch.arange(drawn.shape[2], device=device)[None].expand(len(drawn), -1) * timed.FRAME_S
     was = encoder.training
     encoder.eval()
@@ -1351,6 +1350,11 @@ def run(argv, log, read, held):
     log(f"told the times, the encoder differs from the released one by {apart:.2e} at most before training")
     if apart > 1e-4:
         raise SystemExit("the encoder does not start as the released one: nothing is trained")
+    if getattr(encoder, "rotary", False):
+        moved = starts_as_released(encoder, first, device, own_step=False)
+        log(f"  at its own step of {timed.FRAME_S:g} s, that is; at those drawn {moved:.2e}: attention goes by them")
+        if not moved > 1e-4:
+            raise SystemExit("the times drawn change nothing in the attention of the encoder: nothing is trained")
     started_from = None
     if args.start_from:
         started_from = start_from(args.start_from, encoder, head, device)
