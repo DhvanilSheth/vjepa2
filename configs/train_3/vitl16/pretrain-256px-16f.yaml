@@ -43,6 +43,10 @@ data:
   #    canonical_interval_s: the interval of the canonical pair; read only
   #    when loss.canonical_targets is on.
   canonical_interval_s: 0.25
+  #    canonical_anchor: first = the canonical pair begins at a token's first
+  #      frame, and may show what comes after the token | last = it ends at the
+  #      token's last frame, and shows nothing that comes.
+  canonical_anchor: first
   pin_mem: true
 data_aug:
   auto_augment: false

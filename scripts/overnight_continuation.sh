@@ -41,12 +41,14 @@ grep -m1 "interval sampling:" "$N.log" >> "$LOG" 2>&1
 # 3. score the checkpoints that exist
 for e in e69 e79 e89; do
     [ -f "$L/$N/$e.pth.tar" ] || { say "no $e.pth.tar, skipped"; continue; }
+    case "$N" in w17-*) continue ;; esac  # its pair lies behind the token; these three ask about the pair ahead
     step "clocksign $e" $STUDY clocksign --run "$L/$N" --checkpoint $e.pth.tar --teacher "$T" --davis "$D" --out "$L/clocksign"
     step "realvideo $e" $STUDY realvideo --run "$L/$N" --checkpoint $e.pth.tar --teacher "$T" --davis "$D" --out "$L/realvideo"
     step "by place $e" $STUDY reanalyse --tokens "$L/realvideo/g0_realvideo_${N}_${e}_tokens.npz" --tag places --out "$L/realvideo/reanalyse"
 done
 if [ -f "$L/$N/e89.pth.tar" ]; then
-    step "alone e89" $STUDY realvideo --run "$L/$N" --checkpoint e89.pth.tar --teacher "$T" --davis "$D" --out "$L/realvideo" --alone
+    case "$N" in w17-*) ;; *)
+    step "alone e89" $STUDY realvideo --run "$L/$N" --checkpoint e89.pth.tar --teacher "$T" --davis "$D" --out "$L/realvideo" --alone ;; esac
     step "tracking e89" $STUDY tracking --run "$L/$N" --checkpoint e89.pth.tar --out "$L/$N/g1" --davis "$D" --formats F0,F3,F5
     step "velocity e89" $STUDY velocity --run "$L/$N" --checkpoint e89.pth.tar --out "$L/$N/g1" --davis "$D"
 fi

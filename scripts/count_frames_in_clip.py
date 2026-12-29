@@ -116,6 +116,8 @@ def main(argv=None):
     settings = intervals.resolve_interval_settings(data, canonical=True)
     if settings is None:
         raise SystemExit("this config does not sample intervals")
+    if settings["canonical_anchor"] != "first":
+        raise SystemExit("the canonical pair of this config ends at the token: there is no later frame to look for")
     fpc, tubelet_size = int(data["dataset_fpcs"][0]), int(data["tubelet_size"])
     by_kind, by_pair = count(
         settings, args.fps, args.video_frames, fpc, tubelet_size, args.draws, args.near, args.seed

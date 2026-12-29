@@ -192,6 +192,12 @@ CLOCK = {"data.interval_p_clock": 0.5}
 # pair 0.25 s on in the video as filmed, from the frame the token shows
 # first.  Every (frame, time) the model gets is true.  0.5 is not tuned.
 SIGNED = {"data.interval_p_reverse": 0.5}
+# PAST (after the prediction test, V3_STRING/EVAL_PROTOCOL.md, 2026-12-29): the
+# canonical pair of w14 begins at a token's first frame, so for a token shorter
+# than 0.25 s the teacher sees frames that come after it, and w14 is taught to
+# foretell.  Here the pair ends at the token's last frame.  (The anchor of the
+# reference clips is w14's: the frozen copy is given the tokens the student is.)
+PAST = {"data.canonical_anchor": "last"}
 FIXED = {"data.interval_sampling": "reference"}
 
 # name -> (what it tests, can the encoder be loaded from a 2.1 checkpoint, overrides)
@@ -380,6 +386,14 @@ ARMS = {
         "Compare with w14-warm-canonical-instant at the same number of updates.",
         True,
         dict(WARM_START, **VARIED, **TIMED, **ANCHORED, **CANONICAL, **INSTANT, **SIGNED),
+    ),
+    "w17-warm-canonical-past": (
+        "After the prediction test: w14-warm-canonical-instant with one change. The frozen "
+        "encoder's pair ends at a token's last frame in place of beginning at its first, so "
+        "no canonical target shows what comes after its token. Compare with w14-warm-canonical-instant "
+        "at the same number of updates.",
+        True,
+        dict(WARM_START, **VARIED, **TIMED, **ANCHORED, **CANONICAL, **INSTANT, **PAST),
     ),
 }
 

@@ -22,7 +22,8 @@ be exactly the canonical interval apart, the token's second frame and its
 canonical frame are the same frame of the video, and they went through one
 crop and one flip: they must be equal, pixel for pixel.  A wrong frame number,
 a canonical frame attached to the wrong token, or a separate crop would all
-show up as a mismatch.  Tokens of static clips can never match (unless the
+show up as a mismatch.  With `data.canonical_anchor: last` it is the token's
+first frame that must be equal.  Tokens of static clips can never match (unless the
 scene is frozen) and are counted separately as a sanity figure.
 
 A clip shown backward (`data.interval_p_reverse`) has no token at the
@@ -49,14 +50,15 @@ from app.vjepa_3.intervals import resolve_interval_settings, timing_summary  # n
 from app.vjepa_3.transforms import make_transforms  # noqa: E402
 
 
-def check_batch(clips, timing, tubelet_size, canonical_s):
+def check_batch(clips, timing, tubelet_size, canonical_s, anchor="first"):
     """(tokens compared, tokens equal, static tokens equal to their canonical
-    frame) for one batch."""
+    frame) for one batch.  anchor "last": the canonical frame lies before the
+    token's last frame, and is compared with the token's first."""
     clip, extra = clips
     times = timing[0].reshape(len(clip), -1, tubelet_size)
     interval = times[:, :, -1] - times[:, :, 0]  # [B, tokens]
-    second = clip[:, :, tubelet_size - 1 :: tubelet_size]
-    equal = (second == extra).flatten(3).all(dim=3).all(dim=1)  # [B, tokens]
+    other = clip[:, :, tubelet_size - 1 :: tubelet_size] if anchor == "first" else clip[:, :, ::tubelet_size]
+    equal = (other == extra).flatten(3).all(dim=3).all(dim=1)  # [B, tokens]
     comparable = (interval - canonical_s).abs() < 1e-4
     static = interval == 0
     return int(comparable.sum()), int((equal & comparable).sum()), int((equal & static).sum())
@@ -130,9 +132,11 @@ def main(argv=None):
                 print(line)
                 print("FAIL  a canonical run's sample must be [clip, canonical frames]")
                 return 1
-            c, e, s = check_batch(clips, timing, data["tubelet_size"], settings["canonical_s"])
+            anchor = settings["canonical_anchor"]
+            c, e, s = check_batch(clips, timing, data["tubelet_size"], settings["canonical_s"], anchor)
             compared, equal, static_equal = compared + c, equal + e, static_equal + s
-            line += f"  canonical frames equal to the token's own second frame: {e} of {c}"
+            own = "second" if anchor == "first" else "first"
+            line += f"  canonical frames equal to the token's own {own} frame: {e} of {c}"
             c, e = check_reversed(clips, timing, data["tubelet_size"], settings["canonical_s"])
             back_compared, back_equal = back_compared + c, back_equal + e
             if settings["p_reverse"] > 0:

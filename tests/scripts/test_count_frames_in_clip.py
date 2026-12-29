@@ -118,6 +118,8 @@ class TestCount(unittest.TestCase):
             path.write_text(yaml.safe_dump(cfg))
             with self.assertRaisesRegex(SystemExit, "no canonical targets"):
                 count.main([str(path)])
+        with self.assertRaisesRegex(SystemExit, "ends at the token"):  # w17: there is no later frame to look for
+            count.main([str(W14.with_name("w17-warm-canonical-past.yaml"))])
 
 
 if __name__ == "__main__":

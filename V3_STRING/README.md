@@ -1481,3 +1481,33 @@ first token is the latest in the video, so nothing in the clip shows what
 follows it, as nothing shows what follows the last token of a forward
 clip.
 
+### 9.18 A canonical pair that ends at the token (`data.canonical_anchor`, arm `w17`)
+
+**Why.** With `first`, the default and what every arm up to `w16` has, the
+canonical pair begins at a token's first frame. For a token whose two frames
+are closer than `canonical_interval_s` the teacher's second frame then lies
+after everything the token shows, and the student is also taught to foretell.
+
+**What it does.** With `last` the pair is (the frame `canonical_interval_s`
+before the token's last frame, the token's last frame). No canonical target
+shows anything after its token. (The anchor on reference clips is as it was:
+the frozen copy is given the tokens the student is, later ones too.) The clip and its times are drawn from the same
+random stream: a free clip starts `canonical step - pair` frames later, so the
+teacher is given the same two frames of the video as with `first`, and the
+student the end of them in place of the start. Reference clips are 2.1's own
+frames.
+
+- Refused with `interval_p_clock` or `interval_p_reverse`, and without
+  `loss.canonical_targets`.
+- `scripts/check_timed_loader.py` compares the canonical frame with the
+  token's first frame in place of its second, where the two are 0.25 s apart.
+- `realvideo` and `clocksign` (R1, R2, S1 to S3) ask which pair AHEAD of a
+  token's first frame a feature describes. They are not made for this arm:
+  `scripts/overnight_continuation.sh` leaves them out for it, and
+  `scripts/count_frames_in_clip.py` refuses it. `run pointtrack` is to be given
+  `--anchor last`.
+
+**Arm.** `w17-warm-canonical-past` is `w14` with this one change. It is run as
+`w14` was: 30 epochs, continued to 60 and then to 90, each time from the last
+`latest.pth.tar` in a new folder as in 9.17 (`EVAL_PROTOCOL.md` §11,
+2026-12-29, has the predictions and the rule).

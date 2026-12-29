@@ -5898,6 +5898,33 @@ refuses them. Tried on LeVJEPA's own attention code in float32, float16 and bflo
 **Perception Test is held back** until this is decided, so that every model of the paper is read at the one opening. Nothing has been run on it: the job
 was waiting. If D13 goes on, its two seeds are added to the seven encoders, with 157 asked of it as of D11.
 
+### 2026-12-29: `w17`, `w14` with a teacher that sees nothing of what comes; predictions and rule before any run
+
+**Why.** The pair that the frozen encoder is given for a token of `w14` begins at the token's first frame. V-JEPA 2.1 was trained on such pairs, so it was taken over
+as it was (`CANONICAL_TARGETS_DESIGN.md`), and what follows from it was seen only when prediction was measured (§11a, 2026-12-28): for a token whose frames are
+k < 6 frames apart, the teacher's second frame comes 6 - k frames after all that the student is shown there. So `w14` was also taught to foretell, and its lead in prediction cannot be put down
+to speed. It is the fault that D13 mends for LeVJEPA.
+
+**What is changed** (`data.canonical_anchor: last`, README §9.18). The pair ENDS at the token's last frame: (0.25 s before it, it). Nothing else. From the same draws the teacher
+is given the same pair of frames of the video as for `w14`, and the student the end of it in place of the start. Clips at the original frame rate and still clips are as they were, and so is
+the anchor on the former, where the frozen copy sees all that the student sees of the clip.
+
+**The run.** Seed 239. As `w14` was made: 30 epochs, then the same weights on to 60 and to 90 (27,000 updates in three legs; every start draws anew). One seed, as `w14` at epoch 90 is.
+
+**This goes beyond what was said for D13 and D14** ("after it no other"). That sentence was on LeVJEPA; `w17` is for V-JEPA 2.1 and was decided by the project owner on 2026-12-29, with
+every result of `w14` known. One run, no setting tried twice.
+
+**What is expected** (RoboTAP every 12th frame, pairs that end at the label, as in the paper; `w14` in brackets).
+- **196.** Share, the mean of its sizes over probes at 2, 4 and 6: 0.25 or less. (7 in 10. `w14` 0.14.)
+- **197.** DAVIS, the same number: under that of `w14` (0.38) by 0.10 or more. (5 in 10. Why `w14` goes too far there is not known.)
+- **198.** Skill, `one`, at gaps of 1 and of 2: under `w14` (0.310 and 0.318) by 0.03 or more at both. (7 in 10. A part of its lead was foretelling.)
+- **199.** Skill, `one`, mean over gaps of 1, 2 and 6: over V-JEPA 2.1 whose predictor is told the gap (0.202). (5 in 10.)
+- **200.** Tracking on DAVIS, F0: 67.9 or more, within 1.0 of V-JEPA 2.1. (8 in 10. `w14` 68.5.)
+
+**The rule.** 196 and 200 both hold: `w17` takes the place of `w14` in every figure and table of the paper, whatever 197, 198 and 199 say, and those are given as they come out. Either fails: `w14` stays, with
+what its teacher saw said where its results are, and `w17` is given beside it. In both cases the paper says that a version came before, what its teacher saw, and what it scored. Stopped at epoch 30 only if the
+share is over 0.50 there or tracking under 66.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)

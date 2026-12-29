@@ -517,6 +517,117 @@ class TestSignedSpacing(unittest.TestCase):
         self.assertTrue(torch.equal(told[0], torch.tensor([[0.0, 0.25]]).repeat(8, 1)))
 
 
+PAST = dict(CANONICAL, canonical_anchor="last")
+
+
+class TestThePairThatEndsAtTheToken(unittest.TestCase):
+    """`data.canonical_anchor: last` (arm w17): no target shows anything after
+    the last frame its token sees."""
+
+    @staticmethod
+    def _of(settings, n=1500, n_video=400, fps=24.0, seed=0):
+        rng = np.random.default_rng(seed)
+        out = []
+        for _ in range(n):
+            indices, times, kind, target = intervals.draw_clip(n_video, fps, 16, 2, settings, rng)
+            out.append((indices, times, kind, intervals.canonical_indices(indices, fps, 2, settings, step=target)))
+        return out
+
+    def test_no_target_shows_what_comes_after_its_token(self):
+        ahead = 0
+        for fps, step in ((24.0, 6), (30.0, 8), (12.0, 3), (25.0, 6)):
+            for indices, _, _, extra in self._of(PAST, fps=fps):
+                last = indices[1::2]
+                np.testing.assert_array_equal(last - extra, step)  # before it, by the canonical interval
+                self.assertGreaterEqual(int(extra.min()), 0)
+                self.assertLess(int(indices.max()), 400)
+            free = [clip for clip in self._of(CANONICAL, fps=fps) if clip[2] == "free"]
+            ahead += sum(int((extra > indices[1::2]).any()) for indices, _, _, extra in free)
+        self.assertGreater(ahead, 1000)  # as w14 was trained, most free clips had such a target
+
+    def test_from_the_same_draws_the_teacher_sees_the_same_pair_and_the_student_its_end(self):
+        kinds = set()
+        for (a, at, akind, aextra), (b, bt, bkind, bextra) in zip(self._of(CANONICAL), self._of(PAST)):
+            self.assertEqual(akind, bkind)
+            np.testing.assert_array_equal(at, bt)  # the times the student is told
+            if akind == "free":
+                np.testing.assert_array_equal(bextra, a[::2])  # (first, canonical) of the one ...
+                np.testing.assert_array_equal(b[1::2], aextra)  # ... is (canonical, last) of the other
+            kinds.add(akind)
+        self.assertEqual(kinds, {"reference", "static", "free"})
+
+    def test_reference_clips_are_2_1_s_own(self):
+        for fps in (24.0, 30.0):
+            for indices, times, kind, extra in self._of(PAST, fps=fps):
+                if kind == "reference":
+                    window = 16 * (int(np.ceil(fps)) // 4)
+                    native = intervals.reference_indices(400, 16, window // 16, end=window)
+                    np.testing.assert_array_equal(indices - indices[0], native - native[0])
+
+    def test_a_short_video_is_never_overrun(self):
+        kinds, short = set(), 0
+        for n_video in range(20, 140):
+            rng = np.random.default_rng(n_video)
+            for fps in (24.0, 30.0):
+                for _ in range(20):
+                    try:
+                        frames, _, kind = intervals.read_clip(_Reader(n_video, fps), 16, 2, PAST, rng)
+                    except intervals.ClipTooShort as why:
+                        self.assertIn("too few for a reference clip", str(why))  # never a frame outside the video
+                        short += 1
+                        continue
+                    self.assertEqual(len(frames), 24)
+                    kinds.add(kind)
+        self.assertEqual(kinds, {"reference", "static", "free"})
+        self.assertGreater(short, 0)
+
+    def test_read_clip_decodes_the_frame_before(self):
+        rng = np.random.default_rng(3)
+        for _ in range(100):
+            frames, times, kind = intervals.read_clip(_Reader(200), 16, 2, PAST, rng)
+            number = frames[:, 0, 0, 0].astype(int)
+            np.testing.assert_array_equal(number[16:], number[1:16:2] - 6)
+        with self.assertRaisesRegex(intervals.ClipTooShort, "before the video's start"):
+            real = intervals.draw_clip
+            self.addCleanup(setattr, intervals, "draw_clip", real)
+            intervals.draw_clip = lambda *a: (np.arange(16), np.arange(16) / 24, "free", 6)
+            intervals.read_clip(_Reader(200), 16, 2, PAST, rng)
+
+    def test_the_teacher_s_pair_is_the_frame_before_and_the_token_s_last(self):
+        clip, extra = _clip_and_extra()
+        instant = torch.zeros(2, 4, dtype=torch.bool)
+        instant[1, 2] = True
+        pairs = canonical.canonical_pairs(clip, extra, 2, instant, anchor="last")
+        for b in range(2):
+            for k in range(4):
+                last = clip[b, :, 2 * k + 1]
+                self.assertTrue(torch.equal(pairs[4 * b + k][:, 1], last))
+                self.assertTrue(torch.equal(pairs[4 * b + k][:, 0], last if (b, k) == (1, 2) else extra[b, :, k]))
+        with self.assertRaisesRegex(ValueError, "anchor must be"):
+            canonical.canonical_pairs(clip, extra, 2, anchor="middle")
+        encoder = _tiny_encoder()
+        (features,) = canonical.canonical_features(encoder, [clip], [extra], 2, anchor="last")
+        (alone,) = encoder([torch.stack([extra[1, :, 2], clip[1, :, 5]], dim=1)[None]], training_mode=True)
+        self.assertTrue(torch.allclose(features[1, 8:12], alone[0], atol=1e-5))
+        blank = clip.clone()
+        blank[:, :, ::2] = 0.0  # the first frames of the tokens have no part in it
+        (same,) = canonical.canonical_features(encoder, [blank], [extra], 2, anchor="last")
+        self.assertTrue(torch.equal(same, features))
+
+    def test_what_is_refused(self):
+        cfg = {"interval_sampling": "varied", "fps": 4}
+        resolve = intervals.resolve_interval_settings
+        self.assertEqual(resolve(cfg, canonical=True)["canonical_anchor"], "first")
+        self.assertEqual(resolve(dict(cfg, canonical_anchor="last"), canonical=True)["canonical_anchor"], "last")
+        for wrong, message in (
+            (dict(canonical_anchor="end"), "must be one of"),
+            (dict(canonical_anchor="last", interval_p_clock=0.5), "not combined"),
+            (dict(canonical_anchor="last", interval_p_reverse=0.5), "not combined"),
+        ):
+            with self.assertRaisesRegex(ValueError, message):
+                resolve(dict(cfg, **wrong), canonical=True)
+
+
 class TestReadClip(unittest.TestCase):
     def test_the_canonical_frames_follow_the_clip(self):
         for seed in range(20):

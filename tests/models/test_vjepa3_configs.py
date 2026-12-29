@@ -83,6 +83,7 @@ V3_OTHER_DEFAULTS = {
     ("data", "interval_p_clock"): 0.0,
     ("data", "interval_clock_max"): 2.0,
     ("data", "interval_p_reverse"): 0.0,
+    ("data", "canonical_anchor"): "first",
 }
 
 # Keys that exist in V-JEPA 2.1 and that the time-focused arms move: override

@@ -299,7 +299,7 @@ def main(args, resume_preempt=False):
         raise ValueError(f"loss.canonical_instant must be true or false, got {canonical_instant!r}")
     if canonical_instant and not canonical_targets:
         raise ValueError("loss.canonical_instant needs loss.canonical_targets: true")
-    canonical_interval_s = None
+    canonical_interval_s, canonical_anchor = None, "first"
     if canonical_encoder_weight < 0:
         raise ValueError(
             f"loss.canonical_encoder_weight must be >= 0, got {canonical_encoder_weight}"
@@ -323,6 +323,11 @@ def main(args, resume_preempt=False):
             raise ValueError("loss.canonical_targets needs: " + "; ".join(problems))
         interval_settings = resolve_interval_settings(cfgs_data, canonical=True)
         canonical_interval_s = interval_settings["canonical_s"]
+        #    canonical_anchor "last": the pair ends at the token's last frame,
+        #    and shows nothing that comes after it.
+        canonical_anchor = interval_settings["canonical_anchor"]
+    elif interval_settings is not None and interval_settings["canonical_anchor"] != "first":
+        raise ValueError("data.canonical_anchor 'last' needs loss.canonical_targets")
     # -- V-JEPA 3: clock rescaling (app/vjepa_3/intervals.py) changes which
     #    frame is a token's target according to the time the clip reports.
     #    A model that is not given the times could not know which.
@@ -1061,6 +1066,7 @@ def main(args, resume_preempt=False):
                                     if canonical_instant
                                     else None
                                 ),
+                                anchor=canonical_anchor,
                             )
                         else:
                             h = target_encoder(

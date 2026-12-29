@@ -38,6 +38,11 @@ after its token's first frame.  The frame choice leaves room for them, and a
 video too short for that is refused (`ClipTooShort`), so no clip without a
 valid canonical pair is ever produced.
 
+`data.canonical_anchor`: "first", the canonical pair begins at a token's first
+frame, so that for a token shorter than the canonical interval it shows frames
+after the last one the token sees; "last", it ends at the token's last frame,
+and a canonical target holds nothing of what comes (arm w17).
+
 `data.interval_p_clock` (clock rescaling; needs canonical targets and a model
 that takes frame times; PROGRESS.md 5.3).  Frames of a scene filmed with
 intervals D are also frames of the scene c times slower filmed with intervals
@@ -84,6 +89,7 @@ import math
 import numpy as np
 
 SAMPLING_MODES = ("none", "reference", "varied")
+CANONICAL_ANCHORS = ("first", "last")  # the frame of a token its canonical pair shares: its first, or its last
 KINDS = ("reference", "static", "free", "reversed")
 
 
@@ -112,6 +118,7 @@ def resolve_interval_settings(cfgs_data, canonical=False):
         "max_spacing_s": float(cfgs_data.get("interval_max_spacing_s", 0.5)),
         "reference_fps": cfgs_data.get("fps"),
         "canonical_s": float(cfgs_data.get("canonical_interval_s", 0.25)) if canonical else None,
+        "canonical_anchor": cfgs_data.get("canonical_anchor", "first") or "first",
         "p_clock": float(cfgs_data.get("interval_p_clock", 0.0) or 0.0),
         "clock_max": cfgs_data.get("interval_clock_max", 2.0),
         "p_reverse": float(cfgs_data.get("interval_p_reverse", 0.0) or 0.0),
@@ -129,6 +136,11 @@ def resolve_interval_settings(cfgs_data, canonical=False):
         raise ValueError("data.interval_p_reverse and data.interval_p_clock are not combined")
     if canonical and settings["canonical_s"] <= 0:
         raise ValueError("data.canonical_interval_s must be > 0")
+    anchor = settings["canonical_anchor"]
+    if anchor not in CANONICAL_ANCHORS:
+        raise ValueError(f"data.canonical_anchor must be one of {CANONICAL_ANCHORS}, got {anchor!r}")
+    if anchor == "last" and (settings["p_clock"] > 0 or settings["p_reverse"] > 0):
+        raise ValueError("data.canonical_anchor 'last' is not combined with interval_p_clock / interval_p_reverse")
     if settings["reference_fps"] is None:
         raise ValueError("interval sampling needs data.fps, the frame rate of the reference clips")
     if min(settings["p_reference"], settings["p_static_pair"]) < 0 or (
@@ -214,15 +226,30 @@ def draw_clip(n_video, fps, fpc, tubelet_size, settings, rng):
     token's first frame to its canonical frame (0 without canonical frames).
     That is `canonical_step` unless the clip's clock was rescaled; the times
     returned are then the real ones times `canonical_step` over this
-    number."""
+    number.
+
+    With `canonical_anchor` "last" the canonical frame lies that many frames
+    BEFORE a token's last frame.  Nothing else changes: from the same random
+    stream the canonical pairs of a free clip are the same frames of the
+    video, and the token shows the end of its pair in place of the start."""
     n_tokens = fpc // tubelet_size
     reference_step = max(1, math.ceil(fps) // int(settings["reference_fps"]))
     canonical = canonical_step(fps, settings)
     target = canonical
     backward = False
+    past = bool(canonical) and settings.get("canonical_anchor", "first") == "last"
 
     def reference():
         n_usable = n_video
+        if past:
+            # the first token's last frame lies this far into 2.1's window
+            clip_len = int(fpc * reference_step)
+            lead = max(0, canonical - (tubelet_size - 1) * clip_len // (fpc - 1))
+            if n_video - lead <= clip_len:
+                raise ClipTooShort(
+                    f"{n_video} frames: too few for a reference clip and its canonical frames"
+                )
+            return lead + reference_indices(n_video - lead, fpc, reference_step, rng=rng), "reference"
         if canonical:
             # 2.1 puts the last token's first frame this far into its window
             clip_len = int(fpc * reference_step)
@@ -278,6 +305,8 @@ def draw_clip(n_video, fps, fpc, tubelet_size, settings, rng):
             token = log_uniform_int(lowest, min(longest, fits), rng)
             span = (n_tokens - 1) * token + reach
             start = int(rng.integers(0, n_video - span))
+            if past:  # the room `reach` keeps after the clip goes before it
+                start += reach - within
             indices = strided_indices(start, n_tokens, tubelet_size, pair, token)
             kind = "static" if pair == 0 else "free"
             if backward:
@@ -292,8 +321,12 @@ def canonical_indices(indices, fps, tubelet_size, settings, step=None):
     """Frame numbers of the canonical frames of a clip: one per token, `step`
     frames after the token's first frame (`canonical_step` unless the clip's
     clock was rescaled: `draw_clip`).  "After" is in the video as filmed, also
-    for a clip shown backward, whose tokens' first frames are their latest."""
-    return indices[::tubelet_size] + (canonical_step(fps, settings) if step is None else step)
+    for a clip shown backward, whose tokens' first frames are their latest.
+    With `canonical_anchor` "last": `step` frames before the token's last."""
+    step = canonical_step(fps, settings) if step is None else step
+    if settings.get("canonical_anchor", "first") == "last":
+        return indices[tubelet_size - 1 :: tubelet_size] - step
+    return indices[::tubelet_size] + step
 
 
 def read_clip(reader, fpc, tubelet_size, settings, rng):
@@ -312,6 +345,8 @@ def read_clip(reader, fpc, tubelet_size, settings, rng):
         extra = canonical_indices(indices, fps, tubelet_size, settings, step=target)
         if extra.max() > n_video - 1:
             raise ClipTooShort(f"canonical frame {int(extra.max())} is past the video's end")
+        if extra.min() < 0:
+            raise ClipTooShort(f"canonical frame {int(extra.min())} is before the video's start")
         wanted = np.concatenate([indices, extra])
     unique, inverse = np.unique(wanted, return_inverse=True)
     frames = reader.get_batch(unique.tolist()).asnumpy()[inverse]

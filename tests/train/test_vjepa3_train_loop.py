@@ -773,6 +773,56 @@ class TestClockRescaling(_CanonicalRuns, TrainLoopCase):
         self.assertEqual(again["epoch"], 1)
 
 
+class TestThePairThatEndsAtTheToken(_CanonicalRuns, TrainLoopCase):
+    """`data.canonical_anchor: last` through the real loop (arm w17)."""
+
+    W14 = dict(_CanonicalRuns.BOTH, canonical_instant=True, anchor_weight=1.0)
+
+    def _teacher_s_pairs(self):
+        """What the frozen encoder is given at every step: (clip, canonical frames, pairs)."""
+        import app.vjepa_3.train as train
+
+        seen, real = [], train.canonical_features
+
+        def watch(encoder, clips, extras, *args, **kwargs):
+            def look(pairs, **more):
+                seen.append((clips[0].clone(), extras[0].clone(), pairs[0].clone(), more["frame_times"][0].clone()))
+                return encoder(pairs, **more)
+
+            return real(look, clips, extras, *args, **kwargs)
+
+        train.canonical_features = watch
+        self.addCleanup(setattr, train, "canonical_features", real)
+        return seen
+
+    def test_the_teacher_is_shown_nothing_after_the_token(self):
+        for name, data, shared, place in (
+            ("w17", dict(self.VARIED, canonical_anchor="last"), 1, 1),
+            ("w14", self.VARIED, 0, 0),
+        ):
+            seen = self._teacher_s_pairs()
+            run = self._run(name, data=data, model=self.TIMED, loss=self.W14, ipe=4)
+            self.assertEqual((run["steps"], len(seen)), (4, 4))
+            moving = 0
+            for clip, extra, pairs, times in seen:
+                own = clip[:, :, shared::2].transpose(1, 2).flatten(0, 1)  # the token's last frame, or its first
+                other = extra.transpose(1, 2).flatten(0, 1)
+                real = times[:, 1] > 0
+                moving += int(real.sum())
+                self.assertTrue(torch.equal(pairs[:, :, place], own))
+                self.assertTrue(torch.equal(pairs[real][:, :, 1 - place], other[real]))
+                self.assertTrue(torch.allclose(times[real][:, 1], torch.tensor(0.25)))
+            self.assertGreater(moving, 0)
+            for row in self._log(name):
+                self.assertTrue(0.0 < float(row["loss_pred"]) < 10.0)
+
+    def test_it_needs_canonical_targets(self):
+        with self.assertRaisesRegex(ValueError, "canonical_anchor 'last' needs"):
+            run_train(
+                self.cfg("refused", epochs=1, ipe=1, data=dict(self.VARIED, canonical_anchor="last"), model=self.TIMED)
+            )
+
+
 class TestSignedSpacing(_CanonicalRuns, TrainLoopCase):
     """`data.interval_p_reverse` through the real loop (arm w16), and the way
     it is run: as the continuation of a finished run under more epochs."""

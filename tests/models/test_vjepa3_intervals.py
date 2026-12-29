@@ -78,7 +78,8 @@ class TestSettings(unittest.TestCase):
     def test_values_and_checks(self):
         settings = intervals.resolve_interval_settings({"interval_sampling": "varied", "fps": 4})
         # canonical_s: no canonical frames unless the run asks (test_vjepa3_canonical.py)
-        self.assertEqual(settings, dict(SETTINGS, canonical_s=None, p_clock=0.0, clock_max=2.0, p_reverse=0.0))
+        off = dict(canonical_s=None, canonical_anchor="first", p_clock=0.0, clock_max=2.0, p_reverse=0.0)
+        self.assertEqual(settings, dict(SETTINGS, **off))
         signed = intervals.resolve_interval_settings(
             {"interval_sampling": "varied", "fps": 4, "interval_p_reverse": 0.5}
         )

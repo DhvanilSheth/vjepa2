@@ -129,6 +129,20 @@ class TestCheckTimedLoader(unittest.TestCase):
         # 2.1's frames are 6 or 7 apart: 5 of every clip's 8 tokens are at 0.25 s
         self.assertIn("40 of 40", text)
 
+    def test_the_pair_that_ends_at_the_token_is_compared_with_its_first_frame(self):
+        code, text = self._run("w17-warm-canonical-past", batches=4)
+        self.assertEqual(code, 0, text)
+        self.assertIn("the token's own first frame", text)
+        summary = next(line for line in text.splitlines() if line.startswith("tokens whose"))
+        compared, equal, _ = (int(part.split()[-1]) for part in summary.split(";"))
+        self.assertGreater(compared, 0)
+        self.assertEqual(equal, compared)
+        real = intervals.canonical_indices  # frames that lie ahead, as for w14
+        self.addCleanup(setattr, intervals, "canonical_indices", real)
+        intervals.canonical_indices = lambda indices, fps, tubelet, settings, step=None: indices[::tubelet] + step
+        code, text = self._run("w17-warm-canonical-past", batches=4)
+        self.assertEqual(code, 1, text)
+
     def test_frames_that_do_not_line_up_are_reported(self):
         real = data.split_canonical
 

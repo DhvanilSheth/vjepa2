@@ -48,6 +48,17 @@ its one frame fed twice, the feature that scores 68.9.  Tokens with a real
 interval keep the canonical pair.  Interval 0 then means "this instant" and a
 real interval "this motion, in fixed units".
 
+Which side the pair lies on (`data.canonical_anchor`).  The pair above begins
+at the token's first frame.  For a token whose own two frames are closer than
+the canonical interval its second frame comes after everything the token
+shows, so the student is also taught to say what comes.  With "last" the pair is
+
+    ( x(t_k' - canonical interval),  x(t_k') ),   t_k' the token's last frame,
+
+and that target holds nothing from after it (arm w17).  The anchor on
+reference clips (anchor.py) is another matter: there the frozen copy is given
+all the tokens the student is given, later ones too, as for every arm.
+
 Off by default (`loss.canonical_targets: false`): nothing here is built.
 """
 
@@ -67,16 +78,22 @@ def instant_tokens(frame_times, tubelet_size):
     return token_timing(frame_times, tubelet_size)[1] == 0
 
 
-def canonical_pairs(clip, extra, tubelet_size, instant=None):
+def canonical_pairs(clip, extra, tubelet_size, instant=None, anchor="first"):
     """Every token's canonical pair as a clip of two frames.
 
     clip: [B, C, T, H, W], the student's frames.  extra: [B, C, T / tubelet,
     H, W], the canonical frame of every token.  instant: bool [B, T /
     tubelet] from `instant_tokens`; a token marked there gets its first frame
-    twice in place of the canonical pair.  Returns [B * T / tubelet, C, 2, H,
-    W]: clip b's tokens in order, then clip b + 1's.
+    twice in place of the canonical pair.  anchor: "first", the pair is (the
+    token's first frame, canonical frame); "last", (canonical frame, the
+    token's last frame), which shows nothing after what the token shows.
+    Returns [B * T / tubelet, C, 2, H, W]: clip b's tokens in order, then clip
+    b + 1's.
     """
-    first = clip[:, :, ::tubelet_size]  # the first frame of every token
+    if anchor not in ("first", "last"):
+        raise ValueError(f"anchor must be 'first' or 'last', got {anchor!r}")
+    # the frame of every token that its pair shares
+    first = clip[:, :, ::tubelet_size] if anchor == "first" else clip[:, :, tubelet_size - 1 :: tubelet_size]
     if first.shape != extra.shape:
         raise ValueError(
             f"expected one canonical frame per token: clip {tuple(clip.shape)}, "
@@ -89,12 +106,13 @@ def canonical_pairs(clip, extra, tubelet_size, instant=None):
                 f"flags {tuple(instant.shape)}, tubelet {tubelet_size}"
             )
         extra = torch.where(instant[:, None, :, None, None], first, extra)
-    pairs = torch.stack([first, extra], dim=3)  # [B, C, n, 2, H, W]
+    pairs = [first, extra] if anchor == "first" else [extra, first]
+    pairs = torch.stack(pairs, dim=3)  # [B, C, n, 2, H, W]
     b, c, n, _, h, w = pairs.shape
     return pairs.permute(0, 2, 1, 3, 4, 5).reshape(b * n, c, 2, h, w)
 
 
-def canonical_features(encoder, clips, extras, tubelet_size, interval_s=None, instant=None):
+def canonical_features(encoder, clips, extras, tubelet_size, interval_s=None, instant=None, anchor="first"):
     """The frozen encoder's features of every token's canonical pair, in the
     student's token order.
 
@@ -107,13 +125,14 @@ def canonical_features(encoder, clips, extras, tubelet_size, interval_s=None, in
         computes what the released model computes.
     instant: [clip group] bool tensors as in `canonical_pairs`, or None.  An
         instant token's pair is one frame twice, with interval 0.
+    anchor: as in `canonical_pairs`.
 
     Returns [clip group] tensors [B, T / tubelet * h * w, D'], D' whatever the
     encoder returns in training mode (all four output levels).  No gradient.
     """
     if instant is None:
         instant = [None] * len(clips)
-    pairs = [canonical_pairs(c, e, tubelet_size, i) for c, e, i in zip(clips, extras, instant)]
+    pairs = [canonical_pairs(c, e, tubelet_size, i, anchor) for c, e, i in zip(clips, extras, instant)]
     times = None
     if interval_s is not None:
         times = []
