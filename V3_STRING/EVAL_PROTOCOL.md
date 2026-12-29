@@ -5846,6 +5846,39 @@ read by `course` on the released model and D11, seed 0, also queued and not read
 - **188.** Direction, points of 8 px or more: D11 off by 3 degrees or more over the released model at 6 frames. (5 in 10.)
 What is said is the table, step by step; a step is named as the cause only where the skill falls by 0.03 or more at it.
 
+### 2026-12-29: a teacher that sees nothing of what comes (D13), and Perception Test held back for it; written before any run
+
+**Why.** A second review the user brought. Its main charge holds: with the gap known, LeVJEPA whose predictor is told it has more skill than D11
+(0.33 against 0.26 on uneven clips), so D11 costs what it was to give; and `w14`, which does not lose so, was taught to look ahead. The model
+between the two was never made: targets from the released model, frozen, whose frames END where the student's end.
+
+**Its other charges, checked.** (1) LeVJEPA is told the time at its input alone and its rotary position still counts frames: true (`timed.py`), and named there as
+the one way tried. (2) In D11 motion can be made small in the raw tokens and large again by the map: true, and why its size is logged (`motion.py`). It
+is not what made it small: at 9,000 updates motion was at 0.65 of its first size in D11 and at 0.65 and 0.64 in D10, which asks no agreement of raw tokens. (3) The
+encoder's rate is a tenth of the head's: true. (4) That a very short last gap defeats somebody who is told it: not so here. Told the last gap, the
+released model has its best skill, 0.35, where that gap is one frame.
+
+**D13** (`stage_d.ARMS`). The encoder is shown D11's drawn views (2 to 8 frames, uneven, times told). Its raw tokens of the last frame s are to be those
+that the released model gives s at the end of the two frames (s - 1/8 s, s): 3 frames at 24 a second, the whole number nearest to its own step of 1/7.5 s. "looks" and "moving" as in D11. No agreement of its own views, no
+prediction, no difference, no regulariser, and no map: what is asked is asked of the tokens that are tested. With no head to train first, the released
+weights are trained from the first update (`--freeze 0 --ramp 0`), where D11 waits 900; found by an outside review of the code, as three smaller faults were,
+all mended before any run: D12 listed "moving", which weighs nothing in it, and it is taken out there; D13 without "looks" lost its teacher; and the folders of both
+said that they left out what they never had.
+
+**The trial.** Seed 0, the schedule of 9,000 updates stopped at 3,000. Then the common test (pairs, and the end of clips of 4; RoboTAP and DAVIS) and
+`pointtrack-future` (RoboTAP, pairs).
+- **189.** RoboTAP, alone, share, mean over 2, 4 and 6: 0.40 or less. (5 in 10. The clock reaches the model at its input alone.)
+- **190.** Skill, `one`, at the gap fitted at (4): 0.28 or more. (6 in 10. Released 0.32, D11 0.24.)
+- **191.** DAVIS, alone, sensitivity, mean over 2, 4 and 6: within 0.05 of the released model's 0.63. (6 in 10. D11 0.52.)
+- **192.** No share under -0.20 on DAVIS, alone: it does not go too far as `w14` does. (7 in 10.)
+
+**The rule.** 189 and 190 both hold: two seeds are run to 9,000 and scored as D11 was, and D13 is the paper's model for LeVJEPA; D11 stays in the paper as
+the version without a teacher, with what it costs. Either fails: D11 stays as it is, the trial is given in the appendix with its numbers, and no other new
+model is made for this paper. In no case is a weight or a setting of D13 changed and tried again.
+
+**Perception Test is held back** until this is decided, so that every model of the paper is read at the one opening. Nothing has been run on it: the job
+was waiting. If D13 goes on, its two seeds are added to the seven encoders, with 157 asked of it as of D11.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -9961,6 +9994,20 @@ gives both numbers; and Perception Test, on which nothing was settled, weighs mo
 
 **By how far a point goes** (probe of 6, alone): the answer changes by 1.8 and 1.9 times over gaps of 1 to 6 for points of 8 to 16 px and
 by 2.0 and 2.0 for 16 to 32 (D10 1.6 and 1.8; a speed 1, a distance 6). At the end of 4 frames 1.6 to 1.9.
+
+### The 40 videos against the other 225, every encoder, 2026-12-29 (server, `r60-review.log`, saved rows; RoboTAP)
+
+Share, mean over the probes at 2, 4 and 6 and over pairs and the end of clips of 4:
+
+| | V-JEPA 2.1 | `w14` | LeVJEPA | D10, seeds 0 and 1 | D11, seeds 0 and 1 |
+|---|---|---|---|---|---|
+| the 40 | 0.88 | -0.06 | 0.88 | 0.29, 0.30 | 0.24, 0.23 |
+| the others | 0.91 | -0.11 | 0.98 | 0.27, 0.34 | 0.34, 0.36 |
+| others less the 40 | +0.04 | -0.05 | +0.10 | -0.02, +0.04 | +0.10, +0.14 |
+
+- **179: FAILED.** D11's difference (0.12) is over LeVJEPA's (0.10) by 0.03, where 0.05 was asked. By the rule: the 40 are an easier part.
+- **Two things the rule does not see.** D10 has no such difference (0.01), so it is not so for every encoder, and that our choices for D11
+  lean to those videos is not excluded. And 0.10 is a tenth of LeVJEPA's share and 0.12 a third of D11's. The paper says both.
 
 ## 12. Order and cost
 

@@ -75,10 +75,21 @@ ARMS (`ARMS`)
       look as they did to the released model; patches that change count more.
       With all five left out it is D10, to the last bit.
   D12 D11 with nothing that asks the two views to agree: no rate term, and
-      of the changes neither "tokens" nor "covers".  The encoder is still told
+      of the changes "gaps" and "looks" alone.  The encoder is still told
       the times, and what is foretold is still a horizon in seconds with the
       predictor told nothing of the gap: is that enough by itself?  A4 of
       stage A in the rendered world.  To be set beside D11 without covers.
+  D13 a frozen teacher that sees nothing of what comes.  The encoder is shown
+      D11's drawn views (2 to 8 frames, uneven gaps, times told) and its raw
+      tokens of the anchor frame are to be those the released model, frozen,
+      gives that frame at the end of the two frames (s - r, s), r its own
+      frame step.  A distance over a time that is always the same is a speed,
+      as in `w14`; but there the teacher's second frame could lie after the
+      student's last, and here both end at s.  "looks" and "moving" as in
+      D11; no agreement, prediction, difference or regulariser, and the map
+      and the predictor of the head are not used.  So there is nothing new to
+      wait for, and the released weights are trained from the first update:
+      --freeze and --ramp are 0 where they are not given.
 
 HOW IT IS TRAINED (as `w14`, the run with a teacher this is set against,
 where that run has a setting)
@@ -153,7 +164,9 @@ ARMS = {
 ARMS["D9"] = dict(ARMS["D1"], difference="horizon")
 ARMS["D10"] = dict(ARMS["D9"], lengths=video.LENGTHS)
 ARMS["D11"] = dict(ARMS["D10"], changes=kept.CHANGES)
-ARMS["D12"] = dict(ARMS["D11"], rate=0.0, changes=tuple(c for c in kept.CHANGES if c not in ("tokens", "covers")))
+ARMS["D12"] = dict(ARMS["D11"], rate=0.0, changes=("gaps", "looks"))  # "moving" weighs agreement, and none is asked
+ARMS["D13"] = dict(timed=True, rate=1.0, prediction=0.0, horizon="seconds", on="patches", lengths=video.LENGTHS,
+                   changes=("gaps", "looks", "moving"), follow=True)  # fmt: skip
 PURPOSE = {
     "D1": "the design: three terms on the patch tokens, the clock given",
     "D5": "baseline: horizon in steps of the input's gap, no clock, no rate term",
@@ -162,6 +175,7 @@ PURPOSE = {
     "D10": "D9 with a drawn view of 2 to 8 frames that ends at the anchor frame",
     "D11": "D10 with agreement in the raw tokens, uneven gaps, covered blocks, looks held, and moving patches first",
     "D12": "D11 without covers and without any agreement of the two views",
+    "D13": "the released model, frozen, as a teacher whose two frames end where the drawn view does",
 }
 DIFFERENCE_WEIGHT = stage_a.DIFFERENCE_WEIGHT  # as stage A: the weight of the prediction term
 READ_PAIRS = (2, 4, 6)  # frames: the readouts whose sensitivity the stop rule reads, as gate B1 does
@@ -215,7 +229,7 @@ def build_head(dim, grid, width, size, patch, setting, small=False):
         head.difference_encoder = toy.DifferenceEncoder(size, patch, dim=inner[0], heads=inner[1], width=width)
         head.difference_predictor = toy.Predictor(width, grid, dim=inner[0], heads=inner[1], width_out=width)
     changes = setting.get("changes") or ()
-    if set(changes) & {"tokens", "covers", "looks"}:
+    if setting.get("follow") or set(changes) & {"tokens", "covers", "looks"}:
         head.register_buffer("spread", torch.ones(dim))  # of every number of a raw token, set before any training
     return head
 
@@ -324,6 +338,8 @@ def _parts_with_changes(encoder, head, batch, tokens_per_frame, setting, seed, w
 
     still: the batch is of still clips.  There is nothing to foretell in them: "prediction" and "difference" are not
     asked, and are not among the parts."""
+    if setting.get("follow"):
+        return _parts_followed(encoder, head, batch, tokens_per_frame, setting, still, original)
     changes, grid = setting["changes"], round(tokens_per_frame**0.5)
     drawn, drawn_times, reference, reference_times, later = video.views(batch)
     weight = stage_a.REGULARISER_PER_FRAME * (weighed_as or len(drawn))
@@ -393,6 +409,44 @@ def _parts_with_changes(encoder, head, batch, tokens_per_frame, setting, seed, w
         parts["looks"] = sum(kept.apart(own, then) for own, then in parts_of_it) / len(parts_of_it)
     elif "looks" in changes and still:
         parts["looks"] = kept.apart(own_drawn, own_reference.detach())
+    return parts
+
+
+def _parts_followed(encoder, head, batch, tokens_per_frame, setting, still, original):
+    """The terms of an arm that follows a frozen teacher (D13), under the names the loop and `total_of` know: "rate",
+    the raw tokens of the anchor frame at the end of the drawn view against those `original` gives it at the end of the
+    reference view; "looks", a single later frame against `original`'s.  "prediction" and "regulariser" are nothing.
+    still: every frame is the anchor frame, for both."""
+    if original is None:
+        raise ValueError("an arm that follows a teacher needs the released model: --looks released")
+    drawn, drawn_times, reference, _, later = video.views(batch)
+    if still:
+        drawn, reference, later = kept.stood_still(drawn, reference, later)
+
+    def last(tokens, n_frames):
+        if tokens.ndim != 3 or tokens.shape[1] != n_frames * tokens_per_frame:
+            raise ValueError(f"{n_frames} frames gave {tuple(tokens.shape)}: expected {tokens_per_frame} a frame")
+        return tokens[:, -tokens_per_frame:].float() / head.spread
+
+    own = last(tokens_of(encoder, drawn, drawn_times), drawn.shape[2])
+    once = last(tokens_of(encoder, later), 1)
+    with torch.no_grad():
+        theirs, theirs_once = (
+            last(original.model(pixel_values=clip).last_hidden_state[:, original.n_summary_tokens :], clip.shape[2])
+            for clip in (reference, later)
+        )
+    counts = kept.by_change(reference, encoder.patch_size) if "moving" in setting["changes"] and not still else None
+    shared, rest = rate_in_two_parts(own, theirs)
+    parts = {
+        "rate": kept.apart(own, theirs, counts), "regulariser": own.sum() * 0.0,
+        "rate_frame_mean": shared, "rate_rest": rest,
+    }  # fmt: skip
+    if counts is not None:
+        parts["rate_plain"] = kept.apart(own.detach(), theirs)
+    if not still:
+        parts["prediction"] = own.sum() * 0.0
+    if "looks" in setting["changes"]:
+        parts["looks"] = kept.apart(once, theirs_once)
     return parts
 
 
@@ -505,7 +559,7 @@ def folder_tag(args, setting, lengths):
     own = tuple(setting.get("lengths", (2,)))
     tag = "" if tuple(lengths) == own else "-len" + "-".join(str(length) for length in lengths)
     if "changes" in setting:
-        left_out = [one for one in kept.CHANGES if one not in setting["changes"]]
+        left_out = [one for one in ARMS[args.arm]["changes"] if one not in setting["changes"]]
         tag += "-without-" + "-".join(left_out) if left_out else ""
         tag += "-ownlooks" if "looks" in setting["changes"] and args.looks == "own" else ""
     return tag + ("-warm" if args.start_from else "")
@@ -1185,8 +1239,12 @@ def run(argv, log, read, held):
         raise SystemExit(f"--lengths {list(lengths)}: each two frames or more, and none twice")
     args.lengths = list(lengths)
     # a run begun from saved weights has nothing to wait for: its head is trained and its terms are all in
-    args.freeze = (0 if args.start_from else FREEZE) if args.freeze is None else args.freeze
-    args.ramp = (0 if args.start_from else RAMP) if args.ramp is None else args.ramp
+    # and an arm that follows a teacher has no head to train first and begins at its teacher
+    at_once = args.start_from or setting.get("follow")
+    args.freeze = (0 if at_once else FREEZE) if args.freeze is None else args.freeze
+    args.ramp = (0 if at_once else RAMP) if args.ramp is None else args.ramp
+    if setting.get("follow") and args.looks != "released":
+        raise SystemExit(f"--looks {args.looks}: arm {args.arm} follows the released model")
     if args.freeze < 0 or args.ramp < 0:
         raise SystemExit(f"--freeze {args.freeze} --ramp {args.ramp}: 0 or more")
     if lengths != (2,) and setting["on"] != "patches":
@@ -1213,7 +1271,7 @@ def run(argv, log, read, held):
         log(f"  changes: {', '.join(changes) or 'none: this is D10'}{held_to}")
     encoder, dim, name = build_encoder(args, setting, device, log)
     original = None
-    if "looks" in changes and args.looks == "released":  # before anything is read into the encoder
+    if setting.get("follow") or "looks" in changes and args.looks == "released":  # before anything is read into it
         original = copy.deepcopy(encoder).eval().requires_grad_(False)
     grid = args.size // encoder.patch_size
     head = build_head(dim, grid, args.width, args.size, encoder.patch_size, setting, small=args.toy).to(device)

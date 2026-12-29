@@ -360,12 +360,13 @@ class TheRunOfIt(unittest.TestCase):
         d12 = stage_d.setting_of(SimpleNamespace(arm="D12", without=None))
         d11 = stage_d.setting_of(SimpleNamespace(arm="D11", without=["tokens", "covers"]))
         encoder, head, batch, original = made(d12, awake=True)
-        self.assertEqual({**d12, "rate": 1.0}, d11)
-        self.assertEqual(d12["changes"], ("gaps", "looks", "moving"))
+        self.assertEqual({**d12, "rate": 1.0, "changes": (*d12["changes"], "moving")}, d11)
+        self.assertEqual(d12["changes"], ("gaps", "looks"))
         ours, its = (loss(setting, encoder, head, batch, original) for setting in (d12, d11))
-        self.assertGreater(float(its["rate"]), 0.01)
-        for name in its:
-            self.assertTrue(torch.equal(ours[name], its[name]), name)  # the term is still read, for the log
+        self.assertGreater(float(its["rate"].detach()), 0.01)
+        for name in set(ours) - {"rate"}:
+            self.assertTrue(torch.equal(ours[name], its[name]), name)
+        self.assertAlmostEqual(float(ours["rate"].detach()), float(its["rate_plain"]), places=5)  # read, for the log
         for update in (0, 5, 5000):
             less = stage_d.total_of(its, d11, update, 1000) - stage_d.total_of(ours, d12, update, 1000)
             self.assertAlmostEqual(float(less), terms.ramp(update, 1000) * float(its["rate"]), places=4)
@@ -374,9 +375,82 @@ class TheRunOfIt(unittest.TestCase):
         self.assertEqual(float(only), 0.0)
         with tempfile.TemporaryDirectory() as folder:
             report, lines, path = self.go(folder, "D12")
-            self.assertEqual(path.parent.name, "toy-D12-seed0-without-tokens-covers")
+            self.assertEqual(path.parent.name, "toy-D12-seed0")
         self.assertNotIn("tokens", report["loss"][-1])
         self.assertIn("without any agreement", " ".join(lines))
+
+    def test_d13_follows_the_released_model_and_sees_nothing_of_what_comes(self):
+        d13 = stage_d.setting_of(SimpleNamespace(arm="D13", without=None))
+        self.assertEqual(d13["changes"], ("gaps", "looks", "moving"))
+        self.assertNotIn("difference", d13)
+        for still in (False, True):
+            encoder, head, batch, original = made(d13, awake=True)
+            parts = loss(d13, encoder, head, batch, original, still=still)
+            drawn, times, reference, _, later = video.views(batch)
+            if still:
+                drawn, reference, later = kept.stood_still(drawn, reference, later)
+            own = encoder(drawn, times)[:, -64:] / head.spread
+            wanted = original(reference, torch.zeros(6, 2))[:, -64:] / head.spread  # its clock was never trained
+            weight = None if still else kept.by_change(reference, 8)
+            self.assertAlmostEqual(float(parts["rate"].detach()), float(kept.apart(own, wanted, weight)), places=4)
+            self.assertGreater(float(parts["rate"].detach()), 0.01)
+            once, theirs = (one(later, torch.zeros(6, 1)) / head.spread for one in (encoder, original))
+            alike = kept.apart(once, theirs)
+            self.assertAlmostEqual(float(parts["looks"].detach()), float(alike), places=4)
+            self.assertEqual("prediction" in parts, not still)
+            total = stage_d.total_of(parts, d13, 5000, 1000)
+            both = float(parts["rate"].detach()) + kept.LOOKS_WEIGHT * float(parts["looks"].detach())
+            self.assertAlmostEqual(float(total.detach()), both, places=4)
+            total.backward()
+            self.assertTrue(all(p.grad is None for p in original.parameters()))
+            self.assertTrue(all(p.grad is None or not p.grad.any() for p in head.parameters()))
+            self.assertGreater(float(encoder.gap.net[-1].weight.grad.abs().max()), 0)
+        # what comes after the anchor frame is asked of single pictures alone
+        encoder, head, batch, original = made(d13, awake=True)
+        before = loss(d13, encoder, head, batch, original)
+        batch["frames"][:, -1] = torch.randn_like(batch["frames"][:, -1])
+        after = loss(d13, encoder, head, batch, original)
+        self.assertEqual(float(before["rate"].detach()), float(after["rate"].detach()))
+        self.assertNotEqual(float(before["looks"].detach()), float(after["looks"].detach()))
+        with self.assertRaisesRegex(ValueError, "needs the released model"):
+            loss(d13, encoder, head, batch, None)
+
+    def test_d13_asks_nothing_of_the_released_model_shown_its_own_frame_step(self):
+        d13 = stage_d.setting_of(SimpleNamespace(arm="D13", without=None))
+        encoder, head, batch, original = made(d13, length=2, uneven=False)
+        batch["frames"][:, 0] = batch["frames"][:, 1]  # the drawn view is the reference view
+        parts = loss(d13, encoder, head, batch, original)
+        self.assertLess(float(parts["rate"].detach()), 1e-10)
+        self.assertLess(float(parts["looks"].detach()), 1e-10)
+
+    def test_how_d13_is_begun_and_what_it_refuses(self):
+        begun, real = [], stage_d.train
+
+        def train(args, *more, **how):
+            begun.append((args.freeze, args.ramp))
+            return real(args, *more, **how)
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(stage_d, "train", train):
+            for arm, name in (("D13", "a"), ("D12", "b")):
+                argv = arguments(str(Path(folder) / name), arm, steps=4, save_every=2, keep_every=2, log_every=2)
+                at = [i for i, one in enumerate(argv) if one in ("--freeze", "--ramp")]
+                argv = [one for i, one in enumerate(argv) if i not in at and i - 1 not in at]
+                stage_d.main(argv, log=lambda line: None, read=lambda path, update: reading(0.8))
+            _, _, path = self.go(str(Path(folder) / "c"), "D13", "--without", "looks")
+            self.assertEqual(path.parent.name, "toy-D13-seed0-without-looks")
+            with self.assertRaisesRegex(SystemExit, "follows the released model"):
+                self.go(str(Path(folder) / "d"), "D13", "--looks", "own")
+        self.assertEqual(begun[:2], [(0, 0), (stage_d.FREEZE, stage_d.RAMP)])
+
+    def test_a_run_of_d13(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report, lines, path = self.go(folder, "D13")
+            self.assertEqual(path.parent.name, "toy-D13-seed0")
+            first = torch.load(path.with_name("weights_000005.pt"), weights_only=True)["encoder"]
+            last = torch.load(path, weights_only=True)["encoder"]
+        self.assertTrue(any(not torch.equal(first[key], last[key]) for key in first if key.startswith("model.")))
+        self.assertNotIn("difference", report["loss"][-1])
+        self.assertIn("frozen, as a teacher", " ".join(lines))
 
     def test_a_run_and_what_it_says(self):
         shown, real = [], stage_d.loss_parts
