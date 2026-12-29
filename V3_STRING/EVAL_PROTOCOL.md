@@ -5876,6 +5876,25 @@ said that they left out what they never had.
 the version without a teacher, with what it costs. Either fails: D11 stays as it is, the trial is given in the appendix with its numbers, and no other new
 model is made for this paper. In no case is a weight or a setting of D13 changed and tried again.
 
+**Added on 2026-12-29 at 16:00, while D13 trains and before any score of it: direction is made part of the rule.** D11 was found to have lost direction, and neither 189 nor 190 looks for it
+by itself.
+- **193.** RoboTAP, pairs, points of 8 px or more, direction off by (median): 12.0 degrees or less at 6 frames, and 18.0 or less at 1. (5 in 10. LeVJEPA 9.7 and 16.0, D10 12.7 and 17.0, D11 15.3 and 22.2.)
+D13 goes on only if 189, 190 **and** 193 hold.
+
+**What its loss rewards, tried on made-up tokens.** Give the encoder the right answer, let the two views differ a little as real ones do, and make the motion part of its tokens smaller or turn it. D11's
+agreement of raw tokens falls the whole way to nothing as motion goes to nothing, and asks nothing for a turn that both views share. D13's loss is 3.8 times as high with no motion and 8 times with the wrong
+direction; it is lowest at 0.8 of the size, since a square error pays for caution where the answer is not certain. So what blurred D11 is not in it; that it is sharp on real video is what the trial is to say.
+
+**What it does not mend:** the time still comes in at the input alone, as in every LeVJEPA arm, while its attention goes on counting frames. `w14` has the seconds in the rotary position as well. It had the same learning
+rate for its encoder (2e-5) and was at a share of -0.17 to -0.01 after 9,000 updates, where D9 to D11 stop at about 0.33: so it is this, and not the rate or the number of updates, that is named as the next thing. If D13 does
+not pass in full, one more arm is run, once (D14): D13 with the seconds in LeVJEPA's rotary position along time too, and nothing else changed. The same trial, the same three lines. After it no other.
+
+**D14, built while D13 trains** (`timed.py`, `rotary`; no score of D13 seen). In every attention layer of LeVJEPA the number of the frame is replaced by the seconds to the last frame over 1/8 s, the step of the teacher's
+two frames, so that at that step it is the released model to the last bit, and at any other it is not from the start. The start of a run is checked at that step. Weights saved say that they go by seconds; code that does not know it
+refuses them. Tried on LeVJEPA's own attention code in float32, float16 and bfloat16.
+- **194.** RoboTAP, pairs: the share of D14 (mean over 2, 4 and 6) nearer to 0 than that of D13 by 0.05 or more. (6 in 10.)
+- **195.** D14 holds 189, 190 and 193. (4 in 10.)
+
 **Perception Test is held back** until this is decided, so that every model of the paper is read at the one opening. Nothing has been run on it: the job
 was waiting. If D13 goes on, its two seeds are added to the seven encoders, with 157 asked of it as of D11.
 
@@ -10008,6 +10027,62 @@ Share, mean over the probes at 2, 4 and 6 and over pairs and the end of clips of
 - **179: FAILED.** D11's difference (0.12) is over LeVJEPA's (0.10) by 0.03, where 0.05 was asked. By the rule: the 40 are an easier part.
 - **Two things the rule does not see.** D10 has no such difference (0.01), so it is not so for every encoder, and that our choices for D11
   lean to those videos is not excluded. And 0.10 is a tenth of LeVJEPA's share and 0.12 a third of D11's. The paper says both.
+
+### One probe for all gaps, and where the skill is lost, first part, 2026-12-29 (server, `r60-review.log`, `r49-eval.log`; RoboTAP, every 12th frame, pairs that end at the label)
+
+Error in octaves, mean over gaps of 1, 2, 4 and 6 (interval over videos); the share at 2, 4 and 6 beside it:
+
+| | pairs, not told | pairs, told | uneven clips of 4, not told | told the last gap | share on uneven clips |
+|---|---|---|---|---|---|
+| V-JEPA 2.1 | 0.705 [0.684, 0.726] | 0.593 [0.574, 0.611] | not yet | not yet | |
+| `w14` | 0.579 [0.558, 0.598] | 0.570 | not yet | not yet | |
+| LeVJEPA | 0.668 [0.647, 0.687] | 0.547 [0.527, 0.566] | 0.562 [0.544, 0.578] | 0.496 [0.478, 0.512] | 0.59, 0.76, 0.87 |
+| D11 seed 0 | 0.595 [0.574, 0.616] | 0.589 | 0.527 [0.508, 0.546] | 0.526 | 0.12, 0.19, 0.21 |
+| D11 seed 1 | 0.594 [0.573, 0.615] | 0.587 | 0.524 [0.505, 0.544] | 0.523 | 0.12, 0.19, 0.21 |
+
+- **180: met on both seeds**, with room: 0.21 at the most where 0.45 was allowed. Uneven clips are where D11's share is lowest.
+- **181: met on both:** 0.035 and 0.038 under LeVJEPA, not told either.
+- **182: FAILED:** 0.031 and 0.028 over LeVJEPA told the last gap, where 0.02 was allowed. By the rule: on uneven clips too, telling the probe the last gap is better,
+  and D11 gives no advantage there but that the user need not know the times.
+- `w14` not told is under V-JEPA 2.1 told by 0.014, the intervals over each other. On the older pairs that start at the label it was 0.60 against 0.61.
+
+**Skill at prediction, D10 seed 0** (seed 1 and D5, D9 not in):
+
+| | gap of 1 | 2 | 4 (fitted) | 6 | drawn | drawn, told |
+|---|---|---|---|---|---|---|
+| LeVJEPA | 0.123 | 0.243 | 0.319 | 0.230 | 0.226 | 0.321 |
+| D10 seed 0 | 0.228 | 0.285 | 0.285 | 0.235 | 0.256 | 0.305 |
+| D11, mean of seeds | 0.204 | 0.247 | 0.240 | 0.202 | 0.220 | 0.252 |
+
+- **187 fails on this seed:** D10 is 0.046 over D11 at a gap of 4, where 0.03 was allowed. So a good part of the skill goes at D11's own changes (looks held, agreement of raw
+  tokens, longer uneven gaps), and not at the agreement that D10 has too. I had named agreement as the first suspect.
+- *Not predicted:* D10 not told is over LeVJEPA not told at 1, 2, 6 and drawn, and told it is 0.016 under LeVJEPA told.
+
+### Direction and looks of D11, D10 at prediction, 2026-12-29 (server, `r52-pictures.log`, `r49-eval.log`, both ended)
+
+**Direction read off by, median degrees**, points of 8 px or more of the 3,000 drawn, gaps of 1, 2, 4, 6:
+
+| | V-JEPA 2.1 | `w14` | LeVJEPA | D11 seed 0 |
+|---|---|---|---|---|
+| RoboTAP | 28, 24, 20, 19 | 19, 17, 14, 14 | 18, 14, 11, 11 | 26, 21, 17, 16 |
+| DAVIS | 44, 40, 35, 35 | 29, 26, 23, 26 | 26, 24, 22, 21 | 51, 51, 50, 46 |
+
+- **188: met.** D11 is off by 5 degrees more than LeVJEPA at 6 frames on RoboTAP ([15, 17] against [10, 11]) and by 25 more on DAVIS ([39, 56]
+  against [17, 25]). **So what D11 lost is which way things go**, and neither the share nor the sensitivity sees that: both are of the length alone.
+- **187: FAILED, both seeds.** D10 has 0.285 and 0.288 at a gap of 4, 0.047 over D11 (0.03 allowed); drawn, not told, 0.256 and 0.259 against LeVJEPA's 0.226. LeVJEPA to D10
+  costs 0.03 and D10 to D11 0.05. By the rule both steps are named.
+- *Seen in the pictures, no prediction:* the still tokens of D11 tell things apart far more clearly than LeVJEPA's (first three directions, 512 px; made alike for both). It goes with
+  its tracking, 61.5 against 57.7. Better at things, worse at which way they go.
+- Hidden test, D11 without covers at 3,000: margins 0.005 to 0.015, as the released model.
+
+**Direction, step by step** (`r64-direction.log`; every point of 8 px or more, 28,109 of RoboTAP; saved tokens; degrees at gaps of 1, 2, 4, 6):
+
+| LeVJEPA | D10 seed 0 | D10 seed 1 | D11 seed 0 | D11 seed 1 |
+|---|---|---|---|---|
+| 16.0, 12.2, 10.0, 9.7 | 17.2, 14.3, 12.9, 12.8 | 16.8, 13.5, 12.4, 12.5 | 22.4, 18.1, 16.0, 15.2 | 22.0, 18.1, 16.0, 15.4 |
+
+At a gap of 6 it goes in two like steps, 3.0 to D10 and 2.7 more to D11; at 1 frame nearly all of it goes at D11 (1.0 and 5.2). The intervals of the three are apart at 2, 4 and 6.
+D5 and D9 are not in yet. Direction is read for every model from here on, beside the share and the sensitivity.
 
 ## 12. Order and cost
 

@@ -90,6 +90,9 @@ ARMS (`ARMS`)
       and the predictor of the head are not used.  So there is nothing new to
       wait for, and the released weights are trained from the first update:
       --freeze and --ramp are 0 where they are not given.
+  D14 D13, and the seconds in the rotary position along time of every
+      attention layer as well (`timed.py`): D13 is told them at the input
+      alone, while its attention goes on counting frames.  Nothing else.
 
 HOW IT IS TRAINED (as `w14`, the run with a teacher this is set against,
 where that run has a setting)
@@ -167,6 +170,7 @@ ARMS["D11"] = dict(ARMS["D10"], changes=kept.CHANGES)
 ARMS["D12"] = dict(ARMS["D11"], rate=0.0, changes=("gaps", "looks"))  # "moving" weighs agreement, and none is asked
 ARMS["D13"] = dict(timed=True, rate=1.0, prediction=0.0, horizon="seconds", on="patches", lengths=video.LENGTHS,
                    changes=("gaps", "looks", "moving"), follow=True)  # fmt: skip
+ARMS["D14"] = dict(ARMS["D13"], rotary=True)
 PURPOSE = {
     "D1": "the design: three terms on the patch tokens, the clock given",
     "D5": "baseline: horizon in steps of the input's gap, no clock, no rate term",
@@ -176,6 +180,7 @@ PURPOSE = {
     "D11": "D10 with agreement in the raw tokens, uneven gaps, covered blocks, looks held, and moving patches first",
     "D12": "D11 without covers and without any agreement of the two views",
     "D13": "the released model, frozen, as a teacher whose two frames end where the drawn view does",
+    "D14": "D13 with the seconds in the rotary position of every attention layer as well",
 }
 DIFFERENCE_WEIGHT = stage_a.DIFFERENCE_WEIGHT  # as stage A: the weight of the prediction term
 READ_PAIRS = (2, 4, 6)  # frames: the readouts whose sensitivity the stop rule reads, as gate B1 does
@@ -503,9 +508,12 @@ def rates(update, args):
 
 def starts_as_released(encoder, batch, device):
     """Largest difference, on one batch, between what the encoder gives when
-    told the times and what the released model gives.  0 before training."""
+    told the times and what the released model gives.  0 before training (of one with seconds in its attention: told
+    the times of frames at the released model's own step)."""
     drawn, drawn_times, _, _, _ = video.views(batch)
     drawn, drawn_times = drawn.to(device), drawn_times.to(device)
+    if getattr(encoder, "rotary", False):  # it goes by seconds from the start: as the released one at its own step
+        drawn_times = torch.arange(drawn.shape[2], device=device)[None].expand(len(drawn), -1) * timed.FRAME_S
     was = encoder.training
     encoder.eval()
     with torch.no_grad():
@@ -1118,7 +1126,8 @@ def train(
 def build_encoder(args, setting, device, log):
     """(encoder, token width, name) for the arm."""
     if args.toy:
-        model, dim, patch, name = timed.SmallReleased(dim=64, patch=8), 64, 8, "toy"
+        model = timed.SmallReleased(dim=64, patch=8, rotary=setting.get("rotary", False))
+        dim, patch, name = 64, 8, "toy"
     else:
         from evals.video_tracking_frozen.external import load_levjepa  # runs the model's own code: see that file
 
@@ -1129,7 +1138,8 @@ def build_encoder(args, setting, device, log):
         dim, name = int(model.config.embed_dim), os.path.basename(os.path.normpath(args.levjepa))
     if args.size % patch:
         raise SystemExit(f"--size {args.size} is not a whole number of patches of {patch} px")
-    encoder = timed.TimedPatchTokens(model, dim, patch, timed=setting["timed"]).to(device)
+    rotary = setting.get("rotary", False)
+    encoder = timed.TimedPatchTokens(model, dim, patch, timed=setting["timed"], rotary=rotary).to(device)
     weights = sum(p.numel() for p in encoder.parameters())
     log(
         f"{name}: {weights / 1e6:.1f} M weights, tokens of {dim} numbers, patches of {patch} px, "

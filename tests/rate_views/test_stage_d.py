@@ -11,6 +11,7 @@ back into the evaluations.  The released model is stood in for by a small
 one laid out the same way."""
 
 import argparse
+import copy
 import fcntl
 import gc
 import json
@@ -381,9 +382,9 @@ class OneUpdate(unittest.TestCase):
         self.assertEqual(differs("D8"), {"prediction": 0.0, "on": "summary"})
         self.assertEqual(differs("D9"), {"difference": "horizon"})
         self.assertEqual(differs("D10"), {"difference": "horizon", "lengths": (2, 3, 4, 6, 8)})
-        self.assertEqual(sorted(stage_d.ARMS), ["D1", "D10", "D11", "D12", "D13", "D5", "D8", "D9"])
+        self.assertEqual(sorted(stage_d.ARMS), ["D1", "D10", "D11", "D12", "D13", "D14", "D5", "D8", "D9"])
         self.assertEqual([arm for arm, setting in stage_d.ARMS.items() if "lengths" in setting],
-                         ["D10", "D11", "D12", "D13"])
+                         ["D10", "D11", "D12", "D13", "D14"])
         self.assertEqual({k: v for k, v in stage_d.ARMS["D11"].items() if k != "changes"}, stage_d.ARMS["D10"])
         self.assertEqual(stage_d.DIFFERENCE_WEIGHT, stage_a.DIFFERENCE_WEIGHT)
 
@@ -627,6 +628,55 @@ class OneUpdate(unittest.TestCase):
         wake(encoder)
         self.assertGreater(stage_d.starts_as_released(encoder, batch, torch.device("cpu")), 1e-3)
         self.assertEqual(stage_d.starts_as_released(parts_of("D5")[0], batch, torch.device("cpu")), 0.0)
+
+
+class SecondsInTheAttention(unittest.TestCase):
+    def made(self, rotary=True, depth=2):
+        torch.manual_seed(0)
+        model = timed.SmallReleased(dim=64, patch=8, depth=depth, rotary=True)
+        return timed.TimedPatchTokens(model, 64, 8, rotary=rotary).eval()
+
+    @torch.no_grad()
+    def test_the_model_s_own_step_gives_the_model_s_own_tokens(self):
+        encoder, plain, clip = self.made(), self.made(rotary=False), torch.randn(3, 3, 5, 32, 32)
+        own = torch.arange(5)[None].expand(3, -1) * timed.FRAME_S
+        released = plain.model(pixel_values=clip).last_hidden_state[:, 1:]
+        for start in (0.0, 2.0, -0.5):
+            self.assertTrue(torch.equal(encoder(clip, own + start), released))
+        self.assertTrue(torch.equal(encoder(clip[:, :, :1]), plain(clip[:, :, :1])))  # one frame has no gap
+        self.assertTrue(torch.equal(encoder.model(pixel_values=clip).last_hidden_state[:, 1:], released))  # not told
+
+    @torch.no_grad()
+    def test_other_times_turn_time_and_nothing_else(self):
+        encoder, clip = self.made(depth=1), torch.randn(2, 3, 4, 32, 32)
+        layer, seen = encoder.model.encoder.blocks[0].attn, []
+        own = type(layer).__mro__[1]
+        turn = own._apply_rope
+        with mock.patch.object(own, "_apply_rope", lambda s, q, k, p: seen.append(p) or turn(s, q, k, p)):
+            times = torch.tensor([[-0.5, -0.25, -1 / 24, 0.0], [-0.375, -0.25, -0.125, 0.0]])
+            encoder(clip, times)
+        along, row, column = seen[0]
+        self.assertEqual(tuple(along.shape), (2, 4 * 16))
+        torch.testing.assert_close(along[0, ::16], torch.tensor([-1.0, 1.0, 3 - 1 / 3, 3.0]))
+        self.assertTrue(torch.equal(along[1, ::16], torch.arange(4.0)))
+        self.assertTrue(torch.equal(row, torch.arange(16).repeat(4) // 4))
+        self.assertTrue(torch.equal(column, torch.arange(16).repeat(4) % 4))
+        self.assertIsNone(layer.seconds)  # and forgotten after
+
+    def test_a_frozen_copy_is_not_told_the_times_of_the_one_it_was_made_from(self):
+        encoder = self.made()
+        frozen = copy.deepcopy(encoder)
+        encoder._tell_layers(torch.zeros(1, 32))
+        self.assertTrue(all(one.attn.seconds is None for one in frozen.model.encoder.blocks))
+        self.assertFalse(any(one.attn.seconds is None for one in encoder.model.encoder.blocks))
+
+    def test_what_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "0 rotary layers"):
+            timed.TimedPatchTokens(timed.SmallReleased(dim=64, patch=8), 64, 8, rotary=True)
+        encoder = self.made()
+        with self.assertRaises(ValueError):
+            encoder._tell_layers(torch.zeros(1, 7))
+            encoder.model(pixel_values=torch.randn(1, 3, 2, 32, 32))
 
 
 def arguments(folder, arm="D1", **more):

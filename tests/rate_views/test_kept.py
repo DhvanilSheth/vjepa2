@@ -18,7 +18,8 @@ from unittest import mock
 import numpy as np
 import torch
 
-from app.rate_views import kept, stage_d, terms, video
+from app.rate_views import kept, stage_d, terms, timed, video
+from evals.video_tracking_frozen import external
 from tests.rate_views.test_stage_d import arguments, generator, reading, small, wake
 
 D11 = stage_d.ARMS["D11"]
@@ -441,6 +442,25 @@ class TheRunOfIt(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "follows the released model"):
                 self.go(str(Path(folder) / "d"), "D13", "--looks", "own")
         self.assertEqual(begun[:2], [(0, 0), (stage_d.FREEZE, stage_d.RAMP)])
+
+    def test_d14_is_d13_and_its_attention_goes_by_seconds(self):
+        self.assertEqual(stage_d.ARMS["D14"], {**stage_d.ARMS["D13"], "rotary": True})
+        with tempfile.TemporaryDirectory() as folder:
+            report, lines, path = self.go(folder, "D14")
+            self.assertEqual(path.parent.name, "toy-D14-seed0")
+            saved = torch.load(path, weights_only=True)["encoder"]
+            _, _, other = self.go(folder, "D13")
+            self.assertNotIn("frame_s", torch.load(other, weights_only=True)["encoder"])
+            model = timed.SmallReleased(dim=64, patch=8, rotary=True)
+            back = external.with_trained_weights(model, 64, 8, str(path)).eval()  # as every evaluation loads it
+            self.assertTrue(back.rotary)
+            self.assertAlmostEqual(float(saved["frame_s"]), 0.125)
+            with self.assertRaisesRegex(RuntimeError, "frame_s"):  # code that knows nothing of it does not score it
+                timed.TimedPatchTokens(timed.SmallReleased(dim=64, patch=8, rotary=True), 64, 8).load_state_dict(saved)
+        clip, near = torch.randn(2, 3, 2, 32, 32, generator=generator(1)), torch.tensor([[0.0, 1 / 24]] * 2)
+        with torch.no_grad():
+            self.assertFalse(torch.equal(back(clip, near), back(clip, 3 * near)))
+        self.assertIn("0.00e+00 at most before training", " ".join(lines))
 
     def test_a_run_of_d13(self):
         with tempfile.TemporaryDirectory() as folder:

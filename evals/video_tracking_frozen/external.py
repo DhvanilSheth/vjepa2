@@ -115,7 +115,8 @@ def with_trained_weights(model, dim, patch_size, weights):
     from app.rate_views.timed import TimedPatchTokens  # not needed to score a released model
 
     saved = torch.load(weights, map_location="cpu", weights_only=True)
-    encoder = TimedPatchTokens(model, dim, patch_size, timed=bool(saved["timed"]))
+    rotary = "frame_s" in saved["encoder"]  # an arm whose attention goes by seconds saves what counts as a frame
+    encoder = TimedPatchTokens(model, dim, patch_size, timed=bool(saved["timed"]), rotary=rotary)
     encoder.load_state_dict(saved["encoder"])
     return encoder
 
