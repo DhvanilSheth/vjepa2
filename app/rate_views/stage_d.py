@@ -93,6 +93,21 @@ ARMS (`ARMS`)
   D14 D13, and the seconds in the rotary position along time of every
       attention layer as well (`timed.py`): D13 is told them at the input
       alone, while its attention goes on counting frames.  Nothing else.
+  D16 the time between frames as one more way a view of a moment can differ,
+      by LeVJEPA's own means alone: one live model, a gradient through every
+      view, and the regulariser against collapse.  No teacher, no copy, no
+      fixed weights, no stopped gradient.  A drawn view that ends at s, at
+      uneven gaps, and the clear one of two frames at the model's own step
+      (`more_views`: several drawn ones, `video.MORE_VIEWS`; tried in a
+      made-up world, where one did as well and leaves room for twice as many
+      videos).  Every drawn view agrees with the clear one, after the map and in the raw tokens, and
+      every view, the clear one too, foretells the later frame and the change
+      to it, by the same predictors told the same seconds: in D10 the drawn
+      view alone did, and in D11 raw tokens agreed that nothing held.  One
+      batch in six is of still clips, which have to be the same at every gap.
+      Moving patches first, as in D11.  The parts of D15 in every layer, and
+      the released weights are trained beside them from the first update, at
+      a quarter of the rate of the other arms.
   D15 one model held to itself: no second network, but its own released
       weights are its reference, as D13's copy of them is.  They are never
       trained.  Beside every linear layer of its blocks is a small part that
@@ -187,6 +202,12 @@ ARMS["D14"] = dict(ARMS["D13"], rotary=True)
 # trained parts are nothing.  The values are those D13's copy would give: it is not called free of a teacher.  Its
 # released weights are never trained, so single pictures need nothing to hold them.
 ARMS["D15"] = dict(ARMS["D13"], follow="itself", in_layers=32, changes=("gaps", "moving"))
+# D16 is D10 and what D11 and D13 taught, by LeVJEPA's own means alone: one live model, a gradient through every view,
+# and the regulariser against collapse.  No teacher, no copy, no fixed weights, no stopped gradient.  Nor a wait before
+# the released weights are trained: until then the clear view, where the time parts are nothing, is a fixed answer.
+ARMS["D16"] = dict(ARMS["D10"], changes=("tokens", "gaps", "moving"), more_views=False, all_foretell=True,
+                   still_clips=True, in_layers=32, encoder_lr_scale=0.025, freeze=0,
+                   tokens_at_once=True)  # fmt: skip
 PURPOSE = {
     "D1": "the design: three terms on the patch tokens, the clock given",
     "D5": "baseline: horizon in steps of the input's gap, no clock, no rate term",
@@ -199,11 +220,14 @@ PURPOSE = {
     "D14": "D13 with the seconds in the rotary position of every attention layer as well",
     "D15": "one model held to itself: small parts in every layer that go by the time and are nothing at its own "
     "step, trained so that any gaps give what that step gives; the released weights are not trained",
+    "D16": "the time between frames as one more way a view can differ: a drawn view of a moment and a clear one, both "
+    "of one live model, agree and foretell, time in every layer; no teacher and no stopped gradient",
 }
 DIFFERENCE_WEIGHT = stage_a.DIFFERENCE_WEIGHT  # as stage A: the weight of the prediction term
 READ_PAIRS = (2, 4, 6)  # frames: the readouts whose sensitivity the stop rule reads, as gate B1 does
 # updates the released weights wait, and the rate term comes in over, in a run from the released model
 FREEZE, RAMP = 900, 1000
+ENCODER_LR_SCALE = 0.1  # rate of the released weights as a share of the new parts', where an arm says none
 CONTINUE = "continue.pt"  # what a run that was cut off goes on from
 # settings a run may go on with changed
 FREE_TO_DIFFER = ("workers", "resume", "overwrite", "folder", "pause_at", "davis", "track_every")
@@ -235,6 +259,12 @@ def rate_in_two_parts(at_drawn, at_reference):
     apart = (at_drawn - at_reference).detach().float()
     shared = apart.mean(dim=1, keepdim=True)
     return shared.square().mean(), (apart - shared).square().mean()
+
+
+def mean_of(terms_of_views):
+    """The mean over views; of one view, its own value to the last bit."""
+    its = list(terms_of_views)
+    return its[0] if len(its) == 1 else sum(its) / len(its)
 
 
 def build_head(dim, grid, width, size, patch, setting, small=False):
@@ -366,8 +396,10 @@ def _parts_with_changes(encoder, head, batch, tokens_per_frame, setting, seed, w
     changes, grid = setting["changes"], round(tokens_per_frame**0.5)
     drawn, drawn_times, reference, reference_times, later = video.views(batch)
     weight = stage_a.REGULARISER_PER_FRAME * (weighed_as or len(drawn))
+    beside = video.more_views(batch)  # D16: further drawn views of the same moment, each at gaps of its own
     if still:
         drawn, reference, later = kept.stood_still(drawn, reference, later)
+        beside = [(drawn, times) for _, times in beside]
     shown, covered = drawn, None
     if "covers" in changes and not still:
         covered, begins = kept.covers(drawn_times, grid, seed)
@@ -384,7 +416,12 @@ def _parts_with_changes(encoder, head, batch, tokens_per_frame, setting, seed, w
         return tokens[:, -tokens_per_frame:]  # those of the anchor frame, the last of both views
 
     raw_drawn, raw_reference, raw_later = raw(shown, drawn_times), raw(reference, reference_times), raw(later)
+    raw_beside = []
+    if beside:
+        clips, its_times = (torch.cat(both) for both in zip(*beside))
+        raw_beside = list(raw(clips, its_times).chunk(len(beside)))
     at_drawn, at_reference, target = (head.map(tokens) for tokens in (raw_drawn, raw_reference, raw_later))
+    at_beside = [head.map(tokens) for tokens in raw_beside]
     counts = kept.by_change(reference, encoder.patch_size) if "moving" in changes and not still else None
     agrees = at_drawn
     if covered is not None:
@@ -392,11 +429,13 @@ def _parts_with_changes(encoder, head, batch, tokens_per_frame, setting, seed, w
         counts = (torch.ones_like(away, dtype=torch.float32) if counts is None else counts) * ~away
         agrees = torch.where(away[:, :, None], at_reference, at_drawn)
     shared, rest = rate_in_two_parts(agrees, at_reference)
-    three = (at_drawn, at_reference, target)
-    regulariser = sum(terms.token_regulariser(view.float(), seed + 100 * i) for i, view in enumerate(three))
+    every = (at_drawn, at_reference, target, *at_beside)
+    # directions of their own for each: from the fourth on beyond the 300 that the difference term's are drawn with
+    seeds = [seed + 100 * i + (1000 if i > 2 else 0) for i in range(len(every))]
+    regulariser = sum(terms.token_regulariser(view.float(), its) for view, its in zip(every, seeds))
     parts = {
-        "rate": kept.apart(at_drawn.float(), at_reference.float(), counts),
-        "regulariser": weight * regulariser / 3,
+        "rate": mean_of(kept.apart(one.float(), at_reference.float(), counts) for one in (at_drawn, *at_beside)),
+        "regulariser": weight * regulariser / len(every),
         "rate_frame_mean": shared,
         "rate_rest": rest,
     }
@@ -407,17 +446,23 @@ def _parts_with_changes(encoder, head, batch, tokens_per_frame, setting, seed, w
         # nothing is foretold for a covered patch: these predictors see all patches, and would do the carrying of what
         # is behind the block themselves, to be thrown away with it
         clear = None if covered is None else (~covered).flatten(1).float()
-        parts["prediction"] = kept.apart(head.predictor(at_drawn, batch["told"]), target, clear)
+        # all_foretell (D16): the clear view foretells too, and every other, by the same predictors, so that what each
+        # holds of the motion is of use to it and not only to be agreed with
+        views = (at_drawn, at_reference, *at_beside) if setting.get("all_foretell") else (at_drawn,)
+        parts["prediction"] = mean_of(kept.apart(head.predictor(one, batch["told"]), target, clear) for one in views)
         # the pixels of the anchor frame as it was, whatever of it was covered
         changed = head.difference_encoder(reference[:, :, -1], later[:, :, 0])
-        parts["difference"] = kept.apart(head.difference_predictor(at_drawn, batch["told"]), changed, clear)
+        parts["difference"] = mean_of(
+            kept.apart(head.difference_predictor(one, batch["told"]), changed, clear) for one in views
+        )
         parts["difference_regulariser"] = weight * terms.token_regulariser(changed.float(), seed + 300)
     if "tokens" in changes or "covers" in changes or "looks" in changes:
         own_drawn, own_reference, own_later = (
             tokens.float() / head.spread for tokens in (raw_drawn, raw_reference, raw_later)
         )
     if "tokens" in changes:
-        parts["tokens"] = kept.apart(own_drawn, own_reference, counts)
+        own = (own_drawn, *(tokens.float() / head.spread for tokens in raw_beside))
+        parts["tokens"] = mean_of(kept.apart(one, own_reference, counts) for one in own)
     if covered is not None and bool(covered.any()):
         where = covered.flatten(1)
         behind = own_reference[where].detach()  # what the clear view shows there is not to come nearer to a guess
@@ -514,7 +559,10 @@ def total_of(parts, setting, update, ramp_updates, freeze=0):
         total = total + DIFFERENCE_WEIGHT * parts["difference"].float() + parts["difference_regulariser"]
     for name, its in (("tokens", kept.TOKENS_WEIGHT), ("fill", kept.FILL_WEIGHT)):
         if name in parts and update >= freeze:
-            total = total + its * terms.ramp(update - freeze, ramp_updates) * parts[name]
+            # tokens_at_once (D16): raw tokens are the released model's from the start, and in the directions that the
+            # map does not see nothing else holds the gaps together
+            at_once = name == "tokens" and setting.get("tokens_at_once")
+            total = total + its * (1.0 if at_once else terms.ramp(update - freeze, ramp_updates)) * parts[name]
     if "looks" in parts:
         total = total + kept.LOOKS_WEIGHT * parts["looks"]
     return total
@@ -527,8 +575,9 @@ def rates(update, args):
     new = learning_rate(update, args.steps, args.lr, int(0.05 * args.steps))
     if update < args.freeze:
         return new, 0.0
+    scale = ENCODER_LR_SCALE if args.encoder_lr_scale is None else args.encoder_lr_scale
     left = max(1, args.steps - args.freeze)
-    return new, learning_rate(update - args.freeze, left, args.lr * args.encoder_lr_scale, int(0.05 * left))
+    return new, learning_rate(update - args.freeze, left, args.lr * scale, int(0.05 * left))
 
 
 def starts_as_released(encoder, batch, device, own_step=True):
@@ -701,6 +750,8 @@ def settings_of(args, device, paths=None):
     said.update(setting=setting, constants=constants(), device=device.type)
     if "changes" in setting:
         said["constants_of_changes"] = kept.constants()
+    if setting.get("more_views"):
+        said["more_views"] = video.MORE_VIEWS
     if paths is not None:
         said["list_of_videos"] = [len(paths), hashlib.sha256("\n".join(paths).encode()).hexdigest()]
     return json.loads(json.dumps(without_nan(said)))  # as it is when read back
@@ -920,7 +971,7 @@ def train(
     tokens_per_frame = grid * grid
     released = timed.released_weights(encoder)
     new = list(head.parameters()) + timed.time_path(encoder)
-    left_alone = bool(setting.get("in_layers"))  # the released weights are never trained
+    left_alone = setting.get("follow") == "itself"  # the released weights are never trained
     optimizer = torch.optim.AdamW(
         [{"params": new, "lr": args.lr}, {"params": released, "lr": 0.0}], weight_decay=args.weight_decay
     )
@@ -1055,7 +1106,7 @@ def train(
         if left_alone:  # they have no gradient and would not move; nor is there a rate for them to move at
             optimizer.param_groups[1]["lr"] = 0.0
         optimizer.zero_grad(set_to_none=True)
-        with_still = "looks" in setting.get("changes", ()) or setting.get("follow") == "itself"
+        with_still = "looks" in setting.get("changes", ()) or left_alone or setting.get("still_clips", False)
         still = with_still and kept.is_still(update, args.seed + update)
         with torch.autocast(device_type=device.type, dtype=dtype, enabled=dtype is not None):
             parts = loss_parts(
@@ -1101,7 +1152,7 @@ def train(
             mean = {key: value / window["#" + key] for key, value in window.items() if key[0] != "#"}
             spent = time.time() - started
             report["loss"].append({"update": done, **mean, "seconds": spent, "seconds_waiting_for_frames": waited})
-            if left_alone:  # it falls where 16 bits did not hold a gradient and the update was passed over
+            if encoder.in_layers is not None:  # it falls where 16 bits held no gradient and the update was passed over
                 report["loss"][-1]["loss_scale"] = scaler.get_scale()
                 log(f"  loss scale {scaler.get_scale():g}")
             no = float("nan")  # a term that none of these updates had
@@ -1180,7 +1231,8 @@ def build_encoder(args, setting, device, log):
     )
     if encoder.in_layers is not None:
         own = sum(p.numel() for p in timed.time_path(encoder))
-        log(f"  {own / 1e6:.1f} M of them are trained, beside {len(encoder.in_layers.up)} layers; the others are not")
+        others = "the others are not" if setting.get("follow") == "itself" else "and so are the others, slowly"
+        log(f"  {own / 1e6:.1f} M of them are trained, beside {len(encoder.in_layers.up)} layers; {others}")
     return encoder, dim, name
 
 
@@ -1228,7 +1280,10 @@ def build_parser():
     parser.add_argument("--batch", type=int, default=16, help="moments per update of two-frame views; fewer of longer")
     parser.add_argument("--size", type=int, default=224, help="pixels a side: LeVJEPA was trained at 224")
     parser.add_argument("--lr", type=float, default=2e-4, help="of the new parts")
-    parser.add_argument("--encoder-lr-scale", type=float, default=0.1, help="released weights: this share of --lr")
+    parser.add_argument(
+        "--encoder-lr-scale", type=float,
+        help=f"released weights: this share of --lr (default: the arm's own, or {ENCODER_LR_SCALE})",
+    )  # fmt: skip
     parser.add_argument(
         "--freeze", type=int,
         help=f"updates before the released weights are trained (default {FREEZE}; 0 with --start-from)",
@@ -1287,7 +1342,13 @@ def run(argv, log, read, held):
     # a run begun from saved weights has nothing to wait for: its head is trained and its terms are all in
     # and an arm that follows a teacher has no head to train first and begins at its teacher
     at_once = args.start_from or setting.get("follow")
-    args.freeze = (0 if at_once else FREEZE) if args.freeze is None else args.freeze
+    if args.encoder_lr_scale is None:
+        args.encoder_lr_scale = setting.get("encoder_lr_scale", ENCODER_LR_SCALE)
+    args.freeze = (0 if at_once else setting.get("freeze", FREEZE)) if args.freeze is None else args.freeze
+    if setting.get("all_foretell") and args.freeze:
+        raise SystemExit(f"--freeze {args.freeze}: every view of {args.arm} learns from the first update")
+    if setting.get("all_foretell") and not args.encoder_lr_scale > 0:
+        raise SystemExit(f"--encoder-lr-scale {args.encoder_lr_scale}: the clear view of {args.arm} would not learn")
     args.ramp = (0 if at_once else RAMP) if args.ramp is None else args.ramp
     if setting.get("follow") and args.looks != "released":
         its = "itself" if setting["follow"] == "itself" else "the released model"
@@ -1306,13 +1367,16 @@ def run(argv, log, read, held):
     torch.manual_seed(args.seed)
     log(f"arm {args.arm} ({PURPOSE[args.arm]}), seed {args.seed}; drawn views of {list(lengths)} frames")
     several = lengths != (2,)  # an arm of two frames draws exactly what it drew before there were lengths
-    batch_by_length = {length: video.batch_of(length, args.batch) for length in lengths}
+    more = video.MORE_VIEWS if setting.get("more_views") else None
+    batch_by_length = {length: video.batch_of(length, args.batch, more) for length in lengths}
     if several:
         sizes = ", ".join(f"{length}: {size}" for length, size in batch_by_length.items())
         log(
             f"  examples a batch, by frames of the view: {sizes} (as many as make no more frames than {args.batch} "
             f"views of two frames, and 2 at least); the regulariser is weighed as in a batch of {args.batch}"
         )
+    if more:
+        log("  drawn views of a moment, by their frames: " + ", ".join(f"{n}: {1 + more.get(n, 0)}" for n in lengths))
     if "changes" in setting:
         held_to = f"; looks {args.looks}" if "looks" in changes else ""
         log(f"  changes: {', '.join(changes) or 'none: this is D10'}{held_to}")
@@ -1351,10 +1415,11 @@ def run(argv, log, read, held):
         def forever():
             step = 0
             while True:
-                length = video.drawn_length(lengths, step, generator, args.batch) if several else 2
+                length = video.drawn_length(lengths, step, generator, args.batch, more) if several else 2
                 yield video.rendered(
-                    batch_by_length[length], generator, setting["horizon"], length=length, uneven="gaps" in changes
-                )
+                    batch_by_length[length], generator, setting["horizon"], length=length, uneven="gaps" in changes,
+                    more=(more or {}).get(length, 0),
+                )  # fmt: skip
                 step += 1
 
         batches, frames = forever(), "the rendered world of stage A"
@@ -1363,14 +1428,15 @@ def run(argv, log, read, held):
     else:
         # a run that goes on draws other moments than those of its first updates, which a worker would else repeat
         dataset = video.VideoMoments(
-            paths, args.size, setting["horizon"], seed=args.seed + 1_000_003 * begin, uneven="gaps" in changes
-        )
+            paths, args.size, setting["horizon"], seed=args.seed + 1_000_003 * begin, uneven="gaps" in changes,
+            more=more,
+        )  # fmt: skip
         how = dict(num_workers=args.workers, pin_memory=device.type == "cuda", persistent_workers=args.workers > 0)
         if args.workers:
             its = os.fstat(held[0].fileno())
             how["worker_init_fn"] = functools.partial(let_go_of_the_lock, (held[0].fileno(), its.st_dev, its.st_ino))
         if several:
-            by_length = video.BatchesOfOneLength(len(dataset), args.batch, args.steps, lengths, generator)
+            by_length = video.BatchesOfOneLength(len(dataset), args.batch, args.steps, lengths, generator, more)
             by_length = video.AfterTheFirst(by_length, gone) if gone else by_length
             loader = torch.utils.data.DataLoader(dataset, batch_sampler=by_length, **how)
         else:

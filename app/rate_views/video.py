@@ -49,6 +49,9 @@ CROP_RATIO = (3.0 / 4.0, 4.0 / 3.0)
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)  # ImageNet's, as every evaluation here feeds
 TRIES = 20  # other videos tried when one cannot be read or is too short
 LENGTHS = (2, 3, 4, 6, 8)  # frames of the drawn view, for an arm that is shown clips of several lengths
+# D16: drawn views of one moment beside the first, each with gaps of its own, by their length.  Fewer of longer ones:
+# an update holds as many frames as it did, and a batch enough examples for the regulariser
+MORE_VIEWS = {2: 3, 3: 1, 4: 1, 6: 0, 8: 0}
 
 
 def whole_frames(seconds, fps):
@@ -60,7 +63,7 @@ def log_uniform(low, high, rng):
     return float(math.exp(rng.uniform(math.log(low), math.log(high))))
 
 
-def pick(n_frames, fps, rng, horizon="seconds", length=2, uneven=False):
+def pick(n_frames, fps, rng, horizon="seconds", length=2, uneven=False, more=0):
     """Which frames of a video of `n_frames` at `fps` make an example, or
     None if the video is too short for what was drawn.
 
@@ -76,7 +79,11 @@ def pick(n_frames, fps, rng, horizon="seconds", length=2, uneven=False):
     uneven: every gap of the drawn view is drawn by itself, the last from
     `LAST_GAPS_S` and the older ones from `OLDER_GAPS_S`; "gap_s" is then the
     last, and "times" [length] says when each frame of the view was, in
-    seconds, the last at 0."""
+    seconds, the last at 0.
+
+    more: so many further drawn views of the same moment, uneven and of the
+    same length, each with gaps of its own.  "more" holds, for each, its
+    frames before s, and "more_times" its times."""
     if horizon not in ("seconds", "steps"):
         raise ValueError(f"horizon is 'seconds' or 'steps', got {horizon!r}")
     if not fps > 0:
@@ -86,11 +93,18 @@ def pick(n_frames, fps, rng, horizon="seconds", length=2, uneven=False):
     length = int(length)
     if uneven and horizon != "seconds":
         raise ValueError("uneven views are for a horizon in seconds: there is no one gap to count in")
-    k = whole_frames(log_uniform(*(LAST_GAPS_S if uneven else GAPS_S), rng), fps)
-    older = [whole_frames(log_uniform(*OLDER_GAPS_S, rng), fps) if uneven else k for _ in range(length - 2)]
-    before = [k]  # frames from each of the view to its last, the nearest first
-    for gap in older:
-        before.append(before[-1] + gap)
+    if more and not uneven:
+        raise ValueError("more drawn views of a moment are for uneven ones: each has its own times")
+
+    def view():
+        k = whole_frames(log_uniform(*(LAST_GAPS_S if uneven else GAPS_S), rng), fps)
+        older = [whole_frames(log_uniform(*OLDER_GAPS_S, rng), fps) if uneven else k for _ in range(length - 2)]
+        before = [k]  # frames from each of the view to its last, the nearest first
+        for gap in older:
+            before.append(before[-1] + gap)
+        return k, before
+
+    k, before = view()
     r = whole_frames(REFERENCE_S, fps)
     if horizon == "seconds":
         h = whole_frames(log_uniform(*HORIZONS_S, rng), fps)
@@ -98,12 +112,15 @@ def pick(n_frames, fps, rng, horizon="seconds", length=2, uneven=False):
     else:
         count = int(STEP_HORIZONS[int(rng.integers(len(STEP_HORIZONS)))])
         h, told = count * k, float(count)
-    first, last = max(before[-1], r), n_frames - 1 - h
+    others = [view()[1] for _ in range(more)]
+    first, last = max([before[-1], r, *(other[-1] for other in others)]), n_frames - 1 - h
     if last < first:
         return None
     s = int(rng.integers(first, last + 1))
     return {
         **({"times": [-back / fps for back in reversed(before)] + [0.0]} if uneven else {}),
+        **({"more": [[s - back for back in reversed(other)] for other in others],
+            "more_times": [[-back / fps for back in reversed(other)] + [0.0] for other in others]} if more else {}),
         "frames": [s - back for back in reversed(before)] + [s - r, s, s + h],
         "gap_s": k / fps,
         "reference_s": r / fps,
@@ -134,8 +151,13 @@ def one_crop(frames, size, rng):
 
 
 def as_example(frames, picked):
+    """frames: those of `picked`, and after them those of its further views, as `every_frame` asks for them."""
+    more = picked.get("more")
+    n = len(picked["frames"])
     return {
-        "frames": frames,
+        "frames": None if frames is None else frames[:n],
+        **({"more_times": torch.tensor(picked["more_times"], dtype=torch.float32)} if more else {}),
+        **({"more": frames[n:].reshape(len(more), -1, *frames.shape[1:])} if more and frames is not None else {}),
         "gap_s": torch.tensor(picked["gap_s"], dtype=torch.float32),
         "reference_s": torch.tensor(picked["reference_s"], dtype=torch.float32),
         "horizon_s": torch.tensor(picked["horizon_s"], dtype=torch.float32),
@@ -160,6 +182,10 @@ def read_list(path):
     return out
 
 
+def every_frame(picked):
+    return picked["frames"] + [frame for other in picked.get("more", ()) for frame in other]
+
+
 class VideoMoments(torch.utils.data.Dataset):
     """Examples from the videos of a list.  Item i is drawn from video i,
     with a drawn view of two frames; item (i, L) from video i with a drawn
@@ -170,7 +196,8 @@ class VideoMoments(torch.utils.data.Dataset):
     unreadable), since a long view with a wide gap is the one a short video
     cannot give."""
 
-    def __init__(self, paths, size=224, horizon="seconds", seed=0, open_video=None, uneven=False):
+    def __init__(self, paths, size=224, horizon="seconds", seed=0, open_video=None, uneven=False, more=None):
+        self.more = dict(more or {})  # by length: how many further drawn views an example has
         self.paths, self.size, self.horizon, self.seed = list(paths), int(size), horizon, int(seed)
         self.uneven = bool(uneven)
         self.open_video = open_video or open_with_decord
@@ -200,9 +227,10 @@ class VideoMoments(torch.utils.data.Dataset):
         for _ in range(TRIES):
             try:
                 n_frames, fps, read = self.open_video(self.paths[index])
-                picked = pick(n_frames, fps, rng, self.horizon, length, self.uneven)
+                more = self.more.get(int(length), 0)
+                picked = pick(n_frames, fps, rng, self.horizon, length, self.uneven, more)
                 if picked is not None:
-                    example = as_example(one_crop(read(picked["frames"]), self.size, rng), picked)
+                    example = as_example(one_crop(read(every_frame(picked)), self.size, rng), picked)
                     example["passed_over"] = torch.tensor([too_short, unreadable])
                     return example
                 too_short += 1
@@ -213,17 +241,23 @@ class VideoMoments(torch.utils.data.Dataset):
         raise RuntimeError(f"{TRIES} videos in a row could not be used; the last was {self.paths[index]!r}")
 
 
-def batch_of(length, batch):
+def batch_of(length, batch, more=None):
     """How many examples a batch of views of `length` frames has, where one
     of two-frame views has `batch`: as many as make no more frames.  An
     example is its view, the reference view of two frames and the frame a
     horizon later, L + 3 frames; and what an update holds on the GPU goes by
     the frames of its batch (measured: 4.5 GB and 0.184 GB a frame, the
     released ViT-L at 224 px, from views of 2 frames to 16).  Two at least:
-    the regulariser is over the examples of a batch."""
+    the regulariser is over the examples of a batch.  more: further drawn
+    views of an example by their length, each of them `length` frames more."""
     if int(length) != length or length < 2 or int(batch) != batch or batch < 2:
         raise ValueError(f"a view of {length} frames in a batch of {batch}: whole numbers, 2 or more of each")
-    return max(2, int(batch) * 5 // (int(length) + 3))
+    return max(2, int(batch) * 5 // frames_of(length, more))
+
+
+def frames_of(length, more=None):
+    """How many frames the encoder is given for one example."""
+    return int(length) * (1 + (more or {}).get(int(length), 0)) + 3
 
 
 class BatchesOfOneLength(torch.utils.data.Sampler):
@@ -235,7 +269,8 @@ class BatchesOfOneLength(torch.utils.data.Sampler):
     `batch_of` them.  The first batch is the one of the most frames: a run
     that has no room for it says so at once."""
 
-    def __init__(self, n_videos, batch, steps, lengths, generator):
+    def __init__(self, n_videos, batch, steps, lengths, generator, more=None):
+        self.more = more
         self.lengths = tuple(int(length) for length in lengths)
         if min(n_videos, steps) < 1 or batch < 2 or not self.lengths or min(self.lengths) < 2:
             raise ValueError("videos and steps: 1 or more of each; batch: 2 or more; lengths: two frames or more")
@@ -246,8 +281,9 @@ class BatchesOfOneLength(torch.utils.data.Sampler):
 
     def __iter__(self):
         for step in range(self.steps):
-            length = drawn_length(self.lengths, step, self.generator, self.batch)
-            videos = torch.randint(self.n_videos, (batch_of(length, self.batch),), generator=self.generator)
+            length = drawn_length(self.lengths, step, self.generator, self.batch, self.more)
+            n = batch_of(length, self.batch, self.more)
+            videos = torch.randint(self.n_videos, (n,), generator=self.generator)
             yield [(int(video), length) for video in videos]
 
 
@@ -267,14 +303,14 @@ class AfterTheFirst(torch.utils.data.Sampler):
         return itertools.islice(iter(self.sampler), self.n, None)
 
 
-def drawn_length(lengths, step, generator, batch=None):
+def drawn_length(lengths, step, generator, batch=None, more=None):
     """The length of the drawn view of batch `step`.  For the first, the one whose batch has the most frames
     (what an update holds goes by them), the longest of those that have as many, and the longest where no
     `batch` is given; one drawn evenly after it."""
     if step == 0:
         if batch is None:
             return max(lengths)
-        return max(lengths, key=lambda length: (batch_of(length, batch) * (length + 3), length))
+        return max(lengths, key=lambda length: (batch_of(length, batch, more) * frames_of(length, more), length))
     return lengths[int(torch.randint(len(lengths), (1,), generator=generator))]
 
 
@@ -301,23 +337,27 @@ def open_with_decord(path):
     return len(reader), float(reader.get_avg_fps()), read
 
 
-def rendered(batch, generator, horizon="seconds", fps=24.0, n_frames=10_000, length=2, uneven=False):
+def rendered(batch, generator, horizon="seconds", fps=24.0, n_frames=10_000, length=2, uneven=False, more=0):
     """A batch of examples from the rendered world of stage A, in the form
     `VideoMoments` gives after collation: the anchor frame is at time 0."""
     rng = np.random.default_rng(int(torch.randint(2**31, (1,), generator=generator)))
-    picked = [pick(n_frames, fps, rng, horizon, length, uneven) for _ in range(batch)]
+    picked = [pick(n_frames, fps, rng, horizon, length, uneven, more) for _ in range(batch)]
     scenes = world.draw_scenes(batch, generator)
     times = torch.tensor(
         [
             (p["times"][:-1] if uneven else [-back * p["gap_s"] for back in range(length - 1, 0, -1)])
             + [-p["reference_s"], 0.0, p["horizon_s"]]
+            + [time for other in p.get("more_times", ()) for time in other[:-1]]
             for p in picked
         ],
         dtype=torch.float32,
     )
     frames = world.render(scenes, times).transpose(1, 2)  # [B, length + 2, 3, H, W]
     told = [as_example(None, p) for p in picked]
-    return {"frames": frames, **{key: torch.stack([t[key] for t in told]) for key in told[0] if key != "frames"}}
+    n = length + 2
+    beside = {"more": frames[:, n:].reshape(batch, more, length - 1, *frames.shape[2:])} if more else {}
+    rest = {key: torch.stack([t[key] for t in told]) for key in told[0] if key != "frames"}
+    return {"frames": frames[:, :n], **beside, **rest}
 
 
 def views(batch):
@@ -341,3 +381,13 @@ def views(batch):
         torch.stack([-batch["reference_s"], zero], dim=1),
         frames[:, length + 1][:, :, None],
     )
+
+
+def more_views(batch):
+    """[(clip [B, 3, L, H, W], its times [B, L])] of the further drawn views of a batch, which end at the anchor frame
+    as the first does; none for a batch that has none."""
+    if "more" not in batch:
+        return []
+    anchor = batch["frames"][:, -2][:, None]
+    clips = [torch.cat([its, anchor], dim=1).transpose(1, 2) for its in batch["more"].unbind(dim=1)]
+    return list(zip(clips, batch["more_times"].unbind(dim=1)))

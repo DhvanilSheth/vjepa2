@@ -83,7 +83,7 @@ def from_own_step(seconds):
 
 
 class TimeInLayers(nn.Module):
-    """What is added to every linear layer of the blocks of a model whose own weights stay as they are.
+    """What is added to every linear layer of the blocks of a model, whose own weights are trained beside it or not.
 
     At a layer that turns x into W x, a token of a frame whose gap is g octaves from the model's own step gets
     W x + B (c(g) * A x), with A [r, in], B [out, r] and c(g) = f(g) C, r numbers.  Every one of the functions f is 0
@@ -110,7 +110,8 @@ class TimeInLayers(nn.Module):
         b, t = functions.shape[:2]
         if x.ndim != 3 or len(x) != b or (x.shape[1] - n_first) % t:
             raise ValueError(f"layer {i} got {tuple(x.shape)}: expected [{b}, {n_first} + {t} x patches, numbers]")
-        inside = F.linear(x[:, n_first:], self.down[i]).reshape(b, t, -1, self.rank)
+        # the narrow layer first and the cut after it: cut before, a second copy of x is held for the backward pass
+        inside = F.linear(x, self.down[i])[:, n_first:].reshape(b, t, -1, self.rank)
         inside = inside * (functions @ self.by_gap[i])[:, :, None].to(inside.dtype)
         return F.pad(F.linear(inside.flatten(1, 2), self.up[i]), (0, 0, n_first, 0))
 

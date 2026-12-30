@@ -5962,6 +5962,58 @@ given in the appendix with its numbers. No setting of D15 is changed and tried a
 
 *Changed before any run, on 2026-12-30, after an outside review of the code and of this rule:* 201 was 0.40; 206 and 207 were not there; 204 and 205 were predictions outside of the rule; and D15 was described as having no teacher.
 
+### 2026-12-30, later: D16, the time between frames as one more way a view can differ; written before any run of it
+
+**Why.** The project owner: LeVJEPA is one live model whose views all learn, and is to stay so. A teacher and a stopped gradient are what V-JEPA 2.1 is built on. D11, D13 and D15 each took something from there: a frozen copy for still pictures, one for motion, the
+released weights as a reference. D10 took nothing. D16 takes nothing either: **no teacher, no copy, no fixed weights, no stopped gradient**, and tests look for each. This goes beyond "no arm comes after it", written of D15 this morning and before D15 was run: the owner decided it, and the paper says how many arms there were.
+
+**One idea in both models.** What is said at one gap is what is to be said at every gap. V-JEPA 2.1 learns it from its teacher (`w17`), because it is built on one. LeVJEPA learns by making views of one moment agree, and its own views differ in crop and colour and never in time. So here the time between the
+frames is one more way in which a view can differ. D15 stands between the two.
+
+**D16.** For a moment s: a drawn view of 2 to 8 frames that ends at s, at uneven gaps and told its times; a clear view, two frames 1/8 s apart; and one later frame. One encoder gives them all.
+- The drawn view agrees with the clear one, after the map (as D10) and in the raw tokens (as D11, 0.25; here in full from the first update, since the map's agreement does not see three quarters of them). Both sides move.
+- **Both views foretell** the later frame and the change to it, by the same predictors, told the same seconds. In D10 the drawn view alone did, and nothing but agreement was asked of the clear one.
+- Time in every layer (the parts of D15), and LeVJEPA's own weights are trained beside them, at a quarter of the rate they had in D10 **and from the first update**, with no wait of 900.
+- One batch in six of still clips, which have to be the same at every gap; uneven gaps; moving patches count more. The regulariser on every view, as ever.
+
+**Tried on the made-up world first**, the model that says a distance at the start. The number that says most is how well speed is read over gaps of 1, 2, 4 and 6 frames by one reader that is not told the gap (R2, the mean), beside what a reader of each gap has. A reader is fitted at a gap of 4 on 4,000 examples, its strength chosen on 1,000 others at that gap, as in the real test; three draws of
+all of them, one line a trained model:
+
+| | Not told | Told | Direction off at 1 and 6 frames |
+|---|---|---|---|
+| The model as it began, two seeds | 0.52, 0.51 | 0.78, 0.78 | 7, 11 |
+| D10, two seeds | 0.45, 0.43 | 0.74, 0.74 | 45 and 59, 18 |
+| D16, one drawn view, raw agreement brought in over 1,000, two seeds | 0.73, 0.74 | 0.75, 0.78 | 7 and 9, 20 |
+| D16, one drawn view, raw tokens agreeing in full from the first update (**as it is run**), four seeds | 0.72, 0.74, 0.72, 0.72 | 0.75 to 0.77 | 7 to 9, 19 to 22 |
+| D16, several drawn views, four seeds | 0.68, 0.69, 0.70, 0.74 | 0.75 to 0.78 | 8 to 16, 18 to 27 |
+| D16, several, with D10's wait of 900 of 9,000 updates, the same four | **-0.09, 0.52, 0.55, 0.75** | 0.75 to 0.78 | 8 to 41, 18 to 58 |
+
+**The wait was the fault.** Two seeds of the first D16 were 0.13 apart, and the owner asked why before anything was run. In D10 to D13 the released weights are not trained for the first 900 updates. In D16 the parts that go by time were, and in the clear view they are nothing: for those updates it stood still, a fixed answer, against the rule set above (found by both reviews of the code). Nothing
+yet asked the raw tokens to agree, and each gap went its own way in the directions the map does not see. The same four seeds with the wait and without it, all else the same: 0.84 between the best and the worst, and 0.06. It is taken out, and the code refuses one. It was first looked for in the wrong places: the map's random start (it matters no more than the videos or the parts), and a map of full
+width (0.69 and 0.75, no better). An earlier reader, of 500 examples and one fixed strength, gave numbers that are not to be used, and one reading with a stronger one hid the difference.
+
+**In the real models** the same directions are the weak ones. Raw tokens split by what the map sees (256 of 1,024 directions), RoboTAP pairs, share as the mean over 2, 4 and 6: D10 0.23 and 0.26 there, 0.29 and 0.36 in the rest; D11, whose raw tokens agree as well, 0.26 and 0.25, 0.34 and 0.34. So agreement of raw tokens brought the seeds together and did not lower the share.
+
+**One drawn view and not several.** Several were the owner's idea and are how LeVJEPA is trained. Here one did as well or better, and it leaves 32, 26 and 22 videos a batch of 2, 3 and 4 frames where several leave 14, 17 and 14. What is worse than at the start in every form is direction at the widest gap, 20 degrees for 11. D10 is worse than the start here and better than it on real video, so this world does not rank models; it shows what
+breaks.
+
+**One more thing tried, on real video and without training:** the map after which D10's views agree, kept and not thrown away. On RoboTAP pairs, both seeds of D10, its share is 0.22 and 0.25 for 0.32 and 0.35, but its sensitivity at 6 frames 0.73 for 0.79 and 0.80, and direction at 6 frames 15.7 and 15.1 degrees for 12.8 and 12.5. In the
+made-up world it was better in all of it. It is not kept, and the made-up world is taken for a test of what cannot work and not of what will.
+
+Three things were needed there. Without time in every layer the model deletes motion. Without a use for the clear view (foretelling) it blurs. Without agreement in the tokens that are read, each gap has a code of its own: told the gap all is there, not told little is. About ten forms were tried; the real model is larger, its videos are no slides, and its probes are others.
+
+**The trial.** Twenty updates by themselves, then seed 0 to 3,000 of 9,000, scored as D15's. RoboTAP pairs where nothing else is said; LeVJEPA, D10 (mean of two seeds, 9,000) and D13 in brackets.
+- **208.** Share, mean over 2, 4 and 6: 0.35 or less. (6 in 10. 0.92, 0.33, 0.27.)
+- **209.** Skill over drawn gaps, `one`, not told: 0.27 or more. (5 in 10. 0.226, 0.258, 0.285.)
+- **210.** The same, told: 0.31 or more, so that nothing is lost. (4 in 10. 0.321, 0.307, 0.317.)
+- **211.** Direction off by, points of 8 px or more: 12.0 degrees or less at 6 frames and 17.0 or less at 1. (5 in 10. 9.7 and 16.0; 12.7 and 17.0; 9.7 and 14.3.)
+- **212.** Tracking on DAVIS: 55.4 or more, half of what D10 lost won back. (4 in 10. 57.7, 53.1, 59.6.)
+- **213.** End of clips of 8 frames, share: 0.45 or less. (5 in 10. 0.97, 0.37.)
+- **214.** DAVIS, pairs, sensitivity, mean over 2, 4 and 6: 0.58 or more. (5 in 10. 0.63; D11 0.52; D13 0.605.) Agreement cost D11 motion there while RoboTAP held.
+
+**The rule.** All seven hold: two seeds go to 9,000 (2 in 10). Any fails: D10 is the paper's model for LeVJEPA, and the trial is given with its numbers. **It is called an upgrade over LeVJEPA only if, on both seeds at 9,000,** the share is 0.35 or less, skill not told is over
+LeVJEPA's 0.226 by 0.04 or more, skill told is within 0.01 of its 0.321 or over it, direction is within 1 degree of its 9.7 and 16.0 or under them, tracking is 57.7 or more, the share at the end of clips of 8 frames is 0.45 or less, and sensitivity on DAVIS is 0.58 or more (1 in 10). Short of that the paper says which of these it meets and which not. No setting of it is changed and tried again.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
