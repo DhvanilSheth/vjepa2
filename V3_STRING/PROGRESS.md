@@ -935,7 +935,7 @@ on rendered translations and does not hold, as stated, on real video.
 | Idea | Note |
 |---|---|
 | Depth as an input (LiDAR or RGB-D), for robotics | Pixel speed is metric speed divided by depth, so time in seconds fixes only one of two ambiguities. Open points: the frozen teacher is RGB only, so canonical targets cannot supervise depth features as they are; the training videos carry no depth; missing depth returns need their own handling. Not before the RGB result is settled. |
-| An action-conditioned predictor on the timed encoder, trained at one frame rate and tested at another | The direct test of a robotics benefit; large (robot data, a new training loop). Until then the robotics argument is a hypothesis. |
+| An action-conditioned predictor on the timed encoder, trained at one frame rate and tested at another | The direct test of a robotics benefit; large (robot data, a new training loop). Until then the robotics argument is a hypothesis. Designed on 2026-12-30: `PREDICTOR_DESIGN.md`, steps 2 and 4. |
 | A switch in the velocity test that withholds times from a timed model | Small; due before the write-up. |
 
 ---

@@ -6143,6 +6143,36 @@ the same weights, on the same videos, 30 epochs each. None of them was ever read
 fails: the paper says that more training on these videos gives it too, and 199 is not used against the critic. In both cases
 all three rows go into the table. One seed each. Nothing is run again for a better number.
 
+**Result, 2026-12-30 (code of commit `c90eb3f`, on the CPU; one seed each): 223 and 224 hold, 225 fails.** Skill on RoboTAP:
+
+| Encoder | Told | 1 | 2 | 4 (fitted at) | 6 | Drawn |
+|---|---|---|---|---|---|---|
+| V-JEPA 2.1 | no | 0.123 | 0.174 | 0.205 | 0.154 | 0.162 |
+| | yes | 0.201 | 0.215 | 0.214 | 0.189 | 0.203 |
+| `w9`, times only, epoch 30 | no | 0.168 | 0.232 | 0.256 | 0.201 | 0.213 |
+| | yes | 0.265 | 0.277 | 0.264 | 0.222 | 0.256 |
+| `w12`, targets only, epoch 30 | no | 0.173 | 0.234 | 0.256 | 0.190 | 0.212 |
+| | yes | 0.279 | 0.286 | 0.264 | 0.227 | 0.263 |
+| `w17`, both, epoch 30 | no | 0.243 | 0.267 | 0.262 | 0.221 | 0.246 |
+| | yes | 0.290 | 0.287 | 0.266 | 0.233 | 0.267 |
+| `w17`, epoch 90 | no | 0.249 | 0.267 | 0.263 | 0.216 | 0.246 |
+| | yes | 0.290 | 0.288 | 0.268 | 0.232 | 0.268 |
+
+- **223 holds:** `w17` over `w9` by 0.033 [0.028, 0.037]. **224 holds:** over `w12` by 0.035 [0.030, 0.039].
+- **225 fails:** `w9` is over V-JEPA 2.1 by 0.051 [0.046, 0.055]; under 0.04 was expected. Of the lead of `w17` over V-JEPA
+  2.1, 0.084, about 0.05 is had by training on these videos in any of the three ways and about 0.03 by the method.
+- **Where the method acts is where it should.** At the gap that the predictor was fitted at the three trained models are
+  level (0.256, 0.256, 0.262). At 1 frame the two controls fall to 0.168 and 0.173, by about a third; `w17` is at 0.243, down
+  by 7%.
+- **Against "tell the reader the gap" the fair rival is a model trained as long and told the gap, and it is level or a little
+  ahead:** `w9` told 0.256 and `w12` told 0.263, `w17` not told 0.246. That `w17` not told is over V-JEPA 2.1 told (199) is
+  true, and so is `w9` not told (0.213 for 0.203). So 199 is not given as the answer to the critic without these rows. (This
+  was not asked beforehand. Intervals are to be worked out from the saved rows.)
+- **What the paper can say:** a predictor that was trained at one frame rate keeps its skill at others, without being told
+  and without having seen them. Not being told costs 0.021 with `w17` and 0.043 and 0.051 with the controls. Who can train
+  the predictor at every gap and tell it the gap needs no such encoder.
+- Epoch 90 is no better than epoch 30 here.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)

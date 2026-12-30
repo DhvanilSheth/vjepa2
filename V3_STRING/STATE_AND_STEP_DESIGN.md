@@ -1371,3 +1371,9 @@ two need different things, and a sharp reader rejects a mix of them.
 - **Which is the end goal.** B is what a model of a stream needs (the user's end goal). A is
   what has been shown with a teacher, and run 3 asks it without one. The paper is set aside
   until one of them works; which it is to be is the user's to say then.
+
+## 29. Where claim B goes on (2026-12-30)
+
+`PREDICTOR_DESIGN.md`: a predictor that is asked in seconds, on features that do not depend on the gap they were seen
+with. It takes up section 23 (a step that learns) as its step 1, and section 22 (a memory of a thing) as its step 5. It
+starts after the ICWM paper.
