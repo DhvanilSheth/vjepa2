@@ -5925,6 +5925,29 @@ every result of `w14` known. One run, no setting tried twice.
 what its teacher saw said where its results are, and `w17` is given beside it. In both cases the paper says that a version came before, what its teacher saw, and what it scored. Stopped at epoch 30 only if the
 share is over 0.50 there or tracking under 66.
 
+**Result of `w17`, 2026-12-30 (commit `7171cb9`, epoch 90, one seed): all five hold, and it takes the place of `w14` in the
+paper.**
+
+| | Asked | Found | |
+|---|---|---|---|
+| 196, RoboTAP, share at 2, 4, 6 | mean size 0.25 or less | 0.231, 0.238, 0.282: 0.2500 | holds, by less than 0.0001 |
+| 197, DAVIS, the same | 0.28 or less | 0.184, 0.179, 0.201: 0.188 | holds |
+| 198, skill `one` at 1 and 2 | under `w14` by 0.03 | under by 0.061 [0.053, 0.068] and 0.051 [0.043, 0.058] | holds |
+| 199, skill `one`, mean over 1, 2, 6 | over 0.202 | 0.249, 0.267, 0.216: 0.244 | holds |
+| 200, tracking | 67.9 or more | 68.6 | holds |
+
+- 196 is met on the line itself; the intervals of its three numbers are about 0.015 to each side. The paper gives the numbers
+  and does not lean on the limit. `w14` erred to the other side (-0.20, -0.17, 0.06).
+- **Not told the gap, `w17` foretells better than V-JEPA 2.1 told it, at every gap:** by 0.047, 0.051, 0.049 and 0.027 at 1,
+  2, 4 and 6 frames and by 0.043 [0.036, 0.051] over drawn gaps (0.246 for 0.203). Both told: by 0.065 [0.058, 0.072].
+  Neither told: by 0.084 [0.076, 0.092].
+- It is also better at the gap fitted at (0.057), where the gap plays no part. So not all of the lead is timing, and whether
+  other training on the same videos would give it is not known. That is asked next.
+- Against `w14`, whose teacher saw what came: under it by 0.028 [0.023, 0.034] over drawn gaps, over it at 6 frames by 0.044,
+  where both teachers see the same.
+- The log holds two lines of a data loader that was killed, at the end of the first and of the last leg. Every step was taken
+  (26,999 is the last, counted from 0), and every command ended with 0.
+
 ### 2026-12-30: D13 is not run in full, and one more arm, D15, one model held to itself; written before any run of it
 
 **D13 is stopped by the project owner, after its trial met every line** (§11a, 2026-12-29). What LeVJEPA is for is that it needs no teacher, and D13 has one: a frozen copy of itself. That it
@@ -6074,6 +6097,51 @@ speed that sees the move to within half a pixel has a cost of 0.14 on made-up po
 were not there (tokens of noise would have passed 217, and 218 against a code of distance); **same** was the mean over all
 four gaps; the map had one strength, 1, which held it back by up to 0.05 on made-up tokens; the claim did not say "as they
 are", nor name `aligned` and the times. The limits of 215 to 220 are as they were.
+
+**Result on RoboTAP, 2026-12-30 (commit `c90eb3f`; 34,222 points of 265 videos, whole token): 221 fails and 215 fails. The
+test ends here, no claim is made, and it is not taken to Perception Test.** Octaves; typical is 0.79 [0.76, 0.82], chance
+0.98.
+
+| Encoder | Same | Far | Far less typical | Far, `aligned` | Direction at far |
+|---|---|---|---|---|---|
+| LeVJEPA | 0.67 | 1.02 | +0.24 [0.21, 0.26] | 0.75 | 58 |
+| D10, two seeds | 0.71, 0.71 | 0.78, 0.80 | -0.00 [-0.03, 0.02], +0.01 [-0.02, 0.04] | 0.75, 0.76 | 65, 64 |
+| D11, two seeds | 0.76, 0.75 | 0.79, 0.79 | +0.01 [-0.02, 0.03], +0.00 [-0.02, 0.02] | 0.79, 0.78 | 81, 80 |
+| D13, trial | 0.70 | 0.78 | -0.01 [-0.03, 0.01] | 0.75 | 62 |
+| V-JEPA 2.1 | 0.81 | 0.87 | +0.08 [0.06, 0.10] | 0.85 | 77 |
+| `w14` | 0.77 | 0.82 | +0.04 [0.01, 0.06] | 0.80 | 70 |
+| `w17` | 0.81 | 0.83 | +0.05 [0.03, 0.07] | 0.83 | 73 |
+
+- **221.** D10 at far is as far off as always giving the typical speed, on both seeds. It is less far off than LeVJEPA as it
+  is (-0.24 [-0.25, -0.23] and -0.23 [-0.24, -0.21]) because LeVJEPA is led to a wrong speed, not because D10 knows the right
+  one.
+- **215.** `aligned` LeVJEPA is less far off than D10, by 0.04 [0.03, 0.05] and 0.05 [0.04, 0.06]: the other way round from
+  what was asked.
+- No encoder is under typical at far on the whole token, nor on the token less the still one. At the same rate only LeVJEPA,
+  D10 and D13 are clearly under it. The nearest tokens are alike in looks first.
+- The first look of the same day (D10 0.59 against LeVJEPA 0.86) had no typical beside it and was read as more than it was.
+
+### 2026-12-30, 15 h: is the lead of `w17` that of the method, or of any more training on these videos? Written before any of it is run
+
+**Why.** `w17` foretells better than V-JEPA 2.1 even where the gap plays no part. It has also seen 27,000 updates on videos
+of SA-V that V-JEPA 2.1 has not. A critic will ask whether these gave the lead.
+
+**The test.** `pointtrack-future` on RoboTAP as for `w17`, nothing new in the code, on models that were made long ago from
+the same weights, on the same videos, 30 epochs each. None of them was ever read on it:
+- `w9-warm-varied-timed` at epoch 30: the times of the frames, the loss of V-JEPA 2.1 and the frozen copy that holds every
+  arm to the released model, no targets at a fixed gap. **The control.**
+- `w12-warm-canonical` at epoch 30: targets at one fixed gap, no times. Its teacher's pair begins at the token's first frame,
+  so it saw what comes, as that of `w14` did: this can only help it.
+- `w17-warm-canonical-past` at epoch 30: as long in training as the two.
+
+**What is expected**, skill, `one`, over drawn gaps (V-JEPA 2.1 0.162, `w17` at epoch 90 0.246).
+- **223.** `w17` at epoch 30 over `w9` by 0.03 or more, the interval of the difference without 0. (7 in 10.)
+- **224.** The same over `w12`. (6 in 10.)
+- **225.** `w9` over V-JEPA 2.1 by less than 0.04. (6 in 10.) The more it is over, the more came from the training alone.
+
+**The rule.** 223 holds: the paper says that the lead is that of the method, beside what `w9` gains by training alone. 223
+fails: the paper says that more training on these videos gives it too, and 199 is not used against the critic. In both cases
+all three rows go into the table. One seed each. Nothing is run again for a better number.
 
 ## 11a. Results
 
