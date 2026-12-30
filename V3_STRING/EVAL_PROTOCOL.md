@@ -6014,6 +6014,67 @@ Three things were needed there. Without time in every layer the model deletes mo
 **The rule.** All seven hold: two seeds go to 9,000 (2 in 10). Any fails: D10 is the paper's model for LeVJEPA, and the trial is given with its numbers. **It is called an upgrade over LeVJEPA only if, on both seeds at 9,000,** the share is 0.35 or less, skill not told is over
 LeVJEPA's 0.226 by 0.04 or more, skill told is within 0.01 of its 0.321 or over it, direction is within 1 degree of its 9.7 and 16.0 or under them, tracking is 57.7 or more, the share at the end of clips of 8 frames is 0.45 or less, and sensitivity on DAVIS is 0.58 or more (1 in 10). Short of that the paper says which of these it meets and which not. No setting of it is changed and tried again.
 
+### 2026-12-30, 13 h: the same motion at another frame rate, with no reader (`pointtrack-match`); written before the test was built, corrected after a review of the code, and before any run of it
+
+**Why.** What a critic of the paper says first: who knows the gap can tell it to the reader, for nothing, and the released
+encoders told the gap do as well as ours or better (§11a; Table 1 of the draft, uneven clips too). That holds where there is
+a reader to tell. It does not where two moments are held against each other as they are: is this the motion I saw before, at
+another frame rate? A memory that has to know a thing again asks that.
+
+**The test.** A point that moves by 4 px or more, shown at a gap a, asks for the 10 most alike of the points of OTHER videos
+that move by as much, shown at a gap b (cosine of the tokens, each number over its mean and spread over all points and gaps;
+no label is used). How far off is their speed, in octaves, and their direction, in degrees: the median of the 10, the mean
+over a video's points, the mean over videos, with 95% intervals over videos.
+**Same**: a = b, the mean over the shortest and the longest gap. **Far**: the shortest gap against the longest, both ways.
+**Cost**: far less same. On the whole token, and beside it on the token less that of the frame shown twice.
+**Typical**: the error of always giving the speed in the middle of the points of other videos, whatever is asked. It is under
+chance and knows nothing. Who is not under it knows nothing of the speed.
+
+**A baseline that is to be hard to beat: `aligned`.** For each two gaps a ridge map from the tokens at a to those at b,
+fitted on the same points of the other four of five parts of the videos (it needs no label of motion, but every point at both
+gaps), and the match after it. Its strength is the best of 0.001, 0.01, 0.1 and 1 on videos held out. It is the counterpart
+of telling a reader the gap.
+
+**What has been seen** (RoboTAP, a script of its own, 3,000 points that ask, the median over all pairs, no intervals; the
+reason for the test and no result of it). Whole token, same (over four gaps) and far, octaves, chance 0.85: LeVJEPA 0.49,
+0.86; D10 0.51 and 0.52, 0.59 and 0.60; D11 0.56 and 0.55, 0.59; D13 0.51, 0.59; V-JEPA 2.1 0.62, 0.67; `w14` 0.56, 0.64.
+Direction at far: LeVJEPA 46 degrees, D10 58 and 57, D13 50, D11 79 and 78, V-JEPA 2.1 74.
+**Typical was not looked at then, and on that scale it is 0.58** (worked out afterwards from the tracks alone): what was seen
+does not show that D10 knows a speed again at another frame rate. On the scale of this test typical is 0.79 [0.76, 0.82] on
+RoboTAP and chance 0.98.
+**Not seen:** any number of this test for any encoder; `aligned`, `w17`, D15, D16; anything of Perception Test.
+
+**On RoboTAP, from tokens that are kept, whole token:**
+- **215.** `aligned` LeVJEPA: its far error over D10's (not aligned) by 0.05 or more, both seeds. (4 in 10.) Holds: ours does
+  what a map for every two gaps does not. Fails: such a map does it too, and what ours gives is that none is needed, nor
+  points seen at both gaps; the paper says that and no more.
+- **221.** D10: far less typical under 0, the interval without 0, both seeds. (6 in 10.) Fails: the test ends here. It is not
+  taken to Perception Test, no claim is made, and its numbers go into the appendix.
+
+**On Perception Test, if 221 holds, once, with the final models** (`--fps 30 --pairs 1 2 4 7 --label-frames 7 --every 6`, as
+fixed on 2026-12-29; far is 1 against 7), whole token:
+- **216.** The cost of LeVJEPA 0.20 octaves or more. (7 in 10.)
+- **217.** The cost of D10 0.12 or less, both seeds. (6 in 10.)
+- **218.** Far error of D10 under LeVJEPA's, the interval of the difference without 0, both seeds. (8 in 10.)
+- **219.** Direction at far: D10 no more than 12 degrees over LeVJEPA. (6 in 10.)
+- **220.** V-JEPA 2.1: a cost under 0.12, so that nothing is claimed for that pair. (7 in 10.)
+- **222.** 221 there too, both seeds. (5 in 10.)
+D15 or D16 are held to 217 to 219 and 222 as D10 is, if they go on. `w17` is read and given; nothing is predicted of it.
+
+**The rule.** 216, 217, 218 and 222 hold: the paper says that the features of LeVJEPA cannot be matched across frame rates
+**as they are** and that ours can, on two data sets, the second of which no choice was made on, for LeVJEPA alone. The same
+sentence gives `aligned` LeVJEPA, and says that ours is told the times of its frames and LeVJEPA is not. 218 or 222 fails:
+the test goes into the appendix with its numbers and the claim is not made. 219 fails: what it costs in direction stands in
+the same sentence. In every case the paper says that a person who can choose the frames can make the gaps the same (that is
+**same**), and that this is for where one cannot.
+A cost is no proof by itself of a state that goes by the gap: a point moves less in 1 frame than in 6, and a perfect code of
+speed that sees the move to within half a pixel has a cost of 0.14 on made-up points.
+
+*Changed on 2026-12-30, before any run, after a review of the code:* **typical**, 221, 222 and the end of the test at 221
+were not there (tokens of noise would have passed 217, and 218 against a code of distance); **same** was the mean over all
+four gaps; the map had one strength, 1, which held it back by up to 0.05 on made-up tokens; the claim did not say "as they
+are", nor name `aligned` and the times. The limits of 215 to 220 are as they were.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
