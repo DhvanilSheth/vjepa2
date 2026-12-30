@@ -28,6 +28,13 @@ Frames that are FRAME_S apart are so given what the released model gives them,
 to the last bit.  The weights saved then hold `frame_s`, and code that knows
 nothing of it refuses them.
 
+With `in_layers` (arm D15) the released weights are not trained at all.  What
+is trained is beside them: at every linear layer of every block a product of
+two narrow matrices (`TimeInLayers`), and the embedding above, and both go by
+how far the gap before a frame is from FRAME_S.  At FRAME_S they are nothing,
+as for one frame alone and for a frame shown twice at one time: there the
+encoder IS the released model, to the last bit, however long it was trained.
+
 HOW IT IS DONE
 --------------
 The model is called as released (`model(pixel_values=clip)`).  A forward hook
@@ -41,8 +48,11 @@ The call is the one the evaluations use for an encoder that takes times:
 (`evals/video_tracking_frozen/eval.py`, `encode`).
 """
 
+import functools
+
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from app.rate_views import toy
 
@@ -64,6 +74,47 @@ def _by_seconds(kind):
     return type(f"{kind.__name__}BySeconds", (kind,), {"seconds": None, "_apply_rope": _apply_rope})
 
 
+def from_own_step(seconds):
+    """seconds [...] before a frame -> (octaves from FRAME_S, whether that is another step): FRAME_S itself, and a gap
+    of nothing, are no other step."""
+    octaves = torch.log2(seconds.float().clamp_min(1e-6) / FRAME_S)
+    other = (seconds > 0) & (octaves.abs() > 1e-3)  # times are differences of 32-bit numbers
+    return torch.where(other, octaves, torch.zeros_like(octaves)), other
+
+
+class TimeInLayers(nn.Module):
+    """What is added to every linear layer of the blocks of a model whose own weights stay as they are.
+
+    At a layer that turns x into W x, a token of a frame whose gap is g octaves from the model's own step gets
+    W x + B (c(g) * A x), with A [r, in], B [out, r] and c(g) = f(g) C, r numbers.  Every one of the functions f is 0
+    at g = 0, so nothing is added there whatever A, B and C are, and no gradient comes from there.  B starts at zero:
+    before training nothing is added at any gap.  Not for blocks that are run again in the backward pass (activation
+    checkpointing): the times are let go of after the forward one, and nothing would be added the second time."""
+
+    RATES = (0.5, 1.0, 2.0)
+
+    def __init__(self, sizes, rank=32):
+        super().__init__()
+        self.rank, n = int(rank), 2 * len(self.RATES) + 1
+        self.down = nn.ParameterList([nn.Parameter(torch.randn(rank, a) / a**0.5) for a, _ in sizes])
+        self.up = nn.ParameterList([nn.Parameter(torch.zeros(b, rank)) for _, b in sizes])
+        self.by_gap = nn.ParameterList([nn.Parameter(torch.randn(n, rank) / n**0.5) for _ in sizes])
+
+    def functions(self, octaves):
+        """[B, T] -> [B, T, 7], all 0 at 0."""
+        turns = octaves[..., None] * torch.tensor(self.RATES, device=octaves.device)
+        return torch.cat([octaves[..., None] / 2.0, turns.sin(), 1.0 - turns.cos()], dim=-1)
+
+    def forward(self, i, x, functions, n_first):
+        """What layer i adds for tokens x [B, n_first + T x P, in]; nothing for the first `n_first`."""
+        b, t = functions.shape[:2]
+        if x.ndim != 3 or len(x) != b or (x.shape[1] - n_first) % t:
+            raise ValueError(f"layer {i} got {tuple(x.shape)}: expected [{b}, {n_first} + {t} x patches, numbers]")
+        inside = F.linear(x[:, n_first:], self.down[i]).reshape(b, t, -1, self.rank)
+        inside = inside * (functions @ self.by_gap[i])[:, :, None].to(inside.dtype)
+        return F.pad(F.linear(inside.flatten(1, 2), self.up[i]), (0, 0, n_first, 0))
+
+
 class TimedPatchTokens(nn.Module):
     """model(pixel_values=clip).last_hidden_state -> the patch tokens, with
     the gap between frames added to the patch embeddings when `timed`.
@@ -72,10 +123,11 @@ class TimedPatchTokens(nn.Module):
     with `with_summary` also the summary token [B, D].  A timed encoder needs
     the times of a clip of two or more frames; one frame alone has no gap and
     needs none.  An untimed one refuses times.  rotary: the times go into the
-    rotary position of every attention layer too.
+    rotary position of every attention layer too.  in_layers: the width of
+    `TimeInLayers`, 0 for none.
     """
 
-    def __init__(self, model, dim, patch_size, timed=True, n_summary_tokens=1, rotary=False):
+    def __init__(self, model, dim, patch_size, timed=True, n_summary_tokens=1, rotary=False, in_layers=0):
         super().__init__()
         embed = getattr(getattr(model, "encoder", None), "patch_embed", None)
         if not isinstance(embed, nn.Module):
@@ -95,6 +147,20 @@ class TimedPatchTokens(nn.Module):
             for one in layers:
                 one.__class__ = told[type(one)]
             self.register_buffer("frame_s", torch.tensor(FRAME_S))
+        self.in_layers, self._functions, self._ran = None, None, 0
+        if in_layers:
+            if not timed or rotary:
+                raise ValueError("a part in the layers goes by the time, and is not built beside `rotary`")
+            layers = [one for one in model.encoder.blocks.modules() if isinstance(one, nn.Linear)]
+            self.in_layers = TimeInLayers([(one.in_features, one.out_features) for one in layers], in_layers)
+            for i, one in enumerate(layers):
+                one.register_forward_hook(functools.partial(self._in_layer, i))
+
+    def _in_layer(self, i, module, given, output):
+        if self._functions is None:
+            return None
+        self._ran += 1
+        return output + self.in_layers(i, given[0], self._functions, self.n_summary_tokens).to(output.dtype)
 
     def _tell_layers(self, seconds):
         for one in self.model.encoder.modules():
@@ -123,7 +189,14 @@ class TimedPatchTokens(nn.Module):
             if frame_times.shape != (b, t):
                 raise ValueError(f"times must be [B, T] = {(b, t)}, got {tuple(frame_times.shape)}")
             since = (frame_times[:, 1:] - frame_times[:, :-1]).reshape(-1).to(clip.device, torch.float32)
-            told = self.gap(since).reshape(b, t - 1, 1, self.dim)
+            told = self.gap(since)
+            if self.in_layers is not None:
+                octaves, other = from_own_step(since)
+                told = (told - self.gap(since.new_full((1,), FRAME_S))) * other[:, None]
+                if bool(other.any()):  # else nothing at all is done, and it is the released model
+                    octaves = F.pad(octaves.reshape(b, t - 1), (1, 0))  # no gap before the first frame
+                    self._functions, self._ran = self.in_layers.functions(octaves), 0
+            told = told.reshape(b, t - 1, 1, self.dim)
             per_frame = (h // self.patch_size) * (w // self.patch_size)
             first = told.new_zeros(b, 1, 1, self.dim)
             added = torch.cat([first, told], dim=1).expand(b, t, per_frame, self.dim).reshape(b, -1, self.dim)
@@ -133,8 +206,10 @@ class TimedPatchTokens(nn.Module):
             self._to_add = added
         try:
             hidden = self.model(pixel_values=clip).last_hidden_state
+            if self._functions is not None and self._ran != len(self.in_layers.up):
+                raise ValueError(f"{self._ran} of the {len(self.in_layers.up)} layers with a part of their own ran")
         finally:
-            self._to_add = None
+            self._to_add = self._functions = None
             if self.rotary:
                 self._tell_layers(None)
         tokens = hidden[:, self.n_summary_tokens :]
@@ -143,7 +218,12 @@ class TimedPatchTokens(nn.Module):
 
 def released_weights(encoder):
     """The weights a `TimedPatchTokens` brought with it: all but its own time path."""
-    return [p for name, p in encoder.named_parameters() if not name.startswith("gap.")]
+    return [p for name, p in encoder.named_parameters() if not name.startswith(("gap.", "in_layers."))]
+
+
+def time_path(encoder):
+    """The weights that are not the released model's."""
+    return [p for name, p in encoder.named_parameters() if name.startswith(("gap.", "in_layers."))]
 
 
 class _PatchEmbed(nn.Module):

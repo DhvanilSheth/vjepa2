@@ -93,6 +93,18 @@ ARMS (`ARMS`)
   D14 D13, and the seconds in the rotary position along time of every
       attention layer as well (`timed.py`): D13 is told them at the input
       alone, while its attention goes on counting frames.  Nothing else.
+  D15 one model held to itself: no second network, but its own released
+      weights are its reference, as D13's copy of them is.  They are never
+      trained.  Beside every linear layer of its blocks is a small part that
+      goes by the gap before a frame (`timed.TimeInLayers`), and these parts,
+      with the embedding of the gap at the input, are nothing where that gap
+      is the model's own step.  The encoder is shown two views that end at
+      s, D11's drawn one and two frames at its own step, and is to give s the
+      same raw tokens in both.  The second cannot be pulled towards the
+      first: nothing that is trained acts in it.  "gaps" and "moving" as in
+      D11, one batch in six of still clips, and no other term.  At its own
+      step, and for one frame alone, it is the released model to the last
+      bit, so nothing has to hold how single pictures look.
 
 HOW IT IS TRAINED (as `w14`, the run with a teacher this is set against,
 where that run has a setting)
@@ -171,6 +183,10 @@ ARMS["D12"] = dict(ARMS["D11"], rate=0.0, changes=("gaps", "looks"))  # "moving"
 ARMS["D13"] = dict(timed=True, rate=1.0, prediction=0.0, horizon="seconds", on="patches", lengths=video.LENGTHS,
                    changes=("gaps", "looks", "moving"), follow=True)  # fmt: skip
 ARMS["D14"] = dict(ARMS["D13"], rotary=True)
+# D15 has no second model: what the drawn view is held to is given by the encoder itself, at its own step, where the
+# trained parts are nothing.  The values are those D13's copy would give: it is not called free of a teacher.  Its
+# released weights are never trained, so single pictures need nothing to hold them.
+ARMS["D15"] = dict(ARMS["D13"], follow="itself", in_layers=32, changes=("gaps", "moving"))
 PURPOSE = {
     "D1": "the design: three terms on the patch tokens, the clock given",
     "D5": "baseline: horizon in steps of the input's gap, no clock, no rate term",
@@ -181,6 +197,8 @@ PURPOSE = {
     "D12": "D11 without covers and without any agreement of the two views",
     "D13": "the released model, frozen, as a teacher whose two frames end where the drawn view does",
     "D14": "D13 with the seconds in the rotary position of every attention layer as well",
+    "D15": "one model held to itself: small parts in every layer that go by the time and are nothing at its own "
+    "step, trained so that any gaps give what that step gives; the released weights are not trained",
 }
 DIFFERENCE_WEIGHT = stage_a.DIFFERENCE_WEIGHT  # as stage A: the weight of the prediction term
 READ_PAIRS = (2, 4, 6)  # frames: the readouts whose sensitivity the stop rule reads, as gate B1 does
@@ -418,12 +436,17 @@ def _parts_with_changes(encoder, head, batch, tokens_per_frame, setting, seed, w
 
 
 def _parts_followed(encoder, head, batch, tokens_per_frame, setting, still, original):
-    """The terms of an arm that follows a frozen teacher (D13), under the names the loop and `total_of` know: "rate",
+    """The terms of an arm that follows one fixed answer (D13), under the names the loop and `total_of` know: "rate",
     the raw tokens of the anchor frame at the end of the drawn view against those `original` gives it at the end of the
     reference view; "looks", a single later frame against `original`'s.  "prediction" and "regulariser" are nothing.
-    still: every frame is the anchor frame, for both."""
-    if original is None:
-        raise ValueError("an arm that follows a teacher needs the released model: --looks released")
+    still: every frame is the anchor frame, for both.
+
+    An arm that follows "itself" (D15) has no `original`: the reference view is given to the encoder that is trained,
+    told its frames are at the model's own step.  No graph is kept there, and none is lost: what is trained is nothing
+    at that step, and its gradient from there is zero."""
+    itself = setting["follow"] == "itself"
+    if itself != (original is None):
+        raise ValueError("an arm that follows a teacher needs the released model, one that follows itself has none")
     drawn, drawn_times, reference, _, later = video.views(batch)
     if still:
         drawn, reference, later = kept.stood_still(drawn, reference, later)
@@ -435,6 +458,9 @@ def _parts_followed(encoder, head, batch, tokens_per_frame, setting, still, orig
 
     def theirs_of(clip):
         with torch.no_grad():
+            if itself:
+                own_step = torch.arange(clip.shape[2], device=clip.device)[None].expand(len(clip), -1) * timed.FRAME_S
+                return last(encoder(clip, own_step), clip.shape[2])
             tokens = original.model(pixel_values=clip).last_hidden_state[:, original.n_summary_tokens :]
         return last(tokens, clip.shape[2])
 
@@ -893,7 +919,8 @@ def train(
     grid = args.size // encoder.patch_size
     tokens_per_frame = grid * grid
     released = timed.released_weights(encoder)
-    new = list(head.parameters()) + (list(encoder.gap.parameters()) if encoder.gap is not None else [])
+    new = list(head.parameters()) + timed.time_path(encoder)
+    left_alone = bool(setting.get("in_layers"))  # the released weights are never trained
     optimizer = torch.optim.AdamW(
         [{"params": new, "lr": args.lr}, {"params": released, "lr": 0.0}], weight_decay=args.weight_decay
     )
@@ -963,9 +990,10 @@ def train(
             stop = fallen(report["along"][0], reading, args.stop_fall)
         if motion is not None and update not in [one["update"] for one in report.get("motion", [])]:
             its = {key: value.to(device) for key, value in motion["batch"].items()}
-            size, over = kept.motion_size(
-                encoder, tokens_of, video.views(its), motion["spread"].to(device), tokens_per_frame
-            )  # fmt: skip
+            shown = video.views(its)
+            if setting.get("follow") == "itself":  # the reference view cannot change: the end of the drawn one is read
+                shown = (None, None, shown[0][:, :, -2:], shown[1][:, -2:], None)
+            size, over = kept.motion_size(encoder, tokens_of, shown, motion["spread"].to(device), tokens_per_frame)
             report.setdefault("motion", []).append({"update": update, "size": size, "over_spread": over})
             first = report["motion"][0]
             log(
@@ -1004,7 +1032,7 @@ def train(
     encoder.train()
     head.train()
     for p in released:
-        p.requires_grad_(begin > args.freeze)  # at --freeze itself the loop does it
+        p.requires_grad_(begin > args.freeze and not left_alone)  # at --freeze itself the loop does it
     if save_and_read(begin, taken):
         if begin == 0:
             if not math.isfinite(mean_sensitivity(report["along"][0])):
@@ -1019,13 +1047,16 @@ def train(
         asked = time.time()
         batch = {key: value.to(device, non_blocking=True) for key, value in next(batches).items()}
         waited += time.time() - asked
-        if update == args.freeze:
+        if update == args.freeze and not left_alone:
             for p in released:
                 p.requires_grad_(True)
         for group, rate in zip(optimizer.param_groups, rates(update, args)):
             group["lr"] = rate
+        if left_alone:  # they have no gradient and would not move; nor is there a rate for them to move at
+            optimizer.param_groups[1]["lr"] = 0.0
         optimizer.zero_grad(set_to_none=True)
-        still = "looks" in setting.get("changes", ()) and kept.is_still(update, args.seed + update)
+        with_still = "looks" in setting.get("changes", ()) or setting.get("follow") == "itself"
+        still = with_still and kept.is_still(update, args.seed + update)
         with torch.autocast(device_type=device.type, dtype=dtype, enabled=dtype is not None):
             parts = loss_parts(
                 encoder, head, batch, tokens_per_frame, setting, args.seed + update, weighed_as=args.batch,
@@ -1036,7 +1067,7 @@ def train(
         values["total"] = float(total.detach())
         if not all(math.isfinite(v) for v in values.values()):
             raise FloatingPointError(f"a term is not a number at update {update}: {values}")
-        if setting.get("changes") and update >= args.freeze:
+        if setting.get("changes") and update >= args.freeze and not left_alone:
             before = [one for one in report.get("pulls", []) if one["still"] == still]
             # at the first update of its kind that trains the released weights, and once for every save after it
             if update - args.freeze >= args.save_every * len(before):
@@ -1070,6 +1101,9 @@ def train(
             mean = {key: value / window["#" + key] for key, value in window.items() if key[0] != "#"}
             spent = time.time() - started
             report["loss"].append({"update": done, **mean, "seconds": spent, "seconds_waiting_for_frames": waited})
+            if left_alone:  # it falls where 16 bits did not hold a gradient and the update was passed over
+                report["loss"][-1]["loss_scale"] = scaler.get_scale()
+                log(f"  loss scale {scaler.get_scale():g}")
             no = float("nan")  # a term that none of these updates had
             mean = {**dict.fromkeys(("rate", "rate_frame_mean", "rate_rest", "prediction", "regulariser"), no), **mean}
             log(
@@ -1137,13 +1171,16 @@ def build_encoder(args, setting, device, log):
         dim, name = int(model.config.embed_dim), os.path.basename(os.path.normpath(args.levjepa))
     if args.size % patch:
         raise SystemExit(f"--size {args.size} is not a whole number of patches of {patch} px")
-    rotary = setting.get("rotary", False)
-    encoder = timed.TimedPatchTokens(model, dim, patch, timed=setting["timed"], rotary=rotary).to(device)
+    how = dict(timed=setting["timed"], rotary=setting.get("rotary", False), in_layers=setting.get("in_layers", 0))
+    encoder = timed.TimedPatchTokens(model, dim, patch, **how).to(device)
     weights = sum(p.numel() for p in encoder.parameters())
     log(
         f"{name}: {weights / 1e6:.1f} M weights, tokens of {dim} numbers, patches of {patch} px, "
         f"timed {setting['timed']}"
     )
+    if encoder.in_layers is not None:
+        own = sum(p.numel() for p in timed.time_path(encoder))
+        log(f"  {own / 1e6:.1f} M of them are trained, beside {len(encoder.in_layers.up)} layers; the others are not")
     return encoder, dim, name
 
 
@@ -1253,7 +1290,8 @@ def run(argv, log, read, held):
     args.freeze = (0 if at_once else FREEZE) if args.freeze is None else args.freeze
     args.ramp = (0 if at_once else RAMP) if args.ramp is None else args.ramp
     if setting.get("follow") and args.looks != "released":
-        raise SystemExit(f"--looks {args.looks}: arm {args.arm} follows the released model")
+        its = "itself" if setting["follow"] == "itself" else "the released model"
+        raise SystemExit(f"--looks {args.looks}: arm {args.arm} follows {its}")
     if args.freeze < 0 or args.ramp < 0:
         raise SystemExit(f"--freeze {args.freeze} --ramp {args.ramp}: 0 or more")
     if lengths != (2,) and setting["on"] != "patches":
@@ -1280,7 +1318,7 @@ def run(argv, log, read, held):
         log(f"  changes: {', '.join(changes) or 'none: this is D10'}{held_to}")
     encoder, dim, name = build_encoder(args, setting, device, log)
     original = None
-    if setting.get("follow") or "looks" in changes and args.looks == "released":  # before anything is read into it
+    if setting.get("follow") is True or "looks" in changes and args.looks == "released":  # before anything is read in
         original = copy.deepcopy(encoder).eval().requires_grad_(False)
     grid = args.size // encoder.patch_size
     head = build_head(dim, grid, args.width, args.size, encoder.patch_size, setting, small=args.toy).to(device)
@@ -1355,6 +1393,10 @@ def run(argv, log, read, held):
         log(f"  at its own step of {timed.FRAME_S:g} s, that is; at those drawn {moved:.2e}: attention goes by them")
         if not moved > 1e-4:
             raise SystemExit("the times drawn change nothing in the attention of the encoder: nothing is trained")
+    if setting.get("follow") == "itself":
+        off = float((first["reference_s"].float() / timed.FRAME_S).log2().abs().max())
+        if off > 0.03:  # it is told that these are at its own step: videos of 24 frames a second, 3 frames apart
+            raise SystemExit(f"the reference views are {off:.2f} octaves from the model's own step of 1/8 s")
     started_from = None
     if args.start_from:
         started_from = start_from(args.start_from, encoder, head, device)
@@ -1370,6 +1412,8 @@ def run(argv, log, read, held):
     if "changes" in setting:
         noise = noise_of_training(encoder, first, device)
         log(f"in training mode the encoder differs from itself in evaluation by {noise:.2e} at most (0: none dropped)")
+        if noise > 1e-4 and setting.get("follow") == "itself":
+            raise SystemExit("the encoder drops something at random, and would be held to an answer with noise in it")
         spread = spread_at_first(encoder, first, device, dtype)
         if go_on is None and hasattr(head, "spread"):  # one that goes on has its own, saved with the head
             head.spread.copy_(spread)

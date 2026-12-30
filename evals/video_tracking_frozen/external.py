@@ -116,7 +116,10 @@ def with_trained_weights(model, dim, patch_size, weights):
 
     saved = torch.load(weights, map_location="cpu", weights_only=True)
     rotary = "frame_s" in saved["encoder"]  # an arm whose attention goes by seconds saves what counts as a frame
-    encoder = TimedPatchTokens(model, dim, patch_size, timed=bool(saved["timed"]), rotary=rotary)
+    narrow = saved["encoder"].get("in_layers.down.0")  # an arm that leaves the released weights has parts beside them
+    in_layers = 0 if narrow is None else len(narrow)
+    how = dict(timed=bool(saved["timed"]), rotary=rotary, in_layers=in_layers)
+    encoder = TimedPatchTokens(model, dim, patch_size, **how)
     encoder.load_state_dict(saved["encoder"])
     return encoder
 

@@ -5925,6 +5925,43 @@ every result of `w14` known. One run, no setting tried twice.
 what its teacher saw said where its results are, and `w17` is given beside it. In both cases the paper says that a version came before, what its teacher saw, and what it scored. Stopped at epoch 30 only if the
 share is over 0.50 there or tracking under 66.
 
+### 2026-12-30: D13 is not run in full, and one more arm, D15, one model held to itself; written before any run of it
+
+**D13 is stopped by the project owner, after its trial met every line** (§11a, 2026-12-29). What LeVJEPA is for is that it needs no teacher, and D13 has one: a frozen copy of itself. That it
+has one was said when it was built; that this gives up the point of the model was not said plainly. The trial is reported as what it is, a version with a frozen copy, and not as the paper's model for LeVJEPA.
+D11 is not free of a copy either: its "looks" holds single and still pictures to one. D10 has none.
+
+**What the trial says, as we read it.** Where time plays no part D13 is as good as the released model and no better: skill at the gap fitted at 0.319 for 0.319, told the gap 0.317 for 0.321, direction at 6 frames 9.7 for 9.7
+degrees. D10 has 0.287, 0.307 and 12.7. So the copy taught nothing; it kept the encoder from losing what it had. In D10 and D11 both views are given by weights that are trained and both can be pulled: the cheapest way to agree is for the clear view
+to lose detail too (an outside review of 2026-12-30 reads the code the same way, and adds that what is foretold is foretold from the drawn view alone, so nothing keeps the other sharp). This is a reading that fits, not a thing shown.
+
+**D15** (`stage_d.ARMS`, `timed.TimeInLayers`). One model held to itself, and no second network. The released weights are not trained. Beside each linear layer of the 24 blocks stands a small part, B (c(g) * A x) of width 32, that goes by g, the octaves of the gap before a
+frame from the model's own step of 1/8 s, and is nothing at g = 0; the embedding of the gap at the input is made nothing there too. The encoder is shown D11's drawn views (2 to 8 frames, uneven, times told) and two frames at its own step, both
+ending at s, and is to give s the same raw tokens in both; patches that move count more; one batch in six is of still clips. No other term: no prediction, no regulariser, no map. The second view cannot be pulled, since nothing that is trained acts in it.
+
+**What it is called, and what it gives up, said before it is run.** It is not called free of a teacher. At its own step it gives what the released model gives, by how it is built, so its loss has the values and the gradients that a frozen copy would give the same
+parts: the model's own untrained weights stand where D13's copy stood. There is no second network, no moving average, and nothing from outside the model, and that is what the paper says of it: one model held to itself. **D10 is the one that is free of a
+teacher**, whatever comes of D15: all its weights are trained, nothing fixed is beside them, and it could in principle be trained so from the start, which D15 cannot. For single frames D15 is the released model, so tracking, which shows one frame at a time, is the released model's
+57.7 and cannot gain as D11's did. A seam that is known: the reference is always of two frames, so a clip of eight at exactly 1/8 s gives the released model's tokens of eight frames, and at any other gap those of two.
+
+**Tried on a made-up world before any run.** A model of three blocks that learned from labels to say how far a texture slid between two frames 1/8 s apart, and at no other gap; like LeVJEPA it then says a distance (gap dependence 0.90, 2.7 degrees off at its
+own step). Adapted without labels, 2,500 updates, pairs at gaps of 1 to 12 frames, one seed: with the parts of D15, -0.08 and 2.7 degrees (a second seed -0.02 and 3.2); with a frozen copy and all weights trained, -0.13 and 3.6; with both views pulled, all weights trained and nothing beside it to
+hold them, 0.06, but 91 degrees, which is chance, and motion at 7% of what it was. So the parts are strong enough there, and gap dependence by itself is met by a model that has lost motion, which is why 202 and 203 are in the rule. The real model is larger and its videos are not slides.
+
+**The trial.** Twenty updates first, on the GPU and in 16 bits, by themselves: a term that is not a number, or an error, stops it there. Then seed 0, the schedule of 9,000 updates stopped at 3,000, scored as D13's, and at the end of clips of 8 frames as well.
+- **201.** RoboTAP, pairs, share, mean over 2, 4 and 6: 0.35 or less. (6 in 10. D10 0.33, D13 0.27.)
+- **202.** Skill, `one`, at the gap fitted at (4): 0.30 or more. (6 in 10. D10 0.287, LeVJEPA and D13 0.319.)
+- **203.** RoboTAP, pairs, points of 8 px or more, direction off by (median): 12.0 degrees or less at 6 frames and 17.0 or less at 1. (6 in 10. D10 12.7 and 17.0, D13 9.7 and 14.3.)
+- **204.** Tracking on DAVIS within 0.1 of the released model's 57.7. (19 in 20: anything else is a fault in the code.)
+- **205.** DAVIS, pairs, sensitivity, mean over 2, 4 and 6: 0.58 or more. (6 in 10. LeVJEPA 0.63, D13 0.605.)
+- **206.** RoboTAP, end of clips of 8 frames, share, mean over 2, 4 and 6: 0.45 or less. (5 in 10. D10 0.32 and 0.41, D11 0.29 and 0.32; D13 was not read there. The seam above may show here.)
+- **207.** Skill, `one`, over drawn gaps: 0.27 or more. (6 in 10. D10 0.256 and 0.259, LeVJEPA 0.226, D13 0.285.) 202 says that nothing is blurred; this, that what is learned at one gap serves at others.
+
+**The rule.** All seven hold: two seeds are run to 9,000 and scored as D11 was, and D15 is given in the paper as the best version of LeVJEPA, beside D10 as the one that is free of a teacher. (All seven: 4 in 10.) Any fails: D10 is the paper's model for LeVJEPA by itself, and the trial of D15 is
+given in the appendix with its numbers. No setting of D15 is changed and tried again, and no arm comes after it. The paper says how many were tried.
+
+*Changed before any run, on 2026-12-30, after an outside review of the code and of this rule:* 201 was 0.40; 206 and 207 were not there; 204 and 205 were predictions outside of the rule; and D15 was described as having no teacher.
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
@@ -10442,3 +10479,43 @@ The last quarter second carried on gives 0.299. `still` -0.05 on both.
   agreement arms foretell the tokens of a later frame in another way; whether they gain is read tomorrow.
 - **DAVIS decides nothing and shows little:** V-JEPA 2.1 is under 0 at every gap and `w14` between -0.02 and +0.07. `w14` is over
   V-JEPA 2.1 by 0.05 to 0.11 in every way of reading; the cost goes the other way at 1, 2 and 4.
+
+### The trial of D13, scored 2026-12-29 (server, commit `2f53ad3`, `r63-trial.log`; seed 0, 3,000 of 9,000 updates)
+
+RoboTAP every 12th frame and DAVIS every frame, the token last; LeVJEPA and D11 (seed 0, 9,000 updates) as scored before.
+
+| Gap dependence, probe at 2, 4, 6 | LeVJEPA | D11 | D13 |
+|---|---|---|---|
+| RoboTAP, 2 frames | .98 .89 .89 | .32 .35 .33 | **.28 .26 .28** |
+| RoboTAP, 4 frames | .94 .99 .97 | .27 .31 .28 | **.23 .15 .19** |
+| DAVIS, 2 frames | 1.17 1.13 1.08 | .28 .32 .33 | **.24 .27 .28** |
+| DAVIS, 4 frames | .99 1.10 1.18 | .23 .25 .20 | .21 .21 .26 |
+
+| Sensitivity, the same | LeVJEPA | D11 | D13 |
+|---|---|---|---|
+| RoboTAP, 2 frames | .59 .75 .83 | .56 .70 .78 | .59 .75 .82 |
+| RoboTAP, 4 frames | .84 .81 .79 | .76 .76 .77 | .79 .79 .79 |
+| DAVIS, 2 frames | .54 .66 .68 | .44 .53 .59 | .53 .63 .65 |
+| DAVIS, 4 frames | .76 .67 .63 | .54 .59 .55 | .64 .66 .63 |
+
+| RoboTAP, pairs | 1 | 2 | 4 (fitted) | 6 | drawn |
+|---|---|---|---|---|---|
+| Skill, `one`: LeVJEPA | .123 | .243 | .319 | .230 | .226 |
+| D11 | .206 | .248 | .238 | .201 | .220 |
+| D13 | **.250** | **.311** | .319 | **.267** | **.285** |
+| Skill, `told`: LeVJEPA | .355 | .352 | .314 | .270 | .321 |
+| D11 | .285 | .279 | .236 | .207 | .250 |
+| D13 | .341 | .344 | .315 | .272 | .317 |
+| Direction off by, degrees: LeVJEPA | 16.0 | 12.2 | 10.0 | 9.7 | |
+| D11 | 22.2 | 18.1 | 16.0 | 15.3 | |
+| D13 | **14.3** | **11.4** | 9.7 | 9.7 | |
+
+Tracking on DAVIS 59.6 (LeVJEPA 57.7, D11 61.5). Motion in the raw tokens at 0.90 of its first size (D11 0.65).
+
+- **189 met** (0.273), **190 met** (0.319), **191 met** (0.605), **192 met** (lowest +0.244), **193 met** (9.7 and 14.3 degrees).
+- **By the rule D13 goes on:** seed 0 from here to 9,000, seed 1 from the start, scored as D11 was. **D14 is not run**: it was for the case that D13 did not pass in full. 194 and 195 are not asked.
+- Told nothing, its predictor has more skill than LeVJEPA's at gaps of 1, 2 and 6 and the same at the gap it was fitted at. Told the gap, the two are within 0.015 at every gap:
+  what D11 lost is not lost here.
+- What is lost: sensitivity at the end of clips of 4 frames, most with the probe fitted at 2 (0.84 to 0.79 on RoboTAP, 0.76 to 0.64 on DAVIS).
+- The 40 videos read during training flatter it as they did D11: 0.15 there, 0.27 on all 265.
+- One seed, a third of the updates. Nothing of it is in the paper until the two full runs are scored.
