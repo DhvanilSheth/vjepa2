@@ -6173,6 +6173,253 @@ all three rows go into the table. One seed each. Nothing is run again for a bett
   the predictor at every gap and tell it the gap needs no such encoder.
 - Epoch 90 is no better than epoch 30 here.
 
+### 2026-12-30, 17 h: `w17` from a second random start; written before it is run
+
+**Why.** What the paper says of V-JEPA 2.1 rests on one run. **What is run:** `w17-warm-canonical-past-seed1239`, the code of
+the first run (commit `7171cb9`), the same settings but for the seed (1239 for 239), 30 epochs, since epoch 30 of the first
+run was no worse than epoch 90 on prediction. It is compared with epoch 30 of the first run, which is read beside it on
+RoboTAP and DAVIS.
+
+**What is expected** (first run at epoch 30 in brackets).
+- **226.** RoboTAP, pairs, share, the mean of its sizes at 2, 4 and 6: 0.25 or less. (8 in 10. 0.21.)
+- **227.** Skill, `one`, drawn gaps: within 0.01 of 0.246. (7 in 10.)
+- **228.** The same over `w9` (0.213): by 0.02 or more, the interval without 0. (8 in 10. 0.033.)
+- **229.** Of the skill at 4 frames, lost at 1 frame: 12% or less. (8 in 10. 7%.)
+- **230.** Tracking on DAVIS, F0: 67.9 or more. (9 in 10. 68.7.)
+
+**The rule.** All hold: the paper says that two random starts agree, and gives both. Any fails: both are given all the same,
+and what the paper says of it, the abstract too, is said as a range over the two. No third is run for a better number.
+
+**Result, 2026-12-31: all five hold. Two random starts agree.** (The predictions above were written on 2026-12-30 at 17 h,
+before the run was queued; they were pushed only with this result.)
+
+| | Asked | First run, epoch 30 | Second run | |
+|---|---|---|---|---|
+| 226, RoboTAP, pairs, share at 2, 4, 6 | mean size 0.25 or less | 0.21, 0.20, 0.21 | 0.16, 0.16, 0.18: 0.165 | holds |
+| 227, skill `one`, drawn | within 0.01 | 0.246 | 0.248 | holds |
+| 228, over `w9` | 0.02 or more | 0.033 | 0.035 [0.030, 0.040] | holds |
+| 229, lost from 4 frames to 1 | 12% or less | 7% | 5% | holds |
+| 230, tracking | 67.9 or more | 68.7 | 68.7 | holds |
+
+DAVIS, share at 2, 4 and 6: pairs 0.19, 0.20, 0.20 and 0.15, 0.17, 0.17; end of 4 frames 0.00, 0.11, 0.07 and 0.00, 0.10,
+0.07. RoboTAP, end of 4 frames: 0.03, 0.12, 0.08 and 0.02, 0.11, 0.06.
+
+### 2026-12-31: the trials of D16 and of D15, scored (3,000 of 9,000 updates, seed 0); and what is expected of D15 in full, before it is run
+
+**D16: 209, 210, 211 and 214 fail. It stops, D10 stands, and nothing of it is changed and tried again. D15: all seven hold.
+By its rule two seeds are run to 9,000.**
+
+| | LeVJEPA | D10 | D16 | D15 |
+|---|---|---|---|---|
+| Share, RoboTAP, pairs, mean of 2, 4, 6 | 0.92 | 0.33 | 0.058 | 0.084 |
+| Share, end of 8 frames | 0.97 | 0.37 | 0.164 | -0.130 |
+| Share, DAVIS, pairs | 1.13 | 0.29 | 0.04 | 0.01 |
+| Skill, not told, at 1, 2, 4, 6 | 0.123, 0.243, 0.319, 0.230 | 0.230, 0.286, 0.287, 0.237 | 0.112, 0.179, 0.178, 0.130 | 0.297, 0.323, 0.319, 0.257 |
+| Skill, not told, drawn | 0.226 | 0.258 | 0.149 | 0.298 |
+| Skill, told, drawn | 0.321 | 0.307 | 0.177 | 0.319 |
+| Direction off by, 6 and 1 frames | 9.7, 16.0 | 12.7, 17.0 | 22.2, 33.1 | 10.0, 13.8 |
+| Sensitivity, DAVIS, pairs, mean | 0.63 | 0.55 | 0.514 | 0.611 |
+| Tracking | 57.7 | 53.1 | 55.9 | 57.7 |
+
+- **D16** has a state that hardly goes by the gap and has lost motion: it foretells worse than the released model at the gap
+  fitted at too (0.178 for 0.319). Agreement in all numbers of the token with both views trained can be met by letting motion
+  go; D11 had the same term and lost some too. Both changed other things as well, so this is a reading and not shown. The
+  made-up world had put D16 first: it does not say how arms rank on real video.
+- **D15** keeps what the released model has where time plays no part (skill 0.319 for 0.319, told 0.319 for 0.321, direction
+  10.0 for 9.7 degrees, tracking the same by how it is built) and takes the gap out of it: of the skill at 4 frames it loses
+  7% at 1 frame, where LeVJEPA loses 61%. Not told the gap it is at 0.298, within 0.001 of the true motion carried on
+  (0.299).
+- What D15 is, as was said before the run: the released weights are not trained, and at its own step it gives what the
+  released model gives. Its reference is thus fixed. **It is not called free of a teacher. D10 is.**
+
+**What is expected of both seeds at 9,000 updates.** 201 to 207 as they are written above. (7 in 10 that all seven hold on
+both.)
+- **231.** Skill, `one`, drawn gaps: 0.29 or more on both seeds. (7 in 10.)
+- **232.** The two seeds within 0.05 of each other in the mean share on RoboTAP, pairs. (7 in 10.)
+**The rule.** All of 201 to 207 hold on both: D15 is given as the best version of LeVJEPA, beside D10 as the one with no
+teacher. One fails on either seed: both seeds are given with what failed, and D10 is the paper's model by itself. The seeds
+at 9,000 are what is given, whatever 3,000 had.
+
+### 2026-12-31, 11 h: where in the features does D15 differ from LeVJEPA? Written before it is run
+
+**Why.** The project owner's idea: what is right is held and cannot be touched, and speed is learned in the other directions.
+That what is right survives is known (tracking, direction, skill at the gap fitted at). Where the change lies is not.
+
+**What is read**, from saved tokens of RoboTAP (12,000 points; a script of its own, on the CPU, nothing trained but ridge
+readers). On half of the videos, three sets of directions of LeVJEPA's own features: **looks**, in which still pictures
+differ (90% of their variance); **motion**, in which pairs of frames differ from the still picture, looks taken out (90% of
+what is left); **rest**. On the other half: how the energy of (D15 less LeVJEPA) falls on the three; whether LeVJEPA's own
+reader of looks still reads D15; and how much of the fall from 4 frames to 1 LeVJEPA's own reader of speed no longer sees on
+D15. All of it would be 79%, since D15 is held to a step of 3 frames. D10, D11 and D13 beside it. On made-up features the
+script tells a change in looks, in the motion there was, in unused directions, and noise apart.
+
+**What is expected** (D15 at 3,000 updates).
+- **233.** LeVJEPA's reader of looks loses 0.02 of its R2 or less on D15. (8 in 10.)
+- **234.** LeVJEPA's own reader of speed sees 55% or more of the fall put right: the speed is written where the distance
+  stood, and not in new directions. (7 in 10.)
+- **235.** Of the change, 35% or less lies in the rest. (6 in 10.)
+- **236.** Still pictures: D15 differs from LeVJEPA by less than a third of what D10 does. (8 in 10.)
+
+**What follows.** 233, 234 and 235 hold: the idea holds for looks, which are left alone, and the "other directions" are those
+that LeVJEPA already uses for motion. 234 fails with 235: new directions are used. It is one run at a third of its training,
+and is read again on the two full ones before anything is said of it in the paper.
+
+**Result, 2026-12-31 (12,000 points; looks 266 of LeVJEPA's 1,024 directions, motion 273, rest 485): 233 to 236 all hold.**
+
+| | Change in looks, motion, rest | Still pictures moved by | LeVJEPA's reader of looks (0.690) | Its reader of speed: put right, of 79% |
+|---|---|---|---|---|
+| D15, 3,000 updates | 46%, 42%, 12% | 0.27 | 0.701 | 66% |
+| D13, 3,000 updates | 47%, 40%, 12% | 0.28 | 0.709 | 61% |
+| D11 | 58%, 31%, 11% | 0.50 | 0.512 | 99% |
+| D10 | 63%, 20%, 16% | 2.19 | -0.713 | 57% |
+
+- **The speed is written where the distance stood.** LeVJEPA's own reader of speed, fitted on LeVJEPA, sees 66 of the 79% put
+  right on D15.
+- **Looks and motion do not have directions of their own.** 63% of LeVJEPA's own motion lies in the directions in which still
+  pictures differ, and so does 46% of the change. What was right is not kept by being left alone, but by being changed in a
+  way that its reader does not notice (0.701 for 0.690).
+- **Hardly anything goes where LeVJEPA had nothing** (12%, 0.2 times chance).
+- With a fixed reference (D13, D15) the readers made for LeVJEPA go on working. With none (D10) all of it has moved, by twice
+  the spread of still pictures, and they do not. That says nothing against D10's own readers.
+- Moved by: the size of the difference over the spread of still pictures. A still picture is told 1/4 s here, and not D15's
+  own 1/8 s, so it is not 0.
+
+### 2026-12-31, 11:20: a predictor that was built on the released encoder, on ours, with nothing trained again; written before it is run
+
+**Why.** Who has a system on LeVJEPA cannot tell its predictor the gap: it was built without. If the encoder can be changed
+under it, that is worth more than a new predictor. LeVJEPA's own readers still read D15 (233, 234), so it may be so.
+
+**What is run.** `pointtrack-future` on RoboTAP from saved tokens, no code of its own: the predictor is fitted on LeVJEPA's
+tokens at 4 frames, on the training videos, as always, and then given D15's tokens of the test videos at 1, 2, 4 and 6. The
+same for V-JEPA 2.1 and `w17` at epoch 90. D15 is the trial at 3,000 updates; it is run again on both seeds at 9,000, and
+those are what is given.
+
+**What is expected**, skill, told nothing (LeVJEPA's predictor on LeVJEPA 0.123, 0.243, 0.319, 0.230; D15's on D15 0.297,
+0.323, 0.319, 0.257).
+- **237.** LeVJEPA's predictor on D15 at 1 frame: 0.24 or more. (7 in 10.)
+- **238.** At 4 frames: 0.30 or more, so that nothing is lost where it worked. (8 in 10.)
+- **239.** Mean over 1, 2 and 6: 0.27 or more. (6 in 10. 0.199 on LeVJEPA.)
+- **240.** V-JEPA 2.1's predictor on `w17` at 1 frame: over its 0.123 by 0.05 or more. (5 in 10.)
+
+**The rule.** 237, 238 and 239 hold on both full seeds: the paper says that D15 can take LeVJEPA's place under a predictor
+that is not trained again. One fails: it is said how much is kept, and not that it takes its place.
+
+**The trial, 2026-12-31 (D15 at 3,000 updates; it decides nothing by itself): 237 holds, 238 and 239 miss by little, 240
+holds by its letter and means nothing.** Skill, told nothing, at 1, 2, 4 and 6 frames:
+
+| Predictor fitted on | Encoder in the test | 1 | 2 | 4 | 6 |
+|---|---|---|---|---|---|
+| LeVJEPA | LeVJEPA | 0.123 | 0.243 | 0.319 | 0.230 |
+| LeVJEPA | D15 | 0.256 | 0.294 | 0.300 | 0.243 |
+| D15 | D15 | 0.297 | 0.323 | 0.319 | 0.257 |
+| V-JEPA 2.1 | V-JEPA 2.1 | 0.123 | 0.174 | 0.205 | 0.154 |
+| V-JEPA 2.1 | `w17` | 0.204 | 0.146 | 0.047 | 0.001 |
+| `w17` | `w17` | 0.249 | 0.267 | 0.263 | 0.216 |
+
+- **LeVJEPA's predictor on D15:** twice the skill at 1 frame, more at 2 and at 6, and 6% less where it was fitted (0.300 for
+  0.319; the line was 0.30 and it is under it in the fourth place). Mean over 1, 2 and 6: 0.264 for 0.199; the line was 0.27.
+- **V-JEPA 2.1's predictor does not work on `w17`**: 0.047 where it was fitted, nothing at 6. All weights of `w17` were
+  trained, and its features are held to those of the released model at the original frame rate alone. 240 asked at 1 frame
+  only, which was the wrong question.
+- So a change under a predictor that is there already is had where the released weights stay (D15), and not by training them
+  all. That is for the two full seeds to confirm.
+
+### 2027-01-01, 17 h: is agreement needed on real video? Our model without a teacher (D10) with agreement switched off; written before it is run
+
+**Why.** The paper says that the future terms do not do by themselves and that the views have to agree. That was seen in the
+rendered world alone. D12 was to ask it on real video on 2026-12-29 and was never run, and it was set beside D11, which is not
+in the main text any more. A review of the draft asks for it, rightly.
+
+**What is run.** `--arm D12 --without gaps looks`, seed 0, 9,000 updates, all else as D10 was run. **No new code**: on the
+small model, 10 updates, its weights are those of D10 with the weight of agreement at 0, to the last bit (137 tensors), and the
+queue holds its settings against those D10 kept before anything is trained. 9,000 and not 3,000 updates, since the numbers it
+is set beside are at 9,000. It is a control and no new model; it is trained one day after the day that was set as the last for
+training, and that is the one exception. Scored as D10: RoboTAP pairs and the end of clips of 4 and 8 frames, DAVIS pairs,
+skill on RoboTAP, tracking. If the rule that stops a run (sensitivity under its start by 0.15) ends it, the last weights are
+scored and it is said.
+
+**What is expected**, against the mean of D10's two seeds.
+- **241.** RoboTAP, pairs, share, mean over 2, 4 and 6: over D10's 0.33 by 0.10 or more. (8 in 10.)
+- **242.** The same at the end of clips of 8 frames: over D10's 0.37 by 0.10 or more. (7 in 10.)
+- **243.** Skill, `one`, drawn gaps: under D10's 0.258 by 0.01 or more. (6 in 10.)
+- **244.** Tracking within 2.0 of D10's 53.1. (5 in 10.)
+
+**The rule.** 241 holds: the paper says that agreement is needed on real video too, and the run is a row of the figure of the
+parts. 241 fails: the paper says that on real video the future terms do as well without it, and names the simpler loss as the
+one to try first. 242 to 244 are given as they come out. One seed: said. D10 stays the paper's model in either case.
+
+**Seen when this was written:** nothing of this run, and nothing of D15 at 9,000 updates.
+
+### 2027-01-01, 18 h: gaps that no encoder was trained on; written before any of it is run
+
+**Why.** An outside review: every gap of the test (1 to 6 frames, 1/24 to 1/4 s) lies in the range training drew, so what is
+shown is that a **predictor** serves at a frame rate it has not seen, and not that the **encoder** does. Right. It can be read
+on the models there are, with nothing trained and no new code.
+
+**What is run.** `pointtrack --pairs 6 9 12 18`, alone, pairs that end at the label, RoboTAP, every 12th frame, for the seven
+encoders of the paper (V-JEPA 2.1, `w17` at epoch 90, LeVJEPA, D10 and D15 with two seeds). The probe at 6 frames, used at 9, 12
+and 18: 0.375, 0.5 and 0.75 s. `w17` and D10 were trained up to 0.25 s, D15 up to 0.5 s between the last two frames.
+
+**The yardstick.** The label is the move over the last 0.25 s. Over 0.75 s things change their speed, so a perfect code of the
+mean speed has a share that is not 0. What the human tracks themselves give over the same gaps is worked out on the same rows
+and taken off: **place** = share less that; 0 a code of the mean speed, 1 of the distance (made-up codes read 0.00 and 1.00).
+A released encoder may also fail to follow a move of several patches, which lowers its place and is no sign of speed: `rho` and
+the medians are given beside it.
+
+**What is expected.**
+- **245.** V-JEPA 2.1: place 0.50 or more. (7 in 10.) **246.** LeVJEPA: the same. (7 in 10.)
+- **247.** `w17`: size 0.40 or less, and 0.30 or more under V-JEPA 2.1. (5 in 10.)
+- **248.** D10, both seeds: the same against LeVJEPA. (5 in 10.) **249.** D15, both seeds. (6 in 10.)
+
+**The rule.** What holds is said of gaps up to 0.75 s. What fails is said with its number, and as the range within which the method
+is shown to work. The numbers go into the paper either way.
+
+### 2027-01-01, 18 h: Perception Test with the final models; written before it is opened
+
+The plan of 2026-12-29 stands: one reading, `pointtrack --fps 30 --pairs 1 2 4 7 --label-frames 7 --every 6 --anchor last --layouts
+alone past --past-tokens 2`, nothing run again for a better number. **Changed before the opening:** the models are those of the
+paper as it is now (V-JEPA 2.1, `w17` at epoch 90, LeVJEPA, D10 and D15 with two seeds). D11 and `w14`, named then, are not in the
+main text any more and are not read; 157 and 168 to 171 are replaced by what follows. Nothing has been read on this set.
+Its videos have 30 frames a second. Training had 24 alone, so none of its gaps but 4 of 30 is near one that was drawn, and 1/30 s is
+shorter than any.
+
+**What is expected**, lone pairs, mean over the probes at 2, 4 and 7 frames.
+- **250.** V-JEPA 2.1 and LeVJEPA: 0.70 or more each. (8 in 10.)
+- **251.** `w17`: size 0.35 or less, and 0.30 or more under V-JEPA 2.1. (7 in 10.)
+- **252.** D10, both seeds: 0.50 or less, and 0.30 or more under LeVJEPA. (7 in 10.)
+- **253.** D15, both seeds: size 0.30 or less, and 0.30 or more under LeVJEPA. (7 in 10.)
+- **254.** The end of clips of 4 frames: 250 to 253 as well. (6 in 10.)
+
+**The rule.** All seven go into the main text with their intervals, whatever they are, and what fails is said in the abstract too.
+
+### 2027-01-01, 17:26: D15 in full, two seeds, 9,000 updates (server, commit `ab9be37`, `r79-d15full.log`): 201 to 207 and 231 hold on both, 232 fails by 0.002
+
+| | Asked | Seed 0 | Seed 1 | LeVJEPA | D10 |
+|---|---|---|---|---|---|
+| 201, share, RoboTAP, pairs, mean | 0.35 or less | 0.122 | 0.070 | 0.92 | 0.33 |
+| 202, skill at 4 frames, not told | 0.30 or more | 0.320 | 0.319 | 0.319 | 0.287 |
+| 203, direction off by, 6 and 1 frames | 12.0 and 17.0 or less | 9.7, 13.6 | 9.7, 13.6 | 9.7, 16.0 | 12.7, 17.0 |
+| 204, tracking | 57.7 within 0.1 | 57.7 | 57.7 | 57.7 | 53.1 |
+| 205, sensitivity, DAVIS, pairs, mean | 0.58 or more | 0.613 | 0.611 | 0.63 | 0.55 |
+| 206, share, end of 8 frames, mean | 0.45 or less | -0.069 | -0.059 | 0.97 | 0.37 |
+| 207, 231, skill, drawn gaps, not told | 0.27, 0.29 or more | 0.301 | 0.300 | 0.226 | 0.258 |
+| 232, the seeds apart, pairs | 0.05 or less | 0.052 | | | |
+
+**By the rule** D15 is given as the best version of LeVJEPA, beside D10 as the one with no teacher.
+
+- Share over every length, probe and set: -0.08 to 0.14. The seeds are 0.053 apart at the most.
+- Not told the gap, skill is over D10's by 0.045 [0.039, 0.052] and 0.041 [0.033, 0.047] and under that of LeVJEPA **told** the
+  gap by 0.020 [0.016, 0.024] and 0.021 [0.017, 0.026]. From 4 frames to 1 it loses 6 and 7% (LeVJEPA 61%, D10 20%); to 6
+  frames 17% (28%, 17%).
+- One probe for all gaps, not told: 0.551 and 0.552 octaves on pairs (LeVJEPA told 0.547), 0.460 and 0.461 on uneven clips
+  (LeVJEPA told 0.496): on uneven clips better than LeVJEPA told the last gap.
+- A false clock is followed by 0.74 to 0.86. DAVIS: skill 0.024 (LeVJEPA 0.033); direction 25.9 to 19.1 (24.8 to 18.5).
+- **Tracking is the same by how it is built** and shows nothing: it is fed single frames, where the trained parts are nothing.
+  A still picture told another gap than the model's own does change: its three main components follow the colours of the
+  picture to 0.45 (LeVJEPA 0.30, D10 0.53; 12 pictures).
+- 231 and 232 were written on 2026-12-31 before the run and were not pushed before the result was seen; 201 to 207 were
+  (commit `ab9be37`).
+
 ## 11a. Results
 
 ### R1 and R2, 2026-12-11 (commit `3ac5419`, one run per model)
